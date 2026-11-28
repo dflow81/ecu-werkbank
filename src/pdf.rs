@@ -13,12 +13,70 @@ pub enum Font {
     Bold,
 }
 
+/// Farbe (r, g, b in 0..1).
+pub type Rgb = (f32, f32, f32);
+
+/// Standard-Hausfarbe der Berichte (Blau).
+pub const STANDARD_AKZENT: Rgb = (0.10, 0.32, 0.55);
+
+/// Farben eines Berichts, abgeleitet aus der Hausfarbe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Farben {
+    /// Titelbalken und Überschriften
+    pub akzent: Rgb,
+    /// Überschriften im Text: die Hausfarbe, bei sehr hellen Farben abgedunkelt
+    pub ueberschrift: Rgb,
+    /// Schrift im Titelbalken (weiß, bei heller Hausfarbe fast schwarz)
+    pub balken_text: Rgb,
+    /// zweite, schwächere Schrift im Titelbalken
+    pub balken_text2: Rgb,
+    /// heller Streifen hinter Tabellenköpfen
+    pub hell: Rgb,
+}
+
+impl Farben {
+    pub fn aus(akzent: Rgb) -> Self {
+        let mische = |a: Rgb, b: Rgb, t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t);
+        let hell_genug = helligkeit(akzent) > 0.55;
+        let (balken_text, balken_text2) = if hell_genug { ((0.08, 0.08, 0.08), (0.22, 0.22, 0.22)) } else { ((1.0, 1.0, 1.0), mische(akzent, (1.0, 1.0, 1.0), 0.82)) };
+        let ueberschrift = if helligkeit(akzent) > 0.45 { mische(akzent, (0.0, 0.0, 0.0), 0.45) } else { akzent };
+        Self { akzent, ueberschrift, balken_text, balken_text2, hell: mische(akzent, (1.0, 1.0, 1.0), 0.90) }
+    }
+}
+
+/// Wahrgenommene Helligkeit 0..1 (Gewichtung nach ITU-R BT.601).
+pub fn helligkeit(c: Rgb) -> f32 {
+    0.299 * c.0 + 0.587 * c.1 + 0.114 * c.2
+}
+
+/// „#1A5290“ oder „1A5290“ → Farbe.
+pub fn farbe_lesen(s: &str) -> Option<Rgb> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let k = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| f32::from(v) / 255.0);
+    Some((k(0)?, k(2)?, k(4)?))
+}
+
+/// Farbe → „#1A5290“.
+pub fn farbe_text(c: Rgb) -> String {
+    let k = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02X}{:02X}{:02X}", k(c.0), k(c.1), k(c.2))
+}
+
+/// Farben für Berichte aus der Hausfarbe im Firmenkopf (sonst Standardblau).
+pub fn farben() -> Farben {
+    Farben::aus(farbe_lesen(&crate::firmenkopf::laden().farbe).unwrap_or(STANDARD_AKZENT))
+}
+
 /// Ein Dokument aus Seiten mit Zeichenbefehlen.
 #[derive(Default)]
 pub struct Doc {
     pages: Vec<String>,
-    /// Seite 1 hat einen farbigen Titelbalken (dort steht der Firmenkopf in Weiß)
-    banner: bool,
+    /// Seite 1 hat einen farbigen Titelbalken (dort steht der Firmenkopf),
+    /// mit dieser Farbe
+    banner: Option<Rgb>,
 }
 
 /// Höhe des Titelbalkens oben auf Seite 1.
@@ -102,8 +160,15 @@ impl Doc {
     pub fn banner(&mut self, rgb: (f32, f32, f32)) {
         self.rect(0.0, A4_H - BANNER_H, A4_W, BANNER_H, rgb);
         if self.pages.len() <= 1 {
-            self.banner = true;
+            self.banner = Some(rgb);
         }
+    }
+
+    /// Titelbalken in der Hausfarbe mit Titel und Unterzeile (Seite 1 der Berichte).
+    pub fn titel_balken(&mut self, f: &Farben, titel: &str, unterzeile: &str) {
+        self.banner(f.akzent);
+        self.text_rgb(50.0, A4_H - 42.0, 20.0, Font::Bold, titel, f.balken_text);
+        self.text_rgb(50.0, A4_H - 58.0, 9.0, Font::Regular, unterzeile, f.balken_text2);
     }
 
     /// Gefülltes Rechteck (x, y = unten links).
@@ -127,7 +192,7 @@ impl Doc {
             .iter()
             .enumerate()
             .map(|(i, p)| match kopf {
-                Some(k) => format!("{p}{}", kopf_ops(k, logo.as_ref(), i == 0 && self.banner)),
+                Some(k) => format!("{p}{}", kopf_ops(k, logo.as_ref(), if i == 0 { self.banner } else { None })),
                 None => p.clone(),
             })
             .collect();
@@ -221,7 +286,7 @@ fn passend(s: &str, size: f32, font: Font, breite: f32) -> String {
 
 /// Zeichenbefehle für den Firmenkopf oben rechts. Auf der Seite mit
 /// Titelbalken in Weiß (Logo auf weißem Feld), sonst klein in Grau über dem Inhalt.
-fn kopf_ops(k: &crate::firmenkopf::Firmenkopf, logo: Option<&crate::bild::Bild>, im_banner: bool) -> String {
+fn kopf_ops(k: &crate::firmenkopf::Firmenkopf, logo: Option<&crate::bild::Bild>, banner: Option<Rgb>) -> String {
     let rechts = A4_W - 25.0;
     let mut op = String::new();
     let text = |op: &mut String, x_rechts: f32, y: f32, size: f32, font: Font, s: &str, rgb: (f32, f32, f32)| {
@@ -231,7 +296,8 @@ fn kopf_ops(k: &crate::firmenkopf::Firmenkopf, logo: Option<&crate::bild::Bild>,
         op.push_str(&format!("BT {r:.2} {g:.2} {b:.2} rg /{f} {size:.1} Tf {x:.1} {y:.1} Td ({}) Tj ET\n", escape(s)));
     };
     let zeilen = k.zeilen();
-    if im_banner {
+    if let Some(balken) = banner {
+        let farben = Farben::aus(balken);
         // Logo rechts im Balken, höchstens 46 pt hoch / 100 pt breit
         let mut x_text = rechts;
         if let Some(b) = logo {
@@ -253,7 +319,7 @@ fn kopf_ops(k: &crate::firmenkopf::Firmenkopf, logo: Option<&crate::bild::Bild>,
         let breite = (x_text - 280.0).max(110.0);
         let mut y = A4_H - 22.0;
         for (i, z) in zeilen.iter().take(4).enumerate() {
-            let (size, font, rgb) = if i == 0 { (10.0, Font::Bold, (1.0, 1.0, 1.0)) } else { (7.5, Font::Regular, (0.85, 0.90, 1.0)) };
+            let (size, font, rgb) = if i == 0 { (10.0, Font::Bold, farben.balken_text) } else { (7.5, Font::Regular, farben.balken_text2) };
             text(&mut op, x_text, y, size, font, &passend(z, size, font, breite), rgb);
             y -= if i == 0 { 12.0 } else { 9.5 };
         }

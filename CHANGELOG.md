@@ -4,6 +4,12 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Neu
+- **Hausfarbe der Berichte** (Roadmap 61): unter Fahrzeuge → Firmenkopf mit Farbwähler, Vorschau
+  und „🎨 aus dem Logo“, oder `firmenkopf --farbe "#8B1A1A"` bzw. `--farbe logo`. Gilt für
+  Titelbalken, Überschriften und Tabellenstreifen aller PDF-Berichte; bei heller Farbe wird die
+  Schrift im Balken automatisch dunkel. Ampelfarben bleiben fest.
+
 ### Verbessert
 - **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens
   800 × 400 Pixel) statt über 2 MB abgelehnt zu werden. Ein Logo mit durchsichtigem Hintergrund

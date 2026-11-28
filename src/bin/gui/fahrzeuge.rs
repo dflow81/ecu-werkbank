@@ -313,7 +313,7 @@ impl App {
                             ui.weak(tr!("kein Logo"));
                         }
                     }
-                    if ui.button(tr!("🖼 Logo wählen…")).on_hover_text(tr!("PNG oder JPG, am besten quer und mit wenig Rand, unter 300 KB")).clicked() {
+                    if ui.button(tr!("🖼 Logo wählen…")).on_hover_text(tr!("PNG oder JPG, am besten quer und mit wenig Rand. Große PNG werden automatisch verkleinert; durchsichtiger Hintergrund bleibt durchsichtig.")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Bild"), &["png", "jpg", "jpeg"]).pick_file() {
                             meldung = Some(match std::fs::read(&p).map_err(anyhow::Error::from).and_then(|roh| f.logo_setzen(&roh)) {
                                 Ok(b) => tr!("Logo übernommen ({a} × {b} Pixel) — mit „Speichern“ festhalten.", a = b.breite, b = b.hoehe),
@@ -323,6 +323,33 @@ impl App {
                     }
                     if !f.logo.is_empty() && ui.button(tr!("✖ Logo entfernen")).clicked() {
                         f.logo.clear();
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Hausfarbe"));
+                ui.horizontal_wrapped(|ui| {
+                    use ecu_werkbank::pdf;
+                    let c = pdf::farbe_lesen(&f.farbe).unwrap_or(pdf::STANDARD_AKZENT);
+                    let mut rgb = [c.0, c.1, c.2];
+                    if ui.color_edit_button_rgb(&mut rgb).on_hover_text(tr!("Farbe des Titelbalkens und der Überschriften in allen PDF-Berichten")).changed() {
+                        f.farbe = pdf::farbe_text((rgb[0], rgb[1], rgb[2]));
+                    }
+                    // kleine Vorschau: Balken mit Schrift in den abgeleiteten Farben
+                    let fb = pdf::Farben::aus(c);
+                    let farbe = |x: pdf::Rgb| egui::Color32::from_rgb((x.0 * 255.0) as u8, (x.1 * 255.0) as u8, (x.2 * 255.0) as u8);
+                    egui::Frame::none().fill(farbe(fb.akzent)).inner_margin(egui::Margin::symmetric(8.0, 3.0)).show(ui, |ui| {
+                        ui.label(egui::RichText::new(tr!("Fehlerspeicher-Protokoll")).strong().color(farbe(fb.balken_text)));
+                    });
+                    ui.label(egui::RichText::new(tr!("Überschrift")).strong().color(farbe(fb.ueberschrift)));
+                    ui.monospace(if f.farbe.is_empty() { tr!("Standard") } else { f.farbe.clone() });
+                    if !f.logo.is_empty() && ui.small_button(tr!("🎨 aus dem Logo")).on_hover_text(tr!("Die kräftigste Farbe des Logos als Hausfarbe nehmen (nur PNG)")).clicked() {
+                        match f.logo_farbe() {
+                            Some(c) => f.farbe = pdf::farbe_text(c),
+                            None => meldung = Some(tr!("Im Logo keine kräftige Farbe gefunden (oder kein PNG).")),
+                        }
+                    }
+                    if !f.farbe.is_empty() && ui.small_button(tr!("↺ Standard")).on_hover_text(tr!("Zurück zum Standardblau")).clicked() {
+                        f.farbe.clear();
                     }
                 });
                 ui.end_row();

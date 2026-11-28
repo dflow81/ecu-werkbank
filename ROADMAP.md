@@ -84,7 +84,7 @@ Plan siehe unten „Plan: Fahrzeug-Datenbank“. Baut auf Punkt 20 (Herstellerda
 | 58 | PDX-Import (ODX-Paket als ZIP) | ODIS | mittel | mittel | mittel | niedrig | 2.0 | ✅ `db odx` erkennt PDX (gespeichert/deflate) |
 | 59 | ~~Rollen und Rechte (lesen, codieren, flashen, verwalten)~~ | ODIS | – | – | – | **gestrichen** | – | ❌ nicht gebraucht (Entscheidung 18.11.2026); Ein-Personen-Programm, Schnittstelle nur lesend |
 | 60 | Plugin-Ordner `plugins/` (Hersteller, Importer, Decoder, Codierer, Flasher, Analyse) | – | mittel | hoch | mittel | niedrig | Vision | ⏳ |
-| 61 | Farben der PDF-Berichte einstellbar (Kopfbalken, Überschriften, Ampelfarben) — passend zum eigenen Firmenlogo | – | mittel | niedrig | niedrig | mittel | 2.0 | ⏳ Wunsch 28.11.2026; bisher fest blau. Logo mit durchsichtigem Hintergrund steht seit 28.11. direkt auf dem Balken |
+| 61 | Farben der PDF-Berichte einstellbar (Kopfbalken, Überschriften, Ampelfarben) — passend zum eigenen Firmenlogo | – | mittel | niedrig | niedrig | mittel | 2.0 | ✅ Hausfarbe im Firmenkopf (GUI-Farbwähler, „🎨 aus dem Logo“, `firmenkopf --farbe`): Titelbalken, Überschriften, Tabellenstreifen; bei heller Farbe dunkle Schrift. Ampelfarben bleiben bewusst fest (Bedeutung) |
 
 ## Stufen
 

@@ -121,11 +121,9 @@ fn anpassungen(a: &anpassung::Sicherung, m: &ModulSw) -> usize {
 /// PDF „Ersatzteil-Pass“.
 pub fn pass_pdf(v: &Vehicle, s: &Stand, c: &CodingBackup, a: &anpassung::Sicherung) -> Vec<u8> {
     let mut l = Layout::new();
-    let accent = (0.10, 0.32, 0.55);
+    let farben = pdf::farben();
     let grau = (0.4, 0.4, 0.4);
-    l.doc.banner(accent);
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, &tr!("Ersatzteil-Pass"), (1.0, 1.0, 1.0));
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, &tr!("{a} · erstellt mit ECUWerkbank", a = s.created), (0.85, 0.9, 1.0));
+    l.doc.titel_balken(&farben, &tr!("Ersatzteil-Pass"), &tr!("{a} · erstellt mit ECUWerkbank", a = s.created));
     l.y = pdf::A4_H - 100.0;
     let vin = s.vin.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| v.vin.clone());
     for (k, w) in [(tr!("Fahrzeug"), v.bezeichnung.clone()), (tr!("Kennzeichen"), v.kennzeichen.clone()), (tr!("Fahrgestellnummer"), vin.clone())] {
@@ -152,7 +150,7 @@ pub fn pass_pdf(v: &Vehicle, s: &Stand, c: &CodingBackup, a: &anpassung::Sicheru
         let tipp = pdf::wrap(&nach_dem_tausch(m), pdf::A4_W - 2.0 * MARGIN - 12.0, 8.5, Font::Regular);
         l.ensure(60.0 + 11.0 * tipp.len() as f32);
         let name = if m.name.is_empty() { m.system.clone() } else { m.name.clone() };
-        l.doc.rect(MARGIN, l.y - 3.0, pdf::A4_W - 2.0 * MARGIN, 14.0, (0.92, 0.94, 0.97));
+        l.doc.rect(MARGIN, l.y - 3.0, pdf::A4_W - 2.0 * MARGIN, 14.0, farben.hell);
         l.doc.text(MARGIN + 4.0, l.y, 10.0, Font::Bold, &clip(&format!("{name}  ({} {})", m.protocol, m.adresse), 470.0, 10.0));
         l.y -= 15.0;
         let sp = [MARGIN + 6.0, MARGIN + 130.0, MARGIN + 220.0, MARGIN + 330.0];

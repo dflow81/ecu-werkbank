@@ -12,10 +12,10 @@ use crate::vehicle::{self, Vehicle};
 
 pub fn to_pdf(v: &Vehicle, db: &LabelDb) -> Vec<u8> {
     let mut l = Layout::new();
-    let accent = (0.10, 0.32, 0.55);
-    l.doc.banner(accent);
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, crate::trs!("Fahrzeugakte"), (1.0, 1.0, 1.0));
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, &tr!("erstellt am {a} mit ECUWerkbank", a = crate::report::now_local()), (0.85, 0.9, 1.0));
+    let farben = pdf::farben();
+    l.doc.banner(farben.akzent);
+    l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, crate::trs!("Fahrzeugakte"), farben.balken_text);
+    l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, &tr!("erstellt am {a} mit ECUWerkbank", a = crate::report::now_local()), farben.balken_text2);
     l.y = pdf::A4_H - 100.0;
 
     let info = [

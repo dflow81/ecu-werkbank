@@ -371,10 +371,8 @@ impl Ergebnis {
     pub fn to_pdf(&self) -> Vec<u8> {
         let r = &self.report;
         let mut l = Layout::new();
-        let accent = (0.10, 0.32, 0.55);
-        l.doc.banner(accent);
-        l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, crate::trs!("Gebrauchtwagen-Check"), (1.0, 1.0, 1.0));
-        l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, &tr!("{a} · erstellt mit ECUWerkbank", a = r.created), (0.85, 0.9, 1.0));
+        let farben = pdf::farben();
+        l.doc.titel_balken(&farben, crate::trs!("Gebrauchtwagen-Check"), &tr!("{a} · erstellt mit ECUWerkbank", a = r.created));
         l.y = pdf::A4_H - 100.0;
         for (k, v) in [
             (crate::trs!("Fahrgestellnummer"), r.vin.clone().unwrap_or_else(|| crate::tr!("nicht gelesen"))),

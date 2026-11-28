@@ -268,6 +268,36 @@ pub fn png_verkleinern(roh: &[u8], max_b: u32, max_h: u32) -> Result<Vec<u8>> {
     Ok(png_schreiben(nb, nh, art, &aus))
 }
 
+/// Kräftigste häufige Farbe eines PNG (z. B. als Hausfarbe zum Logo): nur
+/// deckende, gesättigte Punkte zählen; die häufigste Farbgruppe gewinnt, ihr
+/// Mittelwert wird zurückgegeben (r, g, b in 0..1). None bei Grau-/Schwarzweiß-Bildern.
+pub fn hauptfarbe(roh: &[u8]) -> Result<Option<(f32, f32, f32)>> {
+    let p = png_pixel(roh)?;
+    if p.grau {
+        return Ok(None);
+    }
+    // Gruppen: je Kanal 8 Stufen (512 Gruppen); Summen für den Mittelwert
+    let mut gruppen = vec![(0u64, [0u64; 3]); 512];
+    for (i, c) in p.farbe.as_chunks::<3>().0.iter().enumerate() {
+        if p.alpha[i] < 200 {
+            continue;
+        }
+        let (max, min) = (*c.iter().max().unwrap_or(&0), *c.iter().min().unwrap_or(&0));
+        // zu grau oder zu dunkel/hell für eine Hausfarbe
+        if max < 60 || u16::from(max - min) * 100 < u16::from(max) * 35 {
+            continue;
+        }
+        let g = usize::from(c[0] >> 5) << 6 | usize::from(c[1] >> 5) << 3 | usize::from(c[2] >> 5);
+        gruppen[g].0 += 1;
+        for (summe, wert) in gruppen[g].1.iter_mut().zip(c) {
+            *summe += u64::from(*wert);
+        }
+    }
+    let Some((n, s)) = gruppen.into_iter().max_by_key(|(n, _)| *n).filter(|(n, _)| *n > 0) else { return Ok(None) };
+    let m = |k: usize| (s[k] / n) as f32 / 255.0;
+    Ok(Some((m(0), m(1), m(2))))
+}
+
 /// 8-Bit-PNG schreiben (ohne Zeilenfilter, zlib über miniz_oxide).
 fn png_schreiben(breite: u32, hoehe: u32, art: u8, daten: &[u8]) -> Vec<u8> {
     let kanaele = match art {
@@ -392,6 +422,12 @@ mod tests {
         // klein genug: unverändert
         assert_eq!(png_verkleinern(&klein, 800, 400).unwrap(), klein);
         assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+        // Hauptfarbe: rot (deckend) gewinnt, Durchsichtiges zählt nicht
+        let (r, g, b) = hauptfarbe(&klein).unwrap().unwrap();
+        assert!(r > 0.7 && g < 0.1 && b < 0.1);
+        // nur Grau: keine Hausfarbe
+        let grau = png_schreiben(2, 1, 2, &[120, 120, 120, 30, 30, 30]);
+        assert!(hauptfarbe(&grau).unwrap().is_none());
     }
 
     /// Kleines PNG selbst bauen (RGBA, Filter 0/1/2/4 gemischt).

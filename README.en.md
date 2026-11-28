@@ -1042,6 +1042,7 @@ with `coding-backup`, `anpassung-sichern`, `software`). No car needed.
 ```bash
 ./target/release/ecu-werkbank firmenkopf --name "Garage Example" --adresse "Example Road 1, 12345 Exampletown" --telefon "0123 456"
 ./target/release/ecu-werkbank firmenkopf --logo logo.png        # PNG or JPG; --logo "" removes it
+./target/release/ecu-werkbank firmenkopf --farbe "#8B1A1A"      # house colour of reports; --farbe logo = from the logo, "" = default
 ./target/release/ecu-werkbank firmenkopf --werkstattcode 12345/123/12345   # workshop code for writing (not shown in reports)
 ./target/release/ecu-werkbank firmenkopf --loeschen
 ```

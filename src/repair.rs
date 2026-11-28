@@ -47,10 +47,8 @@ pub fn clear_all(be: &Backend, r: &ScanReport) -> Vec<(String, Result<(), String
 pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, readiness_offen: &[String]) -> Vec<u8> {
     let d: Diff = diff(before, after, &[]);
     let mut l = Layout::new();
-    let accent = (0.10, 0.32, 0.55);
-    l.doc.banner(accent);
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, crate::trs!("Reparaturbericht"), (1.0, 1.0, 1.0));
-    l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, &tr!("{a} · erstellt mit ECUWerkbank", a = after.created), (0.85, 0.9, 1.0));
+    let farben = pdf::farben();
+    l.doc.titel_balken(&farben, crate::trs!("Reparaturbericht"), &tr!("{a} · erstellt mit ECUWerkbank", a = after.created));
     l.y = pdf::A4_H - 100.0;
     let km = |r: &ScanReport| r.km.map(|k| tr!(" bei {a} km", a = group_thousands(k))).unwrap_or_default();
     for (k, v) in [

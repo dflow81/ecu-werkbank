@@ -1132,6 +1132,9 @@ enum Command {
         /// Firmenlogo (PNG oder JPG); leer ("") entfernt das Logo
         #[arg(long)]
         logo: Option<PathBuf>,
+        /// Hausfarbe der Berichte (Titelbalken, Überschriften) als #RRGGBB, z. B. "#1A5290"; "logo" = aus dem Logo; leer ("") = Standard
+        #[arg(long)]
+        farbe: Option<String>,
         /// Firmenkopf entfernen
         #[arg(long)]
         loeschen: bool,
@@ -1755,10 +1758,19 @@ fn main() -> Result<()> {
             print!("{}", konfigvergleich::text(&x, &y, &db));
             Ok(())
         }
-        Command::Firmenkopf { name, adresse, telefon, email, zusatz, werkstattcode, logo, loeschen } => {
+        Command::Firmenkopf { name, adresse, telefon, email, zusatz, werkstattcode, logo, farbe, loeschen } => {
             use ecu_werkbank::firmenkopf;
             let mut f = if loeschen { firmenkopf::Firmenkopf::default() } else { firmenkopf::laden() };
-            let geaendert = loeschen || name.is_some() || adresse.is_some() || telefon.is_some() || email.is_some() || zusatz.is_some() || logo.is_some() || werkstattcode.is_some();
+            let geaendert = loeschen || name.is_some() || adresse.is_some() || telefon.is_some() || email.is_some() || zusatz.is_some() || logo.is_some() || werkstattcode.is_some() || farbe.is_some();
+            if let Some(c) = farbe {
+                f.farbe = if c.trim().is_empty() {
+                    String::new()
+                } else if c.trim().eq_ignore_ascii_case("logo") {
+                    ecu_werkbank::pdf::farbe_text(f.logo_farbe().ok_or_else(|| anyhow::anyhow!(tr!("Im Logo keine kräftige Farbe gefunden (oder kein PNG).")))?)
+                } else {
+                    ecu_werkbank::pdf::farbe_text(ecu_werkbank::pdf::farbe_lesen(&c).ok_or_else(|| anyhow::anyhow!(tr!("Farbe „{a}“ nicht verstanden — bitte als #RRGGBB, z. B. #1A5290.", a = c.trim())))?)
+                };
+            }
             if let Some(w) = werkstattcode {
                 if !w.trim().is_empty() {
                     ecu_werkbank::kwp::werkstattcode_aus(&w).ok_or_else(|| anyhow::anyhow!(tr!("Werkstattcode „{a}“ ungültig — Schreibweise Betriebsnummer/Importeur/Gerätenummer, z. B. 12345/123/12345.", a = w.trim())))?;
@@ -1789,6 +1801,9 @@ fn main() -> Result<()> {
             }
             if !f.werkstattcode.is_empty() {
                 println!("{}", tr!("Werkstattcode zum Schreiben: {a}", a = f.werkstattcode));
+            }
+            if !f.farbe.is_empty() {
+                println!("{}", tr!("Hausfarbe der Berichte: {a}", a = f.farbe));
             }
             Ok(())
         }

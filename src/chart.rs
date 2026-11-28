@@ -165,10 +165,9 @@ fn draw_chart(doc: &mut Doc, x: f32, y: f32, w: f32, h: f32, series: &[(&Column,
 pub fn to_pdf(title: &str, meta: &Meta, cols: &[Column]) -> Vec<u8> {
     let mut doc = Doc::new();
     doc.new_page();
-    let accent = (0.10, 0.32, 0.55);
-    doc.banner(accent);
-    doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, title, (1.0, 1.0, 1.0));
-    doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, crate::trs!("erstellt mit ECUWerkbank"), (0.85, 0.9, 1.0));
+    let farben = pdf::farben();
+    let accent = farben.ueberschrift;
+    doc.titel_balken(&farben, title, crate::trs!("erstellt mit ECUWerkbank"));
     let mut y = pdf::A4_H - 100.0;
 
     let t0 = cols.iter().filter_map(|c| c.points.first().map(|p| p[0])).fold(f64::INFINITY, f64::min);

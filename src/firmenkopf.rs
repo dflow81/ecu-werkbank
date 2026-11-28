@@ -23,6 +23,10 @@ pub struct Firmenkopf {
     /// siehe `kwp::werkstattcode` — erscheint nicht im Bericht
     #[serde(skip_serializing_if = "String::is_empty")]
     pub werkstattcode: String,
+    /// Hausfarbe der Berichte als „#RRGGBB“ (Titelbalken, Überschriften);
+    /// leer = Standardblau
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub farbe: String,
 }
 
 /// Größtes erlaubtes Logo (Datei), damit Berichte klein bleiben.
@@ -60,6 +64,12 @@ impl Firmenkopf {
         Ok(b)
     }
 
+    /// Kräftigste Farbe des Logos (nur PNG), als Vorschlag für die Hausfarbe.
+    pub fn logo_farbe(&self) -> Option<(f32, f32, f32)> {
+        let roh = crate::bild::base64_lesen(&self.logo).ok()?;
+        crate::bild::hauptfarbe(&roh).ok().flatten()
+    }
+
     /// Das gespeicherte Logo als Bild (None ohne Logo oder wenn es unlesbar ist).
     pub fn logo_bild(&self) -> Option<crate::bild::Bild> {
         if self.logo.trim().is_empty() {
@@ -91,7 +101,7 @@ pub fn laden() -> Firmenkopf {
 /// Speichern; ein leerer Firmenkopf löscht die Datei.
 pub fn speichern(f: &Firmenkopf) -> Result<()> {
     let p = pfad();
-    if f.ist_leer() && f.werkstattcode.trim().is_empty() {
+    if f.ist_leer() && f.werkstattcode.trim().is_empty() && f.farbe.trim().is_empty() {
         if crate::ablage::existiert(&p) {
             crate::ablage::entfernen(&p)?;
         }
@@ -157,5 +167,44 @@ mod tests {
         assert!(f.logo_setzen(b"kein bild").is_err());
         let ohne = String::from_utf8_lossy(&d.to_bytes_mit("t", None)).to_string();
         assert!(!ohne.contains("Kfz Muster"));
+    }
+
+    #[test]
+    fn hausfarbe_balken_und_lesbare_schrift() {
+        use crate::pdf::{farbe_lesen, farbe_text, Farben, STANDARD_AKZENT};
+        assert_eq!(farbe_lesen("#1A5290"), Some((26.0 / 255.0, 82.0 / 255.0, 144.0 / 255.0)));
+        assert_eq!(farbe_lesen("ff0000"), Some((1.0, 0.0, 0.0)));
+        assert!(farbe_lesen("blau").is_none() && farbe_lesen("#12345").is_none());
+        assert_eq!(farbe_text(farbe_lesen("#1a5290").unwrap()), "#1A5290");
+        // dunkle Farbe: weiße Schrift, Überschrift = Hausfarbe
+        let dunkel = Farben::aus(STANDARD_AKZENT);
+        assert_eq!((dunkel.balken_text, dunkel.ueberschrift), ((1.0, 1.0, 1.0), STANDARD_AKZENT));
+        // helle Farbe (Gelb): dunkle Schrift im Balken, Überschrift abgedunkelt
+        let gelb = Farben::aus((1.0, 0.85, 0.1));
+        assert!(crate::pdf::helligkeit(gelb.balken_text) < 0.2 && crate::pdf::helligkeit(gelb.ueberschrift) < 0.6);
+        assert!(crate::pdf::helligkeit(gelb.hell) > 0.9, "Streifen bleibt hell");
+        // der Firmenkopf im gelben Balken ist dunkel geschrieben
+        let mut d = crate::pdf::Doc::new();
+        d.new_page();
+        d.titel_balken(&gelb, "Titel", "Unterzeile");
+        let f = Firmenkopf { name: "Kfz Muster".into(), ..Default::default() };
+        let pdf = String::from_utf8_lossy(&d.to_bytes_mit("t", Some(&f))).to_string();
+        assert!(pdf.contains("0.08 0.08 0.08 rg /F2 10.0 Tf"), "dunkle Schrift im hellen Balken");
+        assert!(pdf.contains("1.00 0.85 0.10 rg 0.0 772.0 595.0 70.0 re f"), "Balken in der Hausfarbe");
+    }
+
+    #[test]
+    fn nur_hausfarbe_wird_gespeichert() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ecuwb-farbe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        speichern(&Firmenkopf { farbe: "#AA0000".into(), ..Default::default() }).unwrap();
+        assert_eq!(laden().farbe, "#AA0000");
+        assert_eq!(crate::pdf::farben().akzent, (170.0 / 255.0, 0.0, 0.0));
+        speichern(&Firmenkopf::default()).unwrap();
+        assert_eq!(crate::pdf::farben().akzent, crate::pdf::STANDARD_AKZENT);
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

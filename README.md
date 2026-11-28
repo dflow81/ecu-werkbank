@@ -1067,6 +1067,7 @@ Vergleicht die gespeicherten Codier- und Anpassungs-Sicherungen und Softwarestä
 ```bash
 ./target/release/ecu-werkbank firmenkopf --name "Kfz Muster" --adresse "Musterweg 1, 12345 Musterstadt" --telefon "0123 456"
 ./target/release/ecu-werkbank firmenkopf --logo logo.png        # PNG oder JPG; --logo "" entfernt es
+./target/release/ecu-werkbank firmenkopf --farbe "#8B1A1A"      # Hausfarbe der Berichte; --farbe logo = aus dem Logo, "" = Standard
 ./target/release/ecu-werkbank firmenkopf --werkstattcode 12345/123/12345   # Werkstattcode zum Schreiben (nicht im Bericht)
 ./target/release/ecu-werkbank firmenkopf --loeschen
 ```

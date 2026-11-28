@@ -598,14 +598,12 @@ impl ScanReport {
     /// PDF-Fassung.
     pub fn to_pdf(&self) -> Vec<u8> {
         let mut l = Layout::new();
-        let accent = (0.10, 0.32, 0.55);
+        let farben = pdf::farben();
         let red = (0.75, 0.15, 0.12);
         let green = (0.15, 0.50, 0.25);
 
         // Kopf
-        l.doc.banner(accent);
-        l.doc.text_rgb(MARGIN, pdf::A4_H - 42.0, 20.0, Font::Bold, crate::trs!("Fehlerspeicher-Protokoll"), (1.0, 1.0, 1.0));
-        l.doc.text_rgb(MARGIN, pdf::A4_H - 58.0, 9.0, Font::Regular, crate::trs!("erstellt mit ECUWerkbank"), (0.85, 0.9, 1.0));
+        l.doc.titel_balken(&farben, crate::trs!("Fehlerspeicher-Protokoll"), crate::trs!("erstellt mit ECUWerkbank"));
         l.y = pdf::A4_H - 100.0;
 
         let info: Vec<(&str, String)> = [
@@ -721,7 +719,7 @@ impl ScanReport {
         let status_w = pdf::A4_W - MARGIN - dcols[2];
         for m in with_faults {
             l.ensure(44.0);
-            l.doc.rect(MARGIN, l.y - 5.0, pdf::A4_W - 2.0 * MARGIN, 18.0, (0.92, 0.94, 0.97));
+            l.doc.rect(MARGIN, l.y - 5.0, pdf::A4_W - 2.0 * MARGIN, 18.0, farben.hell);
             let mut title = m.title();
             if let Some(i) = m.ident.first() {
                 title.push_str(&format!("  —  {i}"));
@@ -846,13 +844,15 @@ pub(crate) fn clip(s: &str, width: f32, size: f32) -> String {
 pub(crate) struct Layout {
     pub(crate) doc: Doc,
     pub(crate) y: f32,
+    /// Hausfarben (aus dem Firmenkopf)
+    pub(crate) farben: pdf::Farben,
 }
 
 impl Layout {
     pub(crate) fn new() -> Self {
         let mut doc = Doc::new();
         doc.new_page();
-        Self { doc, y: pdf::A4_H - MARGIN }
+        Self { doc, y: pdf::A4_H - MARGIN, farben: pdf::farben() }
     }
 
     /// Neue Seite, wenn weniger als `h` Platz bleibt.
@@ -865,7 +865,7 @@ impl Layout {
 
     pub(crate) fn heading(&mut self, s: &str) {
         self.ensure(40.0);
-        self.doc.text_rgb(MARGIN, self.y, 13.0, Font::Bold, s, (0.10, 0.32, 0.55));
+        self.doc.text_rgb(MARGIN, self.y, 13.0, Font::Bold, s, self.farben.ueberschrift);
         self.y -= 18.0;
     }
 }
