@@ -1023,6 +1023,7 @@ GUI: Reiter **„Mitschnitt“**.
 ```bash
 ./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.pcap   # Wireshark
 ./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.asc    # Vector/SavvyCAN
+./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.blf    # Vector BLF (gepackt), python-can
 ./target/release/ecu-werkbank dbc-decode --dbc eigene.dbc --log mitschnitt.log [--nur Drehzahl]
 ```
 
@@ -1392,7 +1393,7 @@ und Stand in ECUWerkbank:
 | 33 | OBD-II/EOBD (Modi 01, 02, 03, 04, 07, 09, 0A) | ✅ `obd-*`, GUI „OBD-II“ (inkl. Freeze-Frame) | – |
 | – | Messwerte protokollieren (CSV) | ✅ `obd-live --csv` | ✅ `kwp-block --csv` |
 | – | Mitschnitt aufzeichnen/auswerten | ✅ `record`, `decode-log` | ✅ inkl. Prüfbericht |
-| – | Mitschnitt als PCAP/ASC, DBC-Signale | ✅ `log-export`, `dbc-decode` | ✅ |
+| – | Mitschnitt als PCAP/ASC/BLF, Messwerte als MDF4, DBC-Signale | ✅ `log-export`, `csv-mdf`, `dbc-decode` | ✅ |
 | – | Live-CAN-Monitor mit Rauschfilter | ✅ GUI „CAN-Monitor“ (nur zuhören) | ✅ |
 | – | Steuergerät neu starten, Fehleranzahl | ✅ `ecu-reset` (mit `--ja`), `dtc-anzahl` | – |
 | – | Service-Anzeige lesen / zurückstellen | 🟡 `service` (Kennungen je Fahrzeug lernen; Golf 6: km seit Service bestätigt) | – |

@@ -318,12 +318,12 @@ enum Command {
         #[arg(long)]
         schleife: bool,
     },
-    /// CAN-Mitschnitt (candump) umwandeln: .pcap für Wireshark, .asc für Vector-/SavvyCAN-Werkzeuge
+    /// CAN-Mitschnitt (candump) umwandeln: .pcap für Wireshark, .asc für Vector-/SavvyCAN-Werkzeuge, .blf (Vector Binary Logging)
     LogExport {
         /// Mitschnitt im candump-Format
         #[arg(long)]
         log: PathBuf,
-        /// Zieldatei, Endung bestimmt das Format (.pcap oder .asc)
+        /// Zieldatei, Endung bestimmt das Format (.pcap, .asc oder .blf)
         #[arg(long)]
         out: PathBuf,
     },
@@ -1454,7 +1454,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::LogExport { log, out } => {
-            let format = ecu_werkbank::spurexport::Format::aus_pfad(&out).context(tr!("Zieldatei braucht die Endung .pcap oder .asc"))?;
+            let format = ecu_werkbank::spurexport::Format::aus_pfad(&out).context(tr!("Zieldatei braucht die Endung .pcap, .asc oder .blf"))?;
             let text = ecu_werkbank::ablage::lesen(&log).with_context(|| tr!("Log lesen: {a}", a = log.display()))?;
             let n = ecu_werkbank::spurexport::frames(&text).len();
             ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::spurexport::umwandeln(&text, format))?;

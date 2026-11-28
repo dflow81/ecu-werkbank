@@ -12,6 +12,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **MDF4-Export** (Roadmap 45): Messwerte als `.mf4` (ASAM MDF 4.1) für Mess- und
   Auswerteprogramme — in der Live-Grafik „💾 Als MDF4“, für CSV-Aufzeichnungen `csv-mdf`.
   Jede Kurve behält ihre eigenen Zeitpunkte, Name und Einheit.
+- **BLF-Export** für CAN-Mitschnitte: `log-export --out mitschnitt.blf` (Vector Binary Logging,
+  gepackt; CAN und CAN FD, 11/29 Bit). Zusätzlich zu PCAP und ASC.
 
 ### Verbessert
 - **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens

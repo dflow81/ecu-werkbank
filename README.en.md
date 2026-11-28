@@ -999,6 +999,7 @@ another, working diagnostic tool opens a channel. In the GUI: tab **“Capture�
 ```bash
 ./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.pcap   # Wireshark
 ./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.asc    # Vector/SavvyCAN
+./target/release/ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.blf    # Vector BLF (compressed), python-can
 ./target/release/ecu-werkbank dbc-decode --dbc eigene.dbc --log mitschnitt.log [--nur Drehzahl]
 ```
 
@@ -1358,7 +1359,7 @@ ECUWerkbank:
 | 33 | OBD-II/EOBD (modes 01, 02, 03, 04, 07, 09, 0A) | ✅ `obd-*`, GUI “OBD-II” (incl. freeze frame) | – |
 | – | Log measured values (CSV) | ✅ `obd-live --csv` | ✅ `kwp-block --csv` |
 | – | Record/analyse captures | ✅ `record`, `decode-log` | ✅ incl. check report |
-| – | Capture as PCAP/ASC, DBC signals | ✅ `log-export`, `dbc-decode` | ✅ |
+| – | Capture as PCAP/ASC/BLF, measured values as MDF4, DBC signals | ✅ `log-export`, `csv-mdf`, `dbc-decode` | ✅ |
 | – | Live CAN monitor with noise filter | ✅ GUI “CAN monitor” (listen only) | ✅ |
 | – | Restart control unit, fault count | ✅ `ecu-reset` (with `--ja`), `dtc-anzahl` | – |
 | – | Read / reset service display | 🟡 `service` (learn identifiers per vehicle; Golf 6: km since service confirmed) | – |
