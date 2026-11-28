@@ -146,6 +146,33 @@ impl App {
         });
     }
 
+    /// CAN oder DoIP automatisch erkennen und den Transport umstellen.
+    pub(super) fn zugang_erkennen(&mut self) {
+        self.im_hintergrund(tr!("Auto suchen (CAN und DoIP)"), move || {
+            let e = ecu_werkbank::autoerkennung::erkennen();
+            Box::new(move |app: &mut App| {
+                use ecu_werkbank::autoerkennung::Zugang;
+                match e.vorschlag() {
+                    Some(t) => {
+                        match &t.zugang {
+                            Zugang::Can { iface } => {
+                                app.transport = "socketcan".into();
+                                app.iface = iface.clone();
+                            }
+                            Zugang::Doip { adresse, .. } => {
+                                app.transport = "doip".into();
+                                app.port = adresse.clone();
+                            }
+                        }
+                        let mehr = if e.treffer.len() > 1 { tr!(" (auch gefunden: {a})", a = e.treffer.iter().filter(|x| *x != t).map(|x| x.text()).collect::<Vec<_>>().join("; ")) } else { String::new() };
+                        app.status = tr!("Erkannt: {a}{m}", a = t.text(), m = mehr);
+                    }
+                    None => app.status = e.hinweise.join(" "),
+                }
+            })
+        });
+    }
+
     /// OBD-Freeze-Frame (Umgebungsbedingungen) im Hintergrund lesen.
     pub(super) fn freeze_frame_lesen(&mut self) {
         let be = self.backend();

@@ -1300,6 +1300,12 @@ Unknown answers remain as “freeze frame data (raw)”.
 | K-line with KKL cable | very old VW (before ~2004, KW1281) | `kline --port /dev/ttyUSB0 --adresse 0x01` | 🟡 simulation only |
 | J2534 adapter | Windows only, 64-bit drivers | `-t j2534`, GUI transport “J2534 adapter” | 🟡 built only |
 
+**Detect automatically:** `ecu-werkbank erkennen` (GUI: 🔎 next to the transport) queries all
+CAN adapters and broadcasts on every network card for a DoIP gateway at the same time —
+read-only. With `-t auto` every command uses what was found; if both answer, DoIP is used. A CAN
+adapter and a DoIP cable may be plugged in together (different pins), but only one connection
+talks to the car at a time. For DoIP set the USB Ethernet adapter to “Link-Local only”.
+
 **K-line behind the gateway** (from our own capture on the Polo 6R with a workshop tool): such
 control units answer the TP 2.0 channel setup only briefly with `00 D0 xx`. ECUWerkbank then opens
 the tunnel (`200#<target> C0 A0`, tester 0x7A0, answer 0x7xx), sends the 5-baud address as the

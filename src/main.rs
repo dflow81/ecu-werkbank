@@ -25,7 +25,8 @@ struct Cli {
     /// CAN-Interface für SocketCAN (z. B. can0, vcan0)
     #[arg(short, long, default_value = "can0")]
     iface: String,
-    /// Transport: socketcan | elm327 (seriell USB/BT) | wifi (ELM327 TCP) | demo (ohne Adapter)
+    /// Transport: socketcan | elm327 (seriell USB/BT) | wifi (ELM327 TCP) | doip (Ethernet) |
+    /// auto (CAN oder DoIP selbst erkennen) | demo (ohne Adapter)
     #[arg(short, long, default_value = ecu_werkbank::transport::STANDARD_TRANSPORT)]
     transport: String,
     /// Serieller Port für ELM327 (USB /dev/ttyUSB0, BT /dev/rfcomm0; Windows COM3 …) bzw.
@@ -66,6 +67,22 @@ impl Cli {
             "doip" => Backend::Doip {
                 addr: self.port.clone(),
             },
+            "auto" => {
+                let e = ecu_werkbank::autoerkennung::erkennen();
+                match e.vorschlag() {
+                    Some(t) => {
+                        eprintln!("{}", ecu_werkbank::tr!("Automatisch erkannt: {a}", a = t.text()));
+                        t.backend()
+                    }
+                    None => {
+                        for h in &e.hinweise {
+                            eprintln!("{h}");
+                        }
+                        eprintln!("{}", ecu_werkbank::tr!("Nichts erkannt — weiter mit SocketCAN ({a}).", a = self.iface));
+                        Backend::SocketCan { iface: self.iface.clone() }
+                    }
+                }
+            }
             "j2534" => Backend::J2534 {
                 port: self.port.clone(),
             },
@@ -817,6 +834,8 @@ enum Command {
     },
     /// Schnell-Check: alle Fehler, Readiness, Spannung, Wartung — mit Ampel und PDF
     Check,
+    /// Erkennen, wie das Auto erreichbar ist: CAN-Adapter oder DoIP (Ethernet) — nur lesen
+    Erkennen,
     /// Batterie-/Starttest: Spannung messen, währenddessen Motor starten
     Batterie {
         /// Messdauer in Sekunden
@@ -2144,6 +2163,23 @@ fn main() -> Result<()> {
         Command::Stellen { funktion, muster, seconds, ja } => stellen(&be, &db, &funktion, &muster, seconds, ja),
         Command::Handy { port, pids, seconds } => handy(&be, &db, port, &pids, seconds, cli.fahrzeug.as_deref()),
         Command::Check => quick_check(&be, &db, cli.fahrzeug.as_deref()),
+        Command::Erkennen => {
+            let e = ecu_werkbank::autoerkennung::erkennen();
+            for t in &e.treffer {
+                println!("✔ {}", t.text());
+            }
+            for h in &e.hinweise {
+                println!("  {h}");
+            }
+            if let Some(t) = e.vorschlag() {
+                let (art, wert) = match &t.zugang {
+                    ecu_werkbank::autoerkennung::Zugang::Can { iface } => ("socketcan", format!("--iface {iface}")),
+                    ecu_werkbank::autoerkennung::Zugang::Doip { adresse, .. } => ("doip", format!("--port {adresse}")),
+                };
+                println!("{}", ecu_werkbank::tr!("Vorschlag: -t {a} {w}  (oder einfach -t auto)", a = art, w = wert));
+            }
+            Ok(())
+        }
         Command::Batterie { seconds } => battery_test(&be, seconds, cli.fahrzeug.as_deref()),
         Command::Akte { out } => {
             let v = need_vehicle(cli.fahrzeug.as_deref())?;

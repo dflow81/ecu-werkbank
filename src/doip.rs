@@ -81,11 +81,27 @@ pub fn fahrzeug_lesen(nutz: &[u8], adresse: &str) -> Option<Fahrzeug> {
 
 /// Fahrzeuge im Netz suchen (UDP-Rundruf, wartet `warten`).
 pub fn suchen(ziel: &str, warten: Duration) -> Result<Vec<Fahrzeug>> {
+    suchen_mehrere(&[ziel.to_string()], warten)
+}
+
+/// Wie [`suchen`], aber an mehrere Ziele (z. B. die Rundruf-Adresse jeder
+/// Netzwerkkarte). Fehler gibt es nur, wenn kein einziges Ziel erreichbar war.
+pub fn suchen_mehrere(ziele: &[String], warten: Duration) -> Result<Vec<Fahrzeug>> {
     let sock = UdpSocket::bind(("0.0.0.0", 0))?;
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let ziel = if ziel.contains(':') { ziel.to_string() } else { format!("{ziel}:{PORT}") };
-    sock.send_to(&nachricht(typ::FAHRZEUG_ANFRAGE, &[]), &ziel).with_context(|| tr!("DoIP-Rundruf an {a}", a = ziel))?;
+    let mut gesendet = false;
+    let mut letzter_fehler = None;
+    for ziel in ziele {
+        let ziel = if ziel.contains(':') { ziel.to_string() } else { format!("{ziel}:{PORT}") };
+        match sock.send_to(&nachricht(typ::FAHRZEUG_ANFRAGE, &[]), &ziel).with_context(|| tr!("DoIP-Rundruf an {a}", a = ziel)) {
+            Ok(_) => gesendet = true,
+            Err(e) => letzter_fehler = Some(e),
+        }
+    }
+    if !gesendet {
+        return Err(letzter_fehler.unwrap_or_else(|| anyhow::anyhow!(tr!("Kein Ziel für den DoIP-Rundruf"))));
+    }
     let ende = std::time::Instant::now() + warten;
     let mut out = Vec::new();
     let mut buf = [0u8; 512];

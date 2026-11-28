@@ -6,6 +6,7 @@
 pub mod akte;
 pub mod can;
 pub mod anpassung;
+pub mod autoerkennung;
 pub mod autotest;
 pub mod backup;
 pub mod blick;

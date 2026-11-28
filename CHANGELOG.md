@@ -14,6 +14,9 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Jede Kurve behält ihre eigenen Zeitpunkte, Name und Einheit.
 - **BLF-Export** für CAN-Mitschnitte: `log-export --out mitschnitt.blf` (Vector Binary Logging,
   gepackt; CAN und CAN FD, 11/29 Bit). Zusätzlich zu PCAP und ASC.
+- **CAN oder DoIP automatisch erkennen:** `erkennen` bzw. `-t auto`, in der Oberfläche 🔎 neben dem
+  Transport. Fragt alle CAN-Adapter und ruft über jede Netzwerkkarte nach DoIP-Gateways (auch über
+  einen USB-Ethernet-Adapter); nur lesend.
 
 ### Verbessert
 - **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens

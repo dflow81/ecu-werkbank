@@ -1023,6 +1023,13 @@ impl eframe::App for App {
                         }
                         ui.selectable_value(&mut self.transport, "demo".into(), tr!("🚗 Demo-Fahrzeug"));
                     });
+                if ui
+                    .add_enabled(!self.bus_beschaeftigt(), egui::Button::new("🔎"))
+                    .on_hover_text(tr!("Automatisch erkennen: CAN-Adapter oder DoIP (Ethernet)? Fragt nur lesend."))
+                    .clicked()
+                {
+                    self.zugang_erkennen();
+                }
                 match self.transport.as_str() {
                     "socketcan" => {
                         ui.label("iface:");

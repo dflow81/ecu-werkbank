@@ -1333,6 +1333,13 @@ im Kombi nie gestellt worden — ECUWerkbank schreibt das dazu. Unbekannte Antwo
 | K-Leitung mit KKL-Kabel | sehr alte VW (vor ~2004, KW1281) | `kline --port /dev/ttyUSB0 --adresse 0x01` | 🟡 nur Simulation |
 | J2534-Adapter | nur Windows, 64-Bit-Treiber | `-t j2534`, GUI-Transport „J2534-Adapter“ | 🟡 nur gebaut |
 
+**Automatisch erkennen:** `ecu-werkbank erkennen` (GUI: 🔎 neben dem Transport) fragt
+gleichzeitig alle CAN-Adapter und sucht per Rundruf über jede Netzwerkkarte nach einem
+DoIP-Gateway — nur lesend. Mit `-t auto` nimmt jeder Befehl den gefundenen Zugang; antworten
+beide, wird DoIP genommen. CAN-Adapter und DoIP-Kabel dürfen gleichzeitig stecken (andere Pins),
+es spricht aber immer nur eine Verbindung mit dem Auto. Für DoIP am USB-Ethernet-Adapter in den
+Netzwerkeinstellungen „Nur Link-Local“ wählen.
+
 **K-Leitung hinter dem Gateway** (aus einem eigenen Mitschnitt am Polo 6R mit Werkstattgerät):
 Solche Steuergeräte antworten auf den TP-2.0-Kanalaufbau nur kurz mit `00 D0 xx`. Dann öffnet
 ECUWerkbank den Tunnel (`200#<Ziel> C0 A0`, Tester 0x7A0, Antwort 0x7xx), schickt als erste
