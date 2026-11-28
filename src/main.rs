@@ -1275,6 +1275,14 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// CSV-Aufzeichnung als MDF4 (.mf4) für Mess- und Auswerteprogramme
+    CsvMdf {
+        /// CSV-Datei (von --csv oder aus der GUI)
+        file: PathBuf,
+        /// Ausgabe (Standard: gleicher Name mit .mf4)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Fahrzeug-Historie: alle Fahrzeuge, oder die Scans eines Fahrzeugs (--fahrzeug)
     History,
     /// Zwei Scans vergleichen: neueste zwei des Fahrzeugs (--fahrzeug) oder zwei Dateien
@@ -2381,6 +2389,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::CsvPdf { file, out } => csv_pdf(&file, out.as_deref(), cli.fahrzeug.as_deref()),
+        Command::CsvMdf { file, out } => {
+            let cols = ecu_werkbank::csvlog::read(&file)?;
+            let out = out.unwrap_or_else(|| file.with_extension("mf4"));
+            let kommentar = tr!("Aus {a}", a = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+            ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::mdf::schreiben(&cols, &kommentar, ecu_werkbank::mdf::jetzt_ns()))?;
+            println!("{}", tr!("MDF4 geschrieben: {a} ({b} Kurve(n))", a = out.display(), b = cols.len()));
+            Ok(())
+        }
         Command::CodingBackup { no_tp20 } => coding_backup(&be, &db, !no_tp20, cli.fahrzeug.as_deref()),
         Command::CodingList => coding_list(),
         Command::CodingCompare { old, new } => coding_compare(old.as_deref(), new.as_deref(), &db),

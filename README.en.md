@@ -747,6 +747,7 @@ VIN is known, it is renamed.
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 report          # PDF → berichte/, scan → historie/
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 kwp-block --address 0x01 --block 1,2 --count 0 --csv fahrt.csv
 ./target/release/ecu-werkbank -f "B XY 123" csv-pdf ~/.local/share/ecu-werkbank/fahrzeuge/*/aufzeichnungen/fahrt.csv
+./target/release/ecu-werkbank csv-mdf fahrt.csv                     # as MDF4 (.mf4) for measurement/analysis software
 ./target/release/ecu-werkbank fahrzeuge                               # overview of all vehicles
 ```
 

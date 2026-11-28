@@ -759,6 +759,7 @@ Ordner nach Kennzeichen; sobald die VIN bekannt ist, wird er umbenannt.
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 report          # PDF → berichte/, Scan → historie/
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 kwp-block --address 0x01 --block 1,2 --count 0 --csv fahrt.csv
 ./target/release/ecu-werkbank -f "B XY 123" csv-pdf ~/.local/share/ecu-werkbank/fahrzeuge/*/aufzeichnungen/fahrt.csv
+./target/release/ecu-werkbank csv-mdf fahrt.csv                     # als MDF4 (.mf4) für Mess-/Auswerteprogramme
 ./target/release/ecu-werkbank fahrzeuge                               # Übersicht aller Fahrzeuge
 ```
 

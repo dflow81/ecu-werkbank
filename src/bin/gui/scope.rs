@@ -624,6 +624,9 @@ impl App {
             if ui.add_enabled(has_data, egui::Button::new(tr!("📄 Als PDF"))).on_hover_text(tr!("Alle sichtbaren Kurven als PDF in den Fahrzeugordner (scope/)")).clicked() {
                 self.scope_pdf();
             }
+            if ui.add_enabled(has_data, egui::Button::new(tr!("💾 Als MDF4"))).on_hover_text(tr!("Alle sichtbaren Kurven als MDF4-Datei (.mf4) für Mess- und Auswerteprogramme in den Fahrzeugordner (scope/)")).clicked() {
+                self.scope_mdf();
+            }
             if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("Alle entfernen"))).clicked() {
                 self.scope_series.clear();
                 self.scope_file = None;

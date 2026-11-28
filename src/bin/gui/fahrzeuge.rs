@@ -134,6 +134,33 @@ impl App {
         ecu_werkbank::vehicle::resolve(None, self.active_vehicle.as_deref()).ok()?.sub(sub).ok()
     }
 
+    /// Sichtbare Kurven als MDF4 in den Fahrzeugordner (scope/).
+    pub(super) fn scope_mdf(&mut self) {
+        let cols: Vec<ecu_werkbank::csvlog::Column> = self
+            .scope_series
+            .iter()
+            .filter(|s| s.visible && !s.points.is_empty())
+            .map(|s| ecu_werkbank::csvlog::Column { name: s.name.clone(), unit: s.unit.clone(), points: s.points.iter().copied().collect(), soll: s.soll })
+            .collect();
+        if cols.is_empty() {
+            self.status = tr!("Keine sichtbaren Kurven mit Daten.");
+            return;
+        }
+        let Some(dir) = self.vehicle_sub("scope") else {
+            self.status = tr!("Kein Ordner für die Datei verfügbar.");
+            return;
+        };
+        let kommentar = match self.active_vehicle.as_deref().and_then(ecu_werkbank::vehicle::load) {
+            Some(v) => format!("{} · {}", v.label(), ecu_werkbank::report::now_local()),
+            None => ecu_werkbank::report::now_local(),
+        };
+        let path = dir.join(ecu_werkbank::vehicle::stamped("scope", "mf4"));
+        self.status = match ecu_werkbank::ablage::schreiben(&path, ecu_werkbank::mdf::schreiben(&cols, &kommentar, ecu_werkbank::mdf::jetzt_ns())) {
+            Ok(()) => tr!("MDF4 gespeichert: {a} ({b} Kurve(n))", a = path.display(), b = cols.len()),
+            Err(e) => tr!("MDF4: {e}", e = format!("{e:#}")),
+        };
+    }
+
     pub(super) fn scope_pdf(&mut self) {
         let cols: Vec<ecu_werkbank::csvlog::Column> = self
             .scope_series

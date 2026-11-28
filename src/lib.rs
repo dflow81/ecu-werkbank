@@ -18,6 +18,7 @@ pub mod codiertexte;
 pub mod control;
 pub mod connect;
 pub mod csvlog;
+pub mod mdf;
 pub mod datensicherung;
 pub mod ablage;
 pub mod ansichten;

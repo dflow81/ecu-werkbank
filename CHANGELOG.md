@@ -9,6 +9,9 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   und „🎨 aus dem Logo“, oder `firmenkopf --farbe "#8B1A1A"` bzw. `--farbe logo`. Gilt für
   Titelbalken, Überschriften und Tabellenstreifen aller PDF-Berichte; bei heller Farbe wird die
   Schrift im Balken automatisch dunkel. Ampelfarben bleiben fest.
+- **MDF4-Export** (Roadmap 45): Messwerte als `.mf4` (ASAM MDF 4.1) für Mess- und
+  Auswerteprogramme — in der Live-Grafik „💾 Als MDF4“, für CSV-Aufzeichnungen `csv-mdf`.
+  Jede Kurve behält ihre eigenen Zeitpunkte, Name und Einheit.
 
 ### Verbessert
 - **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens
