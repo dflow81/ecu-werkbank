@@ -2,6 +2,36 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## 1.1.0 — 28.11.2026
+
+### Neu
+- **Lokaler Textkatalog:** Eine Textsammlung (TOML mit `[quelle]` und Katalogtabellen) lässt sich
+  übernehmen — Code-Katalog, Katalogtexte, Einheiten und Labelzeilen mit Originalkennung
+  (führende Nullen bleiben) und Quelldatei. Suche nach Kennung, Dateiname und Text in der GUI
+  (Fahrzeug-Datenbank → „Textkatalog durchsuchen“) und mit `db katalog`. Nur Referenz: keine
+  Zuordnung zu Steuergeräten, keine DIDs, Kanäle oder Rückstellwerte daraus. Bleibt immer lokal.
+- **Fehleranzeige:** Unter einem Fehler stehen jetzt Alternativtexte und — nur bei UDS und genau
+  der gemeldeten Fehlerart — die Fehlerkombination aus der Datenbank (GUI „ℹ Katalog“, Terminal).
+- **Live-Grafik:** Auswahlliste mit Suche für Messwertblöcke und UDS-Kennungen mit ihren Namen;
+  „Teilenummer lesen“, damit die Namen aus der Fahrzeug-Datenbank gefunden werden.
+- Identifikation zeigt UDS-Anpassungen der Datenbank als Referenz.
+
+### Verbessert
+- **Import erkennt Dateien sicherer:** TOML wird ganz gelesen; `["quelle"]` zählt wie `[quelle]`.
+  Neuimport ersetzt die gleiche Quelle; geht etwas schief, bleibt der alte Stand vollständig.
+- **Gleiche Teilenummer an mehreren Adressen** (z. B. Kombi und Wegfahrsperre im selben Gerät)
+  wird nicht mehr vermischt — vorher landeten Codier-Bits der Wegfahrsperre beim Kombi.
+  `db teil … --adresse 17`.
+- **Mehrere Sollbereiche** je Messwert bleiben erhalten und werden angezeigt; automatisch bewertet
+  wird nur bei genau einem Bereich mit passender Einheit.
+- **Gleiche DID, verschiedene Umrechnung** in zwei Steuergeräten: Es gilt die des Steuergeräts,
+  ohne Gerät nur eine überall gleiche.
+- Schnittstelle (API): Der Status zählt nur weitergebbare Daten.
+
+### Hinweis
+- Die Fahrzeug-Datenbank bekommt beim ersten Start Schema-Version 8 (vorher wird automatisch eine
+  Kopie angelegt). Version 1.0.0 öffnet die umgestellte Datei danach nicht mehr.
+
 ## 1.0.0 — 27.11.2026
 
 ### Neu

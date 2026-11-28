@@ -1063,13 +1063,16 @@ again as a whole.
 ./target/release/ecu-werkbank db eingebaut             # standard data + bundled community data
 ./target/release/ecu-werkbank db labels                # take over your own label files
 ./target/release/ecu-werkbank db dbc --datei vw_pq.dbc --lizenz MIT --hersteller Volkswagen
-./target/release/ecu-werkbank db import --datei anything.dbc    # kind is detected (DBC, package, label, CSV, ODX)
+./target/release/ecu-werkbank db import --datei anything.dbc    # kind is detected (DBC, package, text catalogue, label, CSV, ODX)
 ./target/release/ecu-werkbank db paket --datei my-data.toml     # data package (TOML/JSON)
 ./target/release/ecu-werkbank db csv --datei faults.csv         # code;text  and/or  did;name;unit;factor;offset
 ./target/release/ecu-werkbank db export --ziel contribution.toml --lizenz CC0-1.0
 ./target/release/ecu-werkbank db odx --datei bought.pdx --hersteller Volkswagen   # ODX/PDX, stays local
 ./target/release/ecu-werkbank db quellen               # what is in it, from where, which licence
 ./target/release/ecu-werkbank db teil 5K0937086        # what is known about this part number
+./target/release/ecu-werkbank db teil 5K0920860F --adresse 17   # same part number at several addresses
+./target/release/ecu-werkbank db katalog Stellmotor    # search the local text catalogue (--feld kennung|datei|text)
+./target/release/ecu-werkbank db fehler B1054 --art 13 # alternative texts and fault combination for a code
 ./target/release/ecu-werkbank db aufraeumen            # delete adaptation channels without names (“Kanal 4”)
 ./target/release/ecu-werkbank db entfernen --id 3      # preview; really with --ja
 ./target/release/ecu-werkbank db sichern --ziel kopie.sqlite
