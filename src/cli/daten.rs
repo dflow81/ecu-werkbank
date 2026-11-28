@@ -26,7 +26,27 @@ pub(super) fn db_cmd(aktion: DbAktion, datei: Option<PathBuf>, labels_dir: &std:
             let n = db.platzhalter_entfernen()?;
             println!("{}", tr!("{a} Anpassungskanäle ohne echten Namen gelöscht.", a = n));
         }
-        DbAktion::Teil { teilenummer } => match db.wissen_zur_teilenummer(&teilenummer)? {
+        DbAktion::Katalog { suche, feld, max } => {
+            use ecu_werkbank::db::textkatalog::Suchfeld;
+            let feld = match feld.to_lowercase().as_str() {
+                "alles" | "all" => Suchfeld::Alles,
+                "kennung" | "id" => Suchfeld::Kennung,
+                "datei" | "file" => Suchfeld::Datei,
+                "text" => Suchfeld::Text,
+                f => anyhow::bail!(tr!("Unbekanntes Suchfeld „{a}“ (alles, kennung, datei, text).", a = f)),
+            };
+            let (treffer, gesamt) = db.katalog_suchen(&suche, feld, max)?;
+            for t in &treffer {
+                println!("{}", t.zeile());
+            }
+            if treffer.is_empty() {
+                println!("{}", tr!("Kein Eintrag gefunden."));
+            } else if gesamt > treffer.len() {
+                println!("{}", tr!("… {a} weitere Treffer (--max erhöhen oder Suche genauer fassen).", a = gesamt - treffer.len()));
+            }
+            println!("{}", tr!("Nur Referenz: Katalogtexte sind keinem Steuergerät zugeordnet."));
+        }
+        DbAktion::Teil { teilenummer, adresse } => match db.wissen_zur_teilenummer_an(&teilenummer, adresse.as_deref().map(|a| u16::from_str_radix(a.trim().trim_start_matches("0x").trim_start_matches("0X"), 16)).transpose().context(tr!("Adresse hexadezimal angeben, z. B. 17."))?)? {
             None => println!("{}", tr!("Zu {a} steht nichts in der Datenbank.", a = teilenummer)),
             Some(w) => {
                 println!("{}  {}", w.zusammenfassung(), w.name);

@@ -428,7 +428,7 @@ pub(super) fn kwp_anpassung(be: &Backend, address: u8, kanaele: &[u8]) -> Result
     println!("{}", tr!("Anpassung Steuergerät {a} (nur lesen) …", a = format!("{address:02X}")));
     // Kanal-Namen aus der Fahrzeug-Datenbank über die Teilenummer
     let teil = load_active().and_then(|v| ecu_werkbank::swinfo::teilenummer_fuer(&v, u16::from(address))).or_else(|| kwp::teilenummer_lesen(be, address));
-    let wissen = teil.as_deref().and_then(ecu_werkbank::db::teile::wissen_falls_vorhanden);
+    let wissen = teil.as_deref().and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, Some(u16::from(address))));
     if let Some(w) = &wissen {
         println!("{}", tr!("  Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
     }

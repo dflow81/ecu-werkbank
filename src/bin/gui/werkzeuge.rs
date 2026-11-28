@@ -124,6 +124,7 @@ impl App {
         };
         let rx = ecu_werkbank::uds::antwort_id(tx);
         let be = self.backend();
+        let adresse = self.db.adresse_zu_tx(tx);
         self.im_hintergrund(tr!("Identifikation {a} lesen", a = format!("{tx:#05x}")), move || {
             let mut zeilen: Vec<(String, String)> = Vec::new();
             let status = match be.open(tx, rx) {
@@ -148,7 +149,7 @@ impl App {
                         }
                     }
                     if !teil.is_empty() {
-                        zeilen.extend(swinfo::datenbank_zeilen(&teil));
+                        zeilen.extend(swinfo::datenbank_zeilen(&teil, adresse));
                     }
                     if stumm && zeilen.is_empty() {
                         tr!("Steuergerät {a} antwortet nicht (Zündung an?).", a = format!("{tx:#05x}"))
@@ -342,6 +343,25 @@ impl App {
                 }
             } else if weg {
                 self.ft_inline = None;
+            }
+        }
+        // Katalog-Hinweise: Alternativtexte zu jeder Schreibweise des Codes,
+        // Fehlerkombination nur bei UDS und genau der gemeldeten Fehlerart
+        if !codes.is_empty() {
+            let schluessel = (codes.clone(), self.dtc_arten.get(line).copied());
+            let zusatz = self
+                .dtc_katalog
+                .entry(schluessel.clone())
+                .or_insert_with(|| ecu_werkbank::db::diagnosedaten::gemeldet_falls_vorhanden(&schluessel.0, schluessel.1).zusatz_zeilen())
+                .clone();
+            if !zusatz.is_empty() {
+                egui::CollapsingHeader::new(egui::RichText::new(tr!("      ℹ Katalog: {a} Hinweis(e)", a = zusatz.len())).weak())
+                    .id_source(("dtc_katalog", line))
+                    .show(ui, |ui| {
+                        for z in &zusatz {
+                            ui.add(egui::Label::new(egui::RichText::new(format!("      {z}")).monospace()).wrap());
+                        }
+                    });
             }
         }
         for n in notes {

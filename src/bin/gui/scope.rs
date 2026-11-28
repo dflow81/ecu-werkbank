@@ -177,12 +177,13 @@ impl App {
         // Sollwerte einmalig zuordnen
         for s in self.scope_series.iter_mut().filter(|s| !s.soll_checked) {
             s.soll_checked = true;
+            let einheit = s.unit.clone();
             s.soll = match s.kind {
                 ChanKind::Obd(pid) => self.db.sollwert("obd", None, u16::from(pid), None),
                 ChanKind::Kwp { addr, block, field } => self
                     .db
                     .sollwert("kwp", Some(u16::from(addr)), u16::from(block), Some(field as u8 + 1))
-                    .or_else(|| self.mw_texte.db_soll(addr, block, field as u8 + 1).and_then(|s| s.immer())),
+                    .or_else(|| self.mw_texte.db_soll(addr, block, field as u8 + 1, &einheit).and_then(|s| s.immer())),
                 ChanKind::Did { did, .. } => self.db.sollwert("uds", None, did, None),
                 ChanKind::Can { .. } | ChanKind::File => None,
             };
@@ -218,7 +219,7 @@ impl App {
             .iter()
             .filter_map(|s| match s.kind {
                 ChanKind::Did { tx, rx, did } => {
-                    let (f, o) = self.db.measuring_any(did).map(|m| (m.factor, m.offset)).unwrap_or((1.0, 0.0));
+                    let (f, o) = self.db.measuring_fuer(None, Some(tx), did).map(|m| (m.factor, m.offset)).unwrap_or((1.0, 0.0));
                     Some((tx, rx, did, f, o))
                 }
                 _ => None,
@@ -769,7 +770,7 @@ impl App {
                         (Some(did), Some(tx), Some(rx)) => {
                             let (n, u) = self
                                 .db
-                                .measuring_any(did)
+                                .measuring_fuer(None, Some(tx), did)
                                 .map(|m| (m.name.clone(), m.unit.clone()))
                                 .unwrap_or_else(|| (format!("DID {did:#06x}"), String::new()));
                             self.scope_series.push(Series::new(&n, &u, ChanKind::Did { tx, rx, did }));

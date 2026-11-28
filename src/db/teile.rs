@@ -28,6 +28,12 @@ pub struct SgWissen {
     pub diagnose: Vec<DiagnoseReferenz>,
     /// Service-Rückstellung (Kombi), aus der neuesten passenden Quelle
     pub service: Option<crate::service::Config>,
+    /// Diagnoseadresse, zu der das Wissen gehört (falls bekannt)
+    pub adresse: Option<u16>,
+    /// Dieselbe Teilenummer steht auch an diesen Adressen (z. B. Kombi und
+    /// Wegfahrsperre in einem Gerät). Deren Daten sind NICHT enthalten — mit
+    /// der passenden Adresse nachschlagen.
+    pub andere_adressen: Vec<u16>,
 }
 
 impl SgWissen {
@@ -57,7 +63,15 @@ impl SgWissen {
         if self.service.as_ref().is_some_and(crate::service::Config::kann_zuruecksetzen) {
             t.push(crate::tr!("Service-Rückstellung"));
         }
-        format!("{}: {}", self.teilenummer, t.join(", "))
+        let mut z = format!("{}: {}", self.teilenummer, t.join(", "));
+        if let Some(a) = self.adresse.filter(|_| !self.andere_adressen.is_empty()) {
+            z += &crate::tr!(" (Adresse {a})", a = format!("{a:02X}"));
+        }
+        if !self.andere_adressen.is_empty() {
+            let liste: Vec<String> = self.andere_adressen.iter().map(|a| format!("{a:02X}")).collect();
+            z += &crate::tr!(" — dieselbe Teilenummer auch an Adresse {a}", a = liste.join(", "));
+        }
+        z
     }
 }
 
@@ -143,25 +157,54 @@ fn passt(gesucht: &str, gespeichert: &str) -> u8 {
 }
 
 impl Db {
+    /// Alles zu einer Teilenummer aus allen Quellen, ohne bekannte Adresse.
+    /// Steht die Teilenummer an mehreren Adressen, kommt nur das
+    /// adressunabhängige Wissen zurück (siehe [`SgWissen::andere_adressen`]).
+    pub fn wissen_zur_teilenummer(&self, teilenummer: &str) -> Result<Option<SgWissen>> {
+        self.wissen_zur_teilenummer_an(teilenummer, None)
+    }
+
     /// Alles zu einer Teilenummer aus allen Quellen. Es zählen nur die am
     /// besten passenden Einträge (genau gleich vor „ohne Index“ vor „gleiche
     /// Grundnummer“); bei gleichem Kanal gewinnt die neuere Quelle.
-    pub fn wissen_zur_teilenummer(&self, teilenummer: &str) -> Result<Option<SgWissen>> {
+    ///
+    /// Gleiche Teilenummer an mehreren Diagnoseadressen (ein Gerät mit zwei
+    /// Funktionen, z. B. Kombi 17 und Wegfahrsperre 25): Es wird nur das Wissen
+    /// EINER Adresse genommen — der angegebenen, sonst der einzigen. Passt keine,
+    /// bleiben nur Einträge ohne Adresse; die übrigen Adressen stehen in
+    /// [`SgWissen::andere_adressen`]. So mischen sich nie Codier-Bits oder
+    /// Sollwerte zweier Funktionen.
+    pub fn wissen_zur_teilenummer_an(&self, teilenummer: &str, adresse: Option<u16>) -> Result<Option<SgWissen>> {
         let gesucht = norm(teilenummer);
         if gesucht.len() < 9 {
             return Ok(None);
         }
-        let mut st = self.con.prepare("SELECT id, software_number, ecu_name FROM ecu WHERE software_number <> '' ORDER BY source_id, id")?;
-        let alle: Vec<(i64, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-        let bewertet: Vec<(u8, i64, String, String)> = alle.into_iter().map(|(id, t, n)| (passt(&gesucht, &norm(&t)), id, t, n)).filter(|(p, ..)| *p > 0).collect();
+        let mut st = self.con.prepare("SELECT id, software_number, ecu_name, diagnostic_address FROM ecu WHERE software_number <> '' ORDER BY source_id, id")?;
+        let alle: Vec<(i64, String, String, Option<u16>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+        let bewertet: Vec<(u8, i64, String, String, Option<u16>)> = alle.into_iter().map(|(id, t, n, a)| (passt(&gesucht, &norm(&t)), id, t, n, a)).filter(|(p, ..)| *p > 0).collect();
         let Some(beste) = bewertet.iter().map(|(p, ..)| *p).max() else { return Ok(None) };
-        let mut w = SgWissen::default();
+        let bewertet: Vec<_> = bewertet.into_iter().filter(|(p, ..)| *p == beste).collect();
+        let mut adressen: Vec<u16> = bewertet.iter().filter_map(|(.., a)| *a).collect();
+        adressen.sort_unstable();
+        adressen.dedup();
+        let gewaehlt = match adresse {
+            Some(a) if adressen.contains(&a) => Some(a),
+            _ if adressen.len() == 1 => Some(adressen[0]),
+            _ => None,
+        };
+        let mut w = SgWissen { adresse: gewaehlt, andere_adressen: adressen.iter().copied().filter(|a| Some(*a) != gewaehlt).collect(), ..Default::default() };
+        // Einträge ohne Adresse gelten für alle; sonst nur die gewählte Adresse
+        let bewertet: Vec<(u8, i64, String, String)> = bewertet.into_iter().filter(|(.., a)| a.is_none() || *a == gewaehlt).map(|(p, id, t, n, _)| (p, id, t, n)).collect();
+        if bewertet.is_empty() {
+            w.teilenummer = gesucht;
+            return Ok((!w.andere_adressen.is_empty()).then_some(w));
+        }
         let mut an = self.con.prepare("SELECT channel, name FROM adaptation WHERE ecu_id = ?1 ORDER BY id")?;
         let mut co = self.con.prepare("SELECT byte_index, bit_index, label, requires, excludes FROM coding_item WHERE ecu_id = ?1 ORDER BY byte_index, bit_index")?;
         let mut di = self.con.prepare("SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 ORDER BY did")?;
         let mut fe = self.con.prepare("SELECT dtc_code, title FROM dtc WHERE ecu_id = ?1 ORDER BY id")?;
         let teilen = |s: String| -> Vec<String> { s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect() };
-        for (_, id, teil, name) in bewertet.into_iter().filter(|(p, ..)| *p == beste) {
+        for (_, id, teil, name) in bewertet {
             w.teilenummer = norm(&teil);
             // Service-Kennungen: die neueste Quelle gewinnt (Liste ist nach Quelle sortiert)
             if beste >= 2 {
@@ -204,7 +247,7 @@ impl Db {
         }
         w.codierung.sort_by_key(|c| (c.byte, c.bit));
         w.dids.sort_by_key(|d| d.did);
-        Ok((!w.ist_leer()).then_some(w))
+        Ok((!w.ist_leer() || !w.andere_adressen.is_empty()).then_some(w))
     }
 
     /// Anpassungskanäle mit Platzhalter-Namen („Kanal 4“) löschen — sie sagen
@@ -228,12 +271,14 @@ impl Db {
 
 /// Wissen zu einer Teilenummer aus der Nutzer-Datenbank (nur lesend, eigene
 /// Verbindung — darf auch aus Hintergrund-Arbeiten aufgerufen werden).
-pub fn wissen_falls_vorhanden(teilenummer: &str) -> Option<SgWissen> {
+/// `adresse`: Diagnoseadresse des Steuergeräts, falls bekannt (siehe
+/// [`Db::wissen_zur_teilenummer_an`]).
+pub fn wissen_falls_vorhanden(teilenummer: &str, adresse: Option<u16>) -> Option<SgWissen> {
     let p = super::standard_pfad();
     if !p.exists() {
         return None;
     }
-    Db::nur_lesen(&p).ok()?.wissen_zur_teilenummer(teilenummer).ok().flatten()
+    Db::nur_lesen(&p).ok()?.wissen_zur_teilenummer_an(teilenummer, adresse).ok().flatten()
 }
 
 #[cfg(test)]
@@ -289,5 +334,50 @@ mod tests {
         let e: i64 = db.con.query_row("SELECT id FROM ecu LIMIT 1", [], |r| r.get(0)).unwrap();
         db.con.execute("INSERT INTO adaptation (ecu_id, channel, name, source_id) VALUES (?1, 5, 'Kanal 5', ?2)", params![e, q]).unwrap();
         assert_eq!(db.platzhalter_entfernen().unwrap(), 1);
+    }
+
+    #[test]
+    fn gleiche_teilenummer_an_zwei_adressen_wird_nicht_gemischt() {
+        let db = Db::im_speicher().unwrap();
+        let p = Datenpaket::aus_text(
+            r#"
+[quelle]
+name = "Kombi mit Wegfahrsperre"
+[[hersteller]]
+name = "Volkswagen"
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombi"
+teilenummer = "1X0920000A"
+codierung = [{ byte = 0, bit = 0, name = "Kombi-Bit" }]
+[hersteller.steuergeraet.diagnosereferenz]
+uds_anpassungen = [{ kennung = "IDE00001", name = "Service: Inspektion", asam = "EV_K", version = "001", rod = "k.rod" }]
+[[hersteller.steuergeraet]]
+adresse = 0x25
+name = "Wegfahrsperre"
+teilenummer = "1X0920000A"
+codierung = [{ byte = 0, bit = 0, name = "WFS-Bit" }]
+"#,
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&p, QuellArt::User).unwrap();
+        let k = db.wissen_zur_teilenummer_an("1X0920000A", Some(0x17)).unwrap().unwrap();
+        assert_eq!((k.name.as_str(), k.codierung[0].name.as_str(), k.adresse, k.andere_adressen.as_slice()), ("Kombi", "Kombi-Bit", Some(0x17), &[0x25][..]));
+        assert_eq!(k.diagnose.len(), 1);
+        let w = db.wissen_zur_teilenummer_an("1X0920000A", Some(0x25)).unwrap().unwrap();
+        assert_eq!((w.codierung.len(), w.codierung[0].name.as_str()), (1, "WFS-Bit"));
+        assert!(w.diagnose.is_empty(), "Kombi-Anpassungen gehören nicht zur Wegfahrsperre");
+        // ohne (oder mit unbekannter) Adresse: nichts Gemischtes, nur der Hinweis
+        for a in [None, Some(0x99)] {
+            let u = db.wissen_zur_teilenummer_an("1X0920000A", a).unwrap().unwrap();
+            assert!(u.codierung.is_empty() && u.diagnose.is_empty() && u.adresse.is_none());
+            assert_eq!(u.andere_adressen, [0x17, 0x25]);
+            assert!(u.zusammenfassung().contains("17, 25"), "{}", u.zusammenfassung());
+        }
+        // nur eine Adresse bekannt: andere Adresse am Auto (TP 2.0) stört nicht
+        let e = Datenpaket::aus_text("[quelle]\nname = \"E\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x19\nname = \"Gateway\"\nteilenummer = \"1X0907530\"\ncodierung = [{ byte = 1, name = \"G\" }]\n", false).unwrap();
+        db.paket_importieren(&e, QuellArt::User).unwrap();
+        assert_eq!(db.wissen_zur_teilenummer_an("1X0907530", Some(0x1F)).unwrap().unwrap().codierung.len(), 1);
     }
 }

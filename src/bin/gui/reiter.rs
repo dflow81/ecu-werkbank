@@ -850,16 +850,18 @@ impl App {
     /// Steuergeräts (TP 2.0: Suchlauf/Software-Sicherung; UDS: Software-Sicherung
     /// über die Anfrage-ID). Wird je Teilenummer nur einmal nachgeschlagen.
     fn code_bits_aus_datenbank(&mut self) -> Vec<ecu_werkbank::labels::Coding> {
-        let teil = match self.code_tp20 {
-            Some(a) => self.tp_teilenummer(a),
+        let (teil, adresse) = match self.code_tp20 {
+            Some(a) => (self.tp_teilenummer(a), Some(u16::from(a))),
             None => {
                 let tx = u16::from_str_radix(self.code_tx.trim().trim_start_matches("0x"), 16).ok();
-                self.active_vehicle.as_deref().zip(tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx))
+                (self.active_vehicle.as_deref().zip(tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), tx.and_then(|tx| self.db.adresse_zu_tx(tx)))
             }
         };
         let Some(teil) = teil else { return Vec::new() };
-        if self.code_wissen.as_ref().map(|(t, _)| t != &teil).unwrap_or(true) {
-            let bits = ecu_werkbank::db::teile::wissen_falls_vorhanden(&teil)
+        // Schlüssel mit Adresse: gleiche Teilenummer an zwei Adressen (Kombi/Wegfahrsperre)
+        let teil_schluessel = format!("{teil}@{adresse:?}");
+        if self.code_wissen.as_ref().map(|(t, _)| t != &teil_schluessel).unwrap_or(true) {
+            let bits = ecu_werkbank::db::teile::wissen_falls_vorhanden(&teil, adresse)
                 .map(|w| {
                     w.codierung
                         .into_iter()
@@ -867,7 +869,7 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.code_wissen = Some((teil, bits));
+            self.code_wissen = Some((teil_schluessel, bits));
         }
         self.code_wissen.as_ref().map(|(_, b)| b.clone()).unwrap_or_default()
     }

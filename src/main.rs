@@ -93,6 +93,20 @@ enum DbAktion {
     Teil {
         /// z. B. 5K0937086 oder "1K0 907 379 CD"
         teilenummer: String,
+        /// Diagnoseadresse (hex, z. B. 17) — nötig, wenn dieselbe Teilenummer an mehreren Adressen steht
+        #[arg(long)]
+        adresse: Option<String>,
+    },
+    /// Im lokalen Textkatalog suchen (Kennung, Dateiname oder Text) — nur Referenz
+    Katalog {
+        /// Suchbegriff, z. B. 00000004, 4, ein Dateiname oder "Stellmotor"
+        suche: String,
+        /// wo gesucht wird: alles | kennung | datei | text
+        #[arg(long, default_value = "alles")]
+        feld: String,
+        /// höchstens so viele Treffer zeigen
+        #[arg(long, default_value_t = 50)]
+        max: usize,
     },
     /// Katalog zu einem Fehlercode abfragen, optional mit UDS-Fehlerart
     Fehler {
@@ -102,7 +116,7 @@ enum DbAktion {
     },
     /// Normdaten und die mitgelieferten Community-Daten übernehmen/aktualisieren
     Eingebaut,
-    /// Beliebige Datei übernehmen — die Art wird erkannt (DBC, Datenpaket, Label, CSV, ODX/PDX)
+    /// Beliebige Datei übernehmen — die Art wird erkannt (DBC, Datenpaket, Textkatalog, Label, CSV, ODX/PDX)
     Import {
         #[arg(long)]
         datei: Vec<PathBuf>,
@@ -2687,7 +2701,8 @@ fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, t
     let mut labels: Vec<ecu_werkbank::labels::Coding> = ecu.and_then(|e| db.coding(e)).map(|c| c.to_vec()).unwrap_or_default();
     // Sonst Codier-Bits aus der Fahrzeug-Datenbank über die Teilenummer
     if labels.is_empty() {
-        if let Some(w) = teil.and_then(ecu_werkbank::db::teile::wissen_falls_vorhanden).filter(|w| !w.codierung.is_empty()) {
+        let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
+        if let Some(w) = teil.and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, adresse)).filter(|w| !w.codierung.is_empty()) {
             println!("{}", tr!("Bit-Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
             labels = w.codierung.into_iter().map(|c| ecu_werkbank::labels::Coding { byte: c.byte, bit: c.bit, name: c.name, benoetigt: c.benoetigt, schliesst_aus: c.schliesst_aus }).collect();
         }
@@ -2882,6 +2897,11 @@ fn read_dtc(be: &Backend, tx: u16, rx: u16, mask: u8, db: &LabelDb) -> Result<()
             match db.dtc_description(&code) {
                 Some(text) => println!("{}", tr!("  {code}  {text}  (status {a})", code = code, text = text, a = format!("{:#04x}", d.status))),
                 None => println!("{}", tr!("  {code}  (status {a})", code = code, a = format!("{:#04x}", d.status))),
+            }
+            // Katalog: Alternativtexte, Fehlerkombination nur zur gemeldeten UDS-Fehlerart
+            let art = (!d.hersteller).then(|| d.fehlerart());
+            for z in ecu_werkbank::db::diagnosedaten::gemeldet_falls_vorhanden(&[code], art).zusatz_zeilen() {
+                println!("      {z}");
             }
         }
     }

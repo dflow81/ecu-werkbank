@@ -23,9 +23,10 @@ pub mod labels;
 pub mod odx;
 pub mod paket;
 pub mod teile;
+pub mod textkatalog;
 
 /// Migrationen in Reihenfolge; Index + 1 = Schema-Version.
-const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql")];
+const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql")];
 
 /// Aktuelle Schema-Version dieses Programms.
 pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
@@ -118,6 +119,11 @@ pub struct ImportErgebnis {
     pub diagnosereferenzen: usize,
     pub fehleralternativen: usize,
     pub fehlerkombinationen: usize,
+    /// Textkatalog: Code-Katalog, ROD-Texte, Einheiten, Labelzeilen
+    pub katalog_codes: usize,
+    pub katalog_texte: usize,
+    pub katalog_einheiten: usize,
+    pub katalog_labelzeilen: usize,
 }
 
 impl ImportErgebnis {
@@ -135,6 +141,10 @@ impl ImportErgebnis {
             (self.diagnosereferenzen, crate::trs!("Diagnosereferenzen")),
             (self.fehleralternativen, crate::trs!("alternative Fehlertexte")),
             (self.fehlerkombinationen, crate::trs!("Fehlerkombinationen")),
+            (self.katalog_codes, crate::trs!("Code-Katalogeinträge")),
+            (self.katalog_texte, crate::trs!("Katalogtexte")),
+            (self.katalog_einheiten, crate::trs!("Einheiten")),
+            (self.katalog_labelzeilen, crate::trs!("Labelzeilen")),
         ] {
             if n > 0 {
                 t.push(format!("{n} {was}"));
@@ -254,7 +264,8 @@ impl Db {
              + (SELECT COUNT(*) FROM adaptation WHERE source_id = s.id)
              + (SELECT COUNT(*) FROM can_message WHERE source_id = s.id)
              + (SELECT COUNT(*) FROM dtc_alternative WHERE source_id = s.id)
-             + (SELECT COUNT(*) FROM dtc_combination WHERE source_id = s.id), local_only
+             + (SELECT COUNT(*) FROM dtc_combination WHERE source_id = s.id)
+             + (SELECT COUNT(*) FROM text_catalog WHERE source_id = s.id), local_only
              FROM data_source s ORDER BY id",
         )?;
         let v = st
@@ -401,18 +412,23 @@ impl Db {
         Ok(d)
     }
 
-    /// Alle Messwerte (DIDs) aus allen Quellen: (DID, Name, Einheit, Faktor, Offset);
-    /// spätere Quellen zuletzt.
-    pub fn alle_dids(&self) -> Result<Vec<(u16, String, String, f64, f64)>> {
-        let mut st = self.con.prepare("SELECT did, name, unit, factor, \"offset\" FROM did WHERE name <> '' ORDER BY source_id, id")?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+    /// Alle Messwerte (DIDs) aus allen Quellen mit dem Steuergerät, zu dem sie
+    /// gehören (Adresse, Anfrage-ID); spätere Quellen zuletzt.
+    pub fn alle_dids(&self) -> Result<Vec<DbDid>> {
+        let mut st = self.con.prepare(
+            "SELECT d.did, d.name, d.unit, d.factor, d.\"offset\", e.diagnostic_address, e.can_tx
+               FROM did d LEFT JOIN ecu e ON e.id = d.ecu_id WHERE d.name <> '' ORDER BY d.source_id, d.id",
+        )?;
+        let v = st
+            .query_map([], |r| Ok(DbDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, adresse: r.get(5)?, tx: r.get(6)? }))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
     /// Anzahl Zeilen je Tabelle (für „db status“).
     pub fn statistik(&self) -> Result<Vec<(&'static str, u64)>> {
         let mut v = Vec::new();
-        for t in ["data_source", "manufacturer", "vehicle_model", "ecu", "did", "dtc", "measurement", "coding_item", "adaptation", "routine", "can_message", "can_signal", "uds_service", "diagnostic_session"] {
+        for t in ["data_source", "manufacturer", "vehicle_model", "ecu", "did", "dtc", "measurement", "coding_item", "adaptation", "routine", "can_message", "can_signal", "uds_service", "diagnostic_session", "text_catalog"] {
             let n: i64 = self.con.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))?;
             v.push((t, n as u64));
         }
@@ -521,8 +537,22 @@ pub fn fehlertexte_falls_vorhanden() -> Vec<(String, String)> {
     Db::nur_lesen(&p).and_then(|db| db.alle_fehlertexte()).unwrap_or_default()
 }
 
+/// Ein Messwert (DID) aus der Datenbank samt Steuergerät.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DbDid {
+    pub did: u16,
+    pub name: String,
+    pub einheit: String,
+    pub faktor: f64,
+    pub offset: f64,
+    /// Diagnoseadresse des Steuergeräts (None = allgemein)
+    pub adresse: Option<u16>,
+    /// Anfrage-CAN-ID des Steuergeräts, falls hinterlegt
+    pub tx: Option<u16>,
+}
+
 /// Messwerte (DIDs) aus der Nutzer-Datenbank, falls es sie gibt (nur lesend).
-pub fn dids_falls_vorhanden() -> Vec<(u16, String, String, f64, f64)> {
+pub fn dids_falls_vorhanden() -> Vec<DbDid> {
     let p = standard_pfad();
     if !p.exists() {
         return Vec::new();

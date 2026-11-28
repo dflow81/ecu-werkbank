@@ -79,8 +79,22 @@ fn zahl(s: &str) -> std::result::Result<i64, Fehler> {
     s.parse().map_err(|_| Fehler::Anfrage(format!("„{s}“ ist keine Nummer")))
 }
 
+/// Zahlen nur über weitergebbare Daten — lokale Quellen (ODX/PDX, „bleibt
+/// lokal“, Textkataloge) zählen nicht mit, auch nicht als Anzahl.
 fn status(db: &Db) -> Antwort {
-    let t: serde_json::Map<String, Value> = db.statistik()?.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    let mut t = serde_json::Map::new();
+    for (k, _) in db.statistik()? {
+        let sql = match k {
+            "text_catalog" => continue,
+            "data_source" => "SELECT COUNT(*) FROM data_source WHERE source_type NOT IN ('ODX', 'PDX') AND local_only = 0".to_string(),
+            "manufacturer" => format!("SELECT COUNT(*) FROM manufacturer WHERE source_id IS NULL OR {TEILBAR}"),
+            "can_signal" => format!("SELECT COUNT(*) FROM can_signal WHERE can_message_id IN (SELECT id FROM can_message WHERE {TEILBAR})"),
+            "uds_service" | "diagnostic_session" => format!("SELECT COUNT(*) FROM {k}"),
+            _ => format!("SELECT COUNT(*) FROM {k} WHERE source_id IS NULL OR {TEILBAR}"),
+        };
+        let n: i64 = db.con.query_row(&sql, [], |r| r.get(0))?;
+        t.insert(k.to_string(), json!(n));
+    }
     Ok(json!({ "schema_version": db.schema_version()?, "programm": env!("CARGO_PKG_VERSION"), "tabellen": t }))
 }
 
@@ -95,7 +109,7 @@ fn quellen(db: &Db) -> Antwort {
 }
 
 fn hersteller(db: &Db) -> Antwort {
-    let mut st = db.con.prepare("SELECT id, name, vin_wmi, country FROM manufacturer ORDER BY name")?;
+    let mut st = db.con.prepare(&format!("SELECT id, name, vin_wmi, country FROM manufacturer WHERE source_id IS NULL OR {TEILBAR} ORDER BY name"))?;
     let v = st
         .query_map([], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "wmi": r.get::<_, String>(2)?, "land": r.get::<_, String>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

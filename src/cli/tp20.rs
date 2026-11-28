@@ -46,7 +46,7 @@ pub(super) fn kwp_ident(be: &Backend, address: u8) -> Result<()> {
     for s in &lines {
         println!("  {s}");
     }
-    for (a, b) in ecu_werkbank::swinfo::datenbank_zeilen(&ecu_werkbank::verbauliste::teilenummer(&lines)) {
+    for (a, b) in ecu_werkbank::swinfo::datenbank_zeilen(&ecu_werkbank::verbauliste::teilenummer(&lines), Some(u16::from(address))) {
         println!("  {a}: {b}");
     }
     if data.is_empty() {
@@ -66,6 +66,11 @@ pub(super) fn kwp_dtc(be: &Backend, address: u8, db: &LabelDb) -> Result<()> {
         println!("{}", tr!("{a} Fehlercode(s):", a = dtcs.len()));
         for (d, env) in &dtcs {
             println!("  {}", kwp_dtc_line(d, address, db));
+            // Katalog: Alternativtexte (TP 2.0 kennt keine UDS-Fehlerart → keine Kombinationen)
+            let codes: Vec<String> = std::iter::once(d.vag_code()).chain(d.obd_code(Some(address))).collect();
+            for z in ecu_werkbank::db::diagnosedaten::gemeldet_falls_vorhanden(&codes, None).zusatz_zeilen() {
+                println!("      {z}");
+            }
             if let Some(e) = env {
                 for (k, v) in kwp::umgebung_werte(e) {
                     println!("      {k}: {v}");
@@ -347,7 +352,7 @@ pub(super) fn ident_cmd(be: &Backend, geraet: u16, rx: Option<u16>) -> Result<()
     if gelesen == 0 {
         println!("{}", tr!("Keine Kennfelder gelesen — spricht das Gerät UDS? (TP 2.0: kwp-ident nutzen)"));
     }
-    for (a, b) in swinfo::datenbank_zeilen(&teil) {
+    for (a, b) in swinfo::datenbank_zeilen(&teil, None) {
         println!("  {a:<32} {b}");
     }
     Ok(())

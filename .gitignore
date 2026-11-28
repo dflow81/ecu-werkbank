@@ -35,3 +35,10 @@ Scan-*.txt
 # Werbevideo: nur das fertige Video ins Repo, Arbeitsdateien bleiben lokal
 /werbevideo/*
 !/werbevideo/ECUWerkbank-Werbespot.mp4
+
+# Lokale Datenbanken und lokal erzeugte Daten-Exporte (bleiben nur bei dir)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+vcds-*.toml
+*-klartext.toml

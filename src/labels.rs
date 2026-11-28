@@ -310,8 +310,9 @@ pub struct LabelDb {
     dtcs: HashMap<String, String>,          // code -> description
     /// Fehlertexte aus der Fahrzeug-Datenbank (nach den Labels, vor der eingebauten Liste)
     db_dtcs: HashMap<String, String>,
-    /// Messwerte (DIDs) aus der Fahrzeug-Datenbank, alle Quellen (nach den Labels)
-    db_dids: HashMap<u16, Measuring>,
+    /// Messwerte (DIDs) aus der Fahrzeug-Datenbank, alle Quellen (nach den Labels),
+    /// je DID alle Einträge mit (Adresse, Anfrage-ID) des Steuergeräts
+    db_dids: HashMap<u16, Vec<(Option<u16>, Option<u16>, Measuring)>>,
     measuring: HashMap<(u16, u16), Measuring>, // (ecu, id) -> label
     adaptation: HashMap<(u16, u16), Adaptation>, // (ecu, channel) -> label
     coding: HashMap<u16, Vec<Coding>>,        // ecu -> coding bits
@@ -355,7 +356,7 @@ impl LabelDb {
             db.sollwerte.extend(soll);
             db.stellfunktionen.extend(stell);
         }
-        db.db_dids = crate::db::dids_falls_vorhanden().into_iter().map(|(id, name, unit, factor, offset)| (id, Measuring { id, name, unit, factor, offset })).collect();
+        db.db_dids_setzen(crate::db::dids_falls_vorhanden());
         Ok(db)
     }
 
@@ -468,10 +469,41 @@ impl LabelDb {
         self.measuring.get(&(ecu, id))
     }
 
-    /// Messwert-Label anhand der ID, egal welches Steuergerät: zuerst deine
-    /// Labels, sonst die Messwerte aus der Fahrzeug-Datenbank (Datenpakete, CSV, ODX).
+    /// Messwert-Label anhand der ID, ohne bekanntes Steuergerät. Nur wenn alle
+    /// Einträge (Labels und Fahrzeug-Datenbank) gleich umrechnen — dieselbe
+    /// DID kann in zwei Steuergeräten verschieden skaliert sein.
     pub fn measuring_any(&self, id: u16) -> Option<&Measuring> {
-        self.measuring.iter().find(|((_, i), _)| *i == id).map(|(_, m)| m).or_else(|| self.db_dids.get(&id))
+        self.measuring_fuer(None, None, id)
+    }
+
+    /// Datenbank-Messwerte übernehmen (spätere Quellen zuletzt).
+    pub fn db_dids_setzen(&mut self, liste: Vec<crate::db::DbDid>) {
+        self.db_dids.clear();
+        for d in liste {
+            self.db_dids.entry(d.did).or_default().push((d.adresse, d.tx, Measuring { id: d.did, name: d.name, unit: d.einheit, factor: d.faktor, offset: d.offset }));
+        }
+    }
+
+    /// Messwert-Label für eine DID an einem bestimmten Steuergerät (Adresse
+    /// und/oder Anfrage-ID, soweit bekannt). Reihenfolge: deine Labels für
+    /// dieses Gerät → Datenbank-Einträge dieses Geräts (neueste Quelle) →
+    /// sonst nur, wenn alle bekannten Einträge gleich umrechnen.
+    pub fn measuring_fuer(&self, ecu: Option<u16>, tx: Option<u16>, id: u16) -> Option<&Measuring> {
+        let ecu = ecu.or_else(|| tx.and_then(|t| self.adresse_zu_tx(t)));
+        if let Some(m) = ecu.and_then(|e| self.measuring.get(&(e, id))) {
+            return Some(m);
+        }
+        let db = self.db_dids.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        let passend = |(a, t, _): &&(Option<u16>, Option<u16>, Measuring)| (ecu.is_some() && *a == ecu) || (tx.is_some() && *t == tx);
+        if ecu.is_some() || tx.is_some() {
+            if let Some((_, _, m)) = db.iter().rev().find(passend) {
+                return Some(m);
+            }
+        }
+        let mut alle = self.measuring.iter().filter(|((_, i), _)| *i == id).map(|(_, m)| m).chain(db.iter().map(|(_, _, m)| m));
+        let erste = alle.next()?;
+        let gleich = |m: &Measuring| m.factor == erste.factor && m.offset == erste.offset && m.unit == erste.unit;
+        alle.all(gleich).then_some(erste)
     }
 
     #[allow(dead_code)] // wird beim Anpassungs-Befehl genutzt
@@ -486,6 +518,14 @@ impl LabelDb {
     /// Hinterlegte CAN-IDs (tx, rx) eines Steuergeräts, falls im Label gesetzt.
     pub fn ecu_can(&self, ecu: u16) -> Option<(u16, u16)> {
         self.ecu_can.get(&ecu).copied()
+    }
+
+    /// Diagnoseadresse zu einer UDS-Anfrage-ID (aus den hinterlegten CAN-IDs),
+    /// nur wenn eindeutig.
+    pub fn adresse_zu_tx(&self, tx: u16) -> Option<u16> {
+        let mut a = self.ecu_can.iter().filter(|(_, (t, _))| *t == tx).map(|(a, _)| *a);
+        let erste = a.next()?;
+        a.all(|x| x == erste).then_some(erste)
     }
 
     /// DID, unter dem die Codierung liegt, falls im Label gesetzt.
@@ -599,6 +639,23 @@ pub fn dateien_lesen_mit_pfad(dir: &Path) -> Vec<(std::path::PathBuf, LabelFile)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gleiche_did_verschieden_skaliert_nur_eindeutig() {
+        let d = |did, name: &str, faktor, adresse, tx| crate::db::DbDid { did, name: name.into(), einheit: "°C".into(), faktor, offset: 0.0, adresse, tx };
+        let mut db = LabelDb::default();
+        db.db_dids_setzen(vec![d(0x2000, "Temp Motor", 0.1, Some(0x01), Some(0x7E0)), d(0x2000, "Temp Klima", 1.0, Some(0x08), None), d(0x2001, "Gleich", 0.5, Some(0x01), None), d(0x2001, "Gleich", 0.5, Some(0x08), None)]);
+        assert!(db.measuring_any(0x2000).is_none(), "zwei Umrechnungen: ohne Steuergerät keine");
+        assert_eq!(db.measuring_fuer(Some(0x08), None, 0x2000).unwrap().factor, 1.0);
+        assert_eq!(db.measuring_fuer(None, Some(0x7E0), 0x2000).unwrap().name, "Temp Motor");
+        assert!(db.measuring_fuer(Some(0x17), None, 0x2000).is_none(), "fremdes Gerät, mehrdeutig");
+        assert_eq!(db.measuring_any(0x2001).unwrap().factor, 0.5, "überall gleich: eindeutig");
+        // eigenes Label des Geräts gewinnt
+        db.measuring.insert((0x08, 0x2000), Measuring { id: 0x2000, name: "eigen".into(), unit: "°C".into(), factor: 2.0, offset: 0.0 });
+        assert_eq!(db.measuring_fuer(Some(0x08), None, 0x2000).unwrap().name, "eigen");
+        db.ecu_can.insert(0x08, (0x746, 0x7B0));
+        assert_eq!(db.measuring_fuer(None, Some(0x746), 0x2000).unwrap().name, "eigen");
+    }
 
     const BEISPIEL: &str = r#"# Eigene Label-Datei — Vorlage. Alle Texte hier sind selbst formuliert.
 # Die P-/C-/B-/U-Codes selbst sind genormt (SAE J2012 / ISO 15031-6);

@@ -31,6 +31,10 @@ pub struct Inhalt {
     pub fehleralternativen: usize,
     pub fehlerkombinationen: usize,
     pub can: Vec<CanBotschaft>,
+    /// Textkatalog (nur Referenz): Codes, Texte, Einheiten, Labelzeilen
+    pub katalog: (usize, usize, usize, usize),
+    /// Angaben zum Umfang des Katalogs (Schlüssel → Text)
+    pub katalog_info: Vec<(String, String)>,
 }
 
 impl Inhalt {
@@ -53,6 +57,10 @@ impl Inhalt {
             (self.fehlerkombinationen, crate::tr!("Fehlerkombinationen")),
             (self.can.len(), crate::tr!("CAN-Botschaften")),
             (sig, crate::tr!("CAN-Signale")),
+            (self.katalog.0, crate::tr!("Code-Katalogeinträge")),
+            (self.katalog.1, crate::tr!("Katalogtexte")),
+            (self.katalog.2, crate::tr!("Einheiten")),
+            (self.katalog.3, crate::tr!("Labelzeilen")),
         ];
         let t: Vec<String> = teile.iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}")).collect();
         if t.is_empty() {
@@ -238,7 +246,9 @@ impl Db {
         }
         let fehleralternativen = self.con.query_row("SELECT COUNT(*) FROM dtc_alternative WHERE source_id = ?1", [quelle], |r| r.get::<_, i64>(0))? as usize;
         let fehlerkombinationen = self.con.query_row("SELECT COUNT(*) FROM dtc_combination WHERE source_id = ?1", [quelle], |r| r.get::<_, i64>(0))? as usize;
-        Ok(Inhalt { quelle: q, steuergeraete, fehler, fehlerarten, fehleralternativen, fehlerkombinationen, can })
+        let katalog = self.katalog_anzahl(quelle)?;
+        let katalog_info = self.katalog_info(quelle)?;
+        Ok(Inhalt { quelle: q, steuergeraete, fehler, fehlerarten, fehleralternativen, fehlerkombinationen, can, katalog, katalog_info })
     }
 }
 

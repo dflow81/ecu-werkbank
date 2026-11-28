@@ -422,7 +422,7 @@ pub fn lesen(be: &Backend, db: &LabelDb, tx: u32, rx: u32) -> Result<ModuleRepor
     }
     // Teilenummer → Wissen der Fahrzeug-Datenbank (für herstellerspezifische Fehlertexte)
     let teil = ident.iter().find_map(|i| i.split_once(": ").filter(|(n, _)| *n == crate::i18n::t("Teilenummer")).map(|(_, v)| v.to_string()));
-    let wissen = teil.as_deref().and_then(crate::db::teile::wissen_falls_vorhanden);
+    let wissen = teil.as_deref().and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, None));
     // Fehlerspeicher
     let dtcs = if protokoll == "UDS" {
         u.read_dtcs(0xFF).ok().map(|list| {

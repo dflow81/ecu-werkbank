@@ -24,7 +24,7 @@ pub(super) fn ziel_fuer(p: &std::path::Path) -> Ziel {
         "dbc" => Ziel::Dbc,
         "csv" => Ziel::Kurven,
         "toml" => match ecu_werkbank::db::import::erkennen(p) {
-            Ok(ecu_werkbank::db::import::Art::Datenpaket) => Ziel::Datenbank,
+            Ok(ecu_werkbank::db::import::Art::Datenpaket | ecu_werkbank::db::import::Art::Textkatalog) => Ziel::Datenbank,
             _ => Ziel::Label,
         },
         "json" | "odx" | "pdx" | "odx-d" => Ziel::Datenbank,

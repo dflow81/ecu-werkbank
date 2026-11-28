@@ -65,14 +65,36 @@ pub const STD_DIDS: &[(u16, &str)] = &[
 
 /// Was die Fahrzeug-Datenbank zur Teilenummer weiß, als Zeilen für die
 /// Identifikation: Zusammenfassung und ASAM-Datensätze (zum Vergleich mit F19E).
-/// Leer, wenn die Datenbank die Teilenummer nicht kennt.
-pub fn datenbank_zeilen(teilenummer: &str) -> Vec<(String, String)> {
-    let Some(w) = crate::db::teile::wissen_falls_vorhanden(teilenummer) else { return Vec::new() };
+/// Leer, wenn die Datenbank die Teilenummer nicht kennt. `adresse`: die
+/// Diagnoseadresse, falls bekannt. Steht dieselbe Teilenummer an mehreren
+/// Adressen und ist keine gewählt, kommt jede Adresse getrennt (mit Adresse
+/// im Namen) — nie vermischt.
+pub fn datenbank_zeilen(teilenummer: &str, adresse: Option<u16>) -> Vec<(String, String)> {
+    let Some(w) = crate::db::teile::wissen_falls_vorhanden(teilenummer, adresse) else { return Vec::new() };
     let mut z = vec![(tr!("Fahrzeug-Datenbank"), w.zusammenfassung())];
-    for r in &w.diagnose {
-        for a in &r.asam {
-            z.push((tr!("ASAM-Datensatz (Datenbank)"), format!("{} {} · {}", a.name, a.version, a.rod)));
+    // ASAM-Datensätze (zum Vergleich mit F19E) und UDS-Anpassungen als Referenz:
+    // Name und Kennung aus dem Datensatz — welcher Kanal am Gerät dahinter
+    // liegt, steht dort nicht, darum wird nichts davon gelesen oder geschrieben.
+    let asam = |w: &crate::db::teile::SgWissen, z: &mut Vec<(String, String)>, wo: String| {
+        for r in &w.diagnose {
+            for a in &r.asam {
+                z.push((tr!("ASAM-Datensatz (Datenbank){a}", a = wo.clone()), format!("{} {} · {}", a.name, a.version, a.rod)));
+            }
         }
+        for r in &w.diagnose {
+            for a in &r.uds_anpassungen {
+                z.push((tr!("UDS-Anpassung (Referenz){a}", a = wo.clone()), format!("{} · {} ({} {})", a.name, a.kennung, a.asam, a.version)));
+            }
+        }
+    };
+    if w.adresse.is_none() && !w.andere_adressen.is_empty() {
+        for a in &w.andere_adressen {
+            if let Some(wa) = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(*a)) {
+                asam(&wa, &mut z, format!(" [{a:02X}]"));
+            }
+        }
+    } else {
+        asam(&w, &mut z, String::new());
     }
     z
 }

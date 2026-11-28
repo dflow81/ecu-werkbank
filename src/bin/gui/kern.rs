@@ -154,6 +154,8 @@ impl App {
             svz_wartung: true,
             svz_gelesen_fuer: None,
             ft_inline: None,
+            dtc_arten: HashMap::new(),
+            dtc_katalog: HashMap::new(),
             dpf_did: Default::default(),
             dpf_fak: [1.0; 4],
             dpf_tx: "0x7E0".into(),
@@ -459,6 +461,7 @@ impl App {
         self.code_wissen = None;
         self.mw_texte_neu_laden();
         ecu_werkbank::service::datenbank_neu_laden();
+        self.dtc_katalog.clear();
         *self.diesel_cache.borrow_mut() = None;
         self.dbs_zaehler_neu();
     }
@@ -503,13 +506,18 @@ impl App {
     }
 
     /// UDS-Fehler als Anzeigezeilen (Code, Art, Text aus den Labels, Status).
-    pub(super) fn uds_dtc_zeilen(&self, dtcs: &[ecu_werkbank::uds::Dtc]) -> Vec<String> {
+    /// Merkt sich die UDS-Fehlerart je Zeile (für die Katalog-Hinweise).
+    pub(super) fn uds_dtc_zeilen(&mut self, dtcs: &[ecu_werkbank::uds::Dtc]) -> Vec<String> {
         dtcs.iter()
             .map(|d| {
                 let code = d.code();
                 let text = self.db.dtc_description(&code).unwrap_or("");
                 let art = ecu_werkbank::dtc_db::fehlerart_kurz(d.fehlerart()).map(|t| format!(" ({t})")).unwrap_or_default();
-                format!("{code}{art}  {text}  ({})", ecu_werkbank::report::uds_status_text(d.status))
+                let zeile = format!("{code}{art}  {text}  ({})", ecu_werkbank::report::uds_status_text(d.status));
+                if !d.hersteller {
+                    self.dtc_arten.insert(zeile.clone(), d.fehlerart());
+                }
+                zeile
             })
             .collect()
     }

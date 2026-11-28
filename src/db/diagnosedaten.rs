@@ -103,6 +103,25 @@ impl Fehlerreferenz {
         }
         zeilen
     }
+
+    /// Nur die Zusätze (Alternativtexte, Fehlerkombinationen) — für die
+    /// Fehleranzeige, in der der Haupttext schon steht. Leer, wenn es keine gibt.
+    pub fn zusatz_zeilen(&self) -> Vec<String> {
+        if self.alternativen.is_empty() && self.kombinationen.is_empty() {
+            return Vec::new();
+        }
+        Fehlerreferenz { text: None, alternativen: self.alternativen.clone(), kombinationen: self.kombinationen.clone() }.zeilen()
+    }
+}
+
+/// Katalog zu einem tatsächlich gemeldeten Fehler aus der Nutzer-Datenbank
+/// (nur lesend). Siehe [`Db::fehlerreferenz_gemeldet`].
+pub fn gemeldet_falls_vorhanden(codes: &[String], uds_art: Option<u8>) -> Fehlerreferenz {
+    let p = super::standard_pfad();
+    if !p.exists() {
+        return Fehlerreferenz::default();
+    }
+    Db::nur_lesen(&p).and_then(|db| db.fehlerreferenz_gemeldet(codes, uds_art)).unwrap_or_default()
 }
 
 impl DiagnoseReferenz {
@@ -195,6 +214,32 @@ impl Db {
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Fehlerreferenz { text, alternativen, kombinationen })
     }
+
+    /// Katalog zu einem tatsächlich gemeldeten Fehler. `codes`: alle Schreibweisen
+    /// des Fehlers (z. B. VAG-Nummer „16684“ und SAE „P0300“) — Alternativtexte
+    /// kommen zu jeder. Fehlerkombinationen gelten nur für UDS und nur, wenn die
+    /// gemeldete Fehlerart (3. Byte) genau passt; ohne UDS-Fehlerart (TP 2.0,
+    /// KWP, Herstellernummer) gibt es keine.
+    pub fn fehlerreferenz_gemeldet(&self, codes: &[String], uds_art: Option<u8>) -> Result<Fehlerreferenz> {
+        let mut r = Fehlerreferenz::default();
+        let mut a = self.con.prepare("SELECT DISTINCT text FROM dtc_alternative WHERE code = ?1 ORDER BY text")?;
+        for c in codes {
+            let c = c.trim().to_ascii_uppercase();
+            if c.is_empty() {
+                continue;
+            }
+            for t in a.query_map([&c], |r| r.get::<_, String>(0))? {
+                let t = t?;
+                if !r.alternativen.contains(&t) {
+                    r.alternativen.push(t);
+                }
+            }
+            if let Some(art) = uds_art {
+                r.kombinationen.extend(self.fehlerreferenz(&c, Some(art))?.kombinationen);
+            }
+        }
+        Ok(r)
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +287,15 @@ asam = [{ name = "EV_TEST", version = "001", rod = "test.rod" }]
         assert_eq!(refenz.alternativen, ["Verbrennungsaussetzer"]);
         assert_eq!(refenz.kombinationen, p.fehlerkombination);
         assert!(db.fehlerreferenz("P0300", Some(0x11)).unwrap().kombinationen.is_empty());
+        // tatsächlich gemeldet: Kombination nur bei genau passender UDS-Fehlerart
+        let codes = vec!["16684".to_string(), "P0300".to_string()];
+        let g = db.fehlerreferenz_gemeldet(&codes, Some(0x13)).unwrap();
+        assert_eq!((g.alternativen.as_slice(), g.kombinationen.len()), (&["Verbrennungsaussetzer".to_string()][..], 1));
+        assert!(g.zusatz_zeilen().iter().any(|z| z.contains("Alternativtext")));
+        assert!(db.fehlerreferenz_gemeldet(&codes, Some(0x11)).unwrap().kombinationen.is_empty());
+        let tp20 = db.fehlerreferenz_gemeldet(&codes, None).unwrap();
+        assert!(tp20.kombinationen.is_empty() && tp20.alternativen.len() == 1, "ohne UDS-Fehlerart keine Kombination");
+        assert!(db.fehlerreferenz_gemeldet(&["P0301".into()], Some(0x13)).unwrap().zusatz_zeilen().is_empty());
         let (export, ausgelassen) = db.paket_exportieren("Test", "CC0-1.0").unwrap();
         assert_eq!(ausgelassen.len(), 1);
         assert!(export.fehleralternative.is_empty() && export.fehlerkombination.is_empty() && export.hersteller.is_empty());

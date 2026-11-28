@@ -1,0 +1,462 @@
+//! Lokaler Textkatalog: eine Sammlung lesbarer Diagnosetexte mit ihren
+//! Originalkennungen, nur zum Nachschlagen.
+//!
+//! ```toml
+//! [quelle]
+//! name = "Meine Textsammlung"
+//! version = "1"
+//! sprache = "de"
+//! nur_lokal = true          # Kataloge bleiben immer lokal, auch ohne Angabe
+//!
+//! [umfang]                  # freie Angaben, werden mit gespeichert
+//! textkatalog_datei = "texte.rod"
+//! einheiten_datei = "einheiten.rod"
+//!
+//! [code_drv]                # Code-Katalog: Kennung → Text
+//! "00000004" = "Beispieltext"
+//!
+//! [rod_textkatalog]         # Textkatalog: Kennung → Text (mit Katalogfeldern)
+//! "000003" = "100m - 125m,7,02562"
+//!
+//! [rod_einheiten]           # Einheiten: Kennung → Einheit
+//! "000003" = "°C"
+//!
+//! [[quelle_datei]]          # Labelzeilen je Quelldatei, unverändert
+//! datei = "Labels/beispiel.lbl"
+//! kategorie = "Labeltext"
+//! zeilen = ["001,0,Beispielblock"]
+//! ```
+//!
+//! Was bewusst NICHT passiert: Aus den Kennungen werden keine DIDs,
+//! Anpassungskanäle, Messwertblöcke oder Rückstellwerte abgeleitet, und kein
+//! Eintrag wird einem Steuergerät zugeordnet. Die Kennungen bleiben Text
+//! (führende Nullen bleiben erhalten). Eine Katalogquelle ist immer
+//! `local_only` — kein Export, keine Schnittstelle.
+
+use super::{Db, ImportErgebnis, QuellArt};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::params;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Tabellen der obersten Ebene, an denen ein Textkatalog erkannt wird.
+pub const TABELLEN: &[&str] = &["code_drv", "rod_textkatalog", "rod_einheiten", "quelle_datei"];
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Textkatalog {
+    pub quelle: KatalogQuelle,
+    #[serde(default)]
+    pub umfang: BTreeMap<String, String>,
+    #[serde(default)]
+    pub code_drv: BTreeMap<String, String>,
+    #[serde(default)]
+    pub rod_textkatalog: BTreeMap<String, String>,
+    #[serde(default)]
+    pub rod_einheiten: BTreeMap<String, String>,
+    #[serde(default)]
+    pub quelle_datei: Vec<QuellDatei>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct KatalogQuelle {
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub sprache: String,
+    #[serde(default)]
+    pub herkunft: String,
+    #[serde(default)]
+    pub lizenz: String,
+    #[serde(default)]
+    pub nur_lokal: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuellDatei {
+    pub datei: String,
+    #[serde(default)]
+    pub kategorie: String,
+    pub zeilen: Vec<String>,
+}
+
+/// Art eines Katalogeintrags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Eintragsart {
+    Code,
+    Text,
+    Einheit,
+    Label,
+}
+
+impl Eintragsart {
+    fn sql(self) -> &'static str {
+        match self {
+            Eintragsart::Code => "CODE",
+            Eintragsart::Text => "TEXT",
+            Eintragsart::Einheit => "EINHEIT",
+            Eintragsart::Label => "LABEL",
+        }
+    }
+
+    fn aus_sql(s: &str) -> Self {
+        match s {
+            "CODE" => Eintragsart::Code,
+            "EINHEIT" => Eintragsart::Einheit,
+            "LABEL" => Eintragsart::Label,
+            _ => Eintragsart::Text,
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Eintragsart::Code => crate::tr!("Code-Katalog"),
+            Eintragsart::Text => crate::tr!("Textkatalog"),
+            Eintragsart::Einheit => crate::tr!("Einheit"),
+            Eintragsart::Label => crate::tr!("Labelzeile"),
+        }
+    }
+}
+
+/// Wonach gesucht wird.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Suchfeld {
+    /// Kennung, Dateiname oder Text
+    #[default]
+    Alles,
+    /// Originalkennung (auch ohne führende Nullen: „4“ findet „00000004“)
+    Kennung,
+    /// Teil des Dateinamens
+    Datei,
+    /// Teil des Texts (Groß-/Kleinschreibung egal)
+    Text,
+}
+
+/// Ein Treffer im Katalog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Treffer {
+    pub quelle: String,
+    pub art: Eintragsart,
+    pub datei: String,
+    pub kategorie: String,
+    pub kennung: String,
+    pub zeile: u32,
+    pub text: String,
+}
+
+impl Treffer {
+    /// Eine Zeile für Liste/Terminal.
+    pub fn zeile(&self) -> String {
+        let wo = if self.zeile > 0 { format!("{}:{}", self.datei, self.zeile) } else { self.datei.clone() };
+        format!("{} {} · {} · {}", self.art.text(), self.kennung, self.text, wo)
+    }
+}
+
+/// Kennung für die Suche: ohne führende Nullen, groß („00000004“ → „4“, „0“ → „0“).
+fn kennung_schluessel(k: &str) -> String {
+    let t = k.trim().to_uppercase();
+    let ohne = t.trim_start_matches('0');
+    if ohne.is_empty() && !t.is_empty() {
+        "0".into()
+    } else {
+        ohne.to_string()
+    }
+}
+
+/// Ident-Teil einer Labelzeile: alles vor dem ersten Komma.
+fn label_kennung(zeile: &str) -> &str {
+    zeile.split(',').next().unwrap_or("").trim()
+}
+
+impl Textkatalog {
+    /// Aus einer TOML-Datei lesen und streng prüfen.
+    pub fn lesen(pfad: &Path) -> Result<Textkatalog> {
+        let text = std::fs::read_to_string(pfad).with_context(|| crate::tr!("{a} lesen", a = pfad.display()))?;
+        Self::aus_text(&text).with_context(|| crate::tr!("{a} ist kein gültiger Textkatalog", a = pfad.display()))
+    }
+
+    pub fn aus_text(text: &str) -> Result<Textkatalog> {
+        let k: Textkatalog = toml::from_str(text)?;
+        k.pruefen()?;
+        Ok(k)
+    }
+
+    /// Pflichtangaben und Einträge prüfen — vor dem Schreiben, damit nie ein
+    /// Teilbestand entsteht.
+    pub fn pruefen(&self) -> Result<()> {
+        ensure!(!self.quelle.name.trim().is_empty(), crate::tr!("[quelle] name fehlt"));
+        ensure!(self.anzahl() > 0, crate::tr!("Der Textkatalog enthält keine Einträge."));
+        for (tabelle, liste) in [("code_drv", &self.code_drv), ("rod_textkatalog", &self.rod_textkatalog), ("rod_einheiten", &self.rod_einheiten)] {
+            for (k, v) in liste {
+                ensure!(!k.trim().is_empty() && k.trim() == k, crate::tr!("[{t}]: ungültige Kennung „{k}“", t = tabelle, k = k));
+                ensure!(!v.trim().is_empty(), crate::tr!("[{t}]: leerer Text bei Kennung {k}", t = tabelle, k = k));
+            }
+        }
+        for (i, d) in self.quelle_datei.iter().enumerate() {
+            ensure!(!d.datei.trim().is_empty(), crate::tr!("[[quelle_datei]] Nr. {n}: datei fehlt", n = i + 1));
+            ensure!(!d.zeilen.is_empty(), crate::tr!("[[quelle_datei]] {a}: keine Zeilen", a = d.datei));
+            for (z, zeile) in d.zeilen.iter().enumerate() {
+                ensure!(!zeile.trim().is_empty(), crate::tr!("[[quelle_datei]] {a}: Zeile {n} ist leer", a = d.datei, n = z + 1));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn labelzeilen(&self) -> usize {
+        self.quelle_datei.iter().map(|d| d.zeilen.len()).sum()
+    }
+
+    pub fn anzahl(&self) -> usize {
+        self.code_drv.len() + self.rod_textkatalog.len() + self.rod_einheiten.len() + self.labelzeilen()
+    }
+}
+
+impl Db {
+    /// Textkatalog als lokale Quelle übernehmen. Eine frühere Quelle mit
+    /// gleichem Namen wird in derselben Transaktion ersetzt; geht etwas
+    /// schief, bleibt der alte Stand vollständig erhalten.
+    pub fn textkatalog_importieren(&self, k: &Textkatalog) -> Result<ImportErgebnis> {
+        k.pruefen()?;
+        let tx = self.con.unchecked_transaction()?;
+        tx.execute("DELETE FROM data_source WHERE source_type = ?1 AND source_name = ?2", params![QuellArt::User.text(), k.quelle.name])?;
+        let herkunft = if k.quelle.sprache.trim().is_empty() { k.quelle.herkunft.clone() } else { format!("{} [{}]", k.quelle.herkunft, k.quelle.sprache.trim()) };
+        let q = self.quelle_anlegen(QuellArt::User, &k.quelle.name, &k.quelle.version, &k.quelle.lizenz, herkunft.trim())?;
+        // immer lokal — egal, was in der Datei steht
+        tx.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", [q])?;
+        {
+            let mut info = tx.prepare("INSERT INTO text_catalog_info (source_id, key, value) VALUES (?1, ?2, ?3)")?;
+            for (key, wert) in &k.umfang {
+                info.execute(params![q, key, wert])?;
+            }
+            if !k.quelle.sprache.trim().is_empty() {
+                info.execute(params![q, "sprache", k.quelle.sprache.trim()])?;
+            }
+            let mut ein = tx.prepare(
+                "INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            let datei = |schluessel: &str, ersatz: &str| k.umfang.get(schluessel).cloned().unwrap_or_else(|| ersatz.to_string());
+            for (art, liste, d) in [
+                (Eintragsart::Code, &k.code_drv, datei("code_datei", "[code_drv]")),
+                (Eintragsart::Text, &k.rod_textkatalog, datei("textkatalog_datei", "[rod_textkatalog]")),
+                (Eintragsart::Einheit, &k.rod_einheiten, datei("einheiten_datei", "[rod_einheiten]")),
+            ] {
+                for (kennung, text) in liste {
+                    ein.execute(params![q, art.sql(), d, "", kennung, kennung_schluessel(kennung), 0, text, text.to_lowercase()])?;
+                }
+            }
+            for f in &k.quelle_datei {
+                for (i, zeile) in f.zeilen.iter().enumerate() {
+                    let kennung = label_kennung(zeile);
+                    ein.execute(params![q, Eintragsart::Label.sql(), f.datei, f.kategorie, kennung, kennung_schluessel(kennung), i as i64 + 1, zeile, zeile.to_lowercase()])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(ImportErgebnis {
+            quelle_id: q,
+            katalog_codes: k.code_drv.len(),
+            katalog_texte: k.rod_textkatalog.len(),
+            katalog_einheiten: k.rod_einheiten.len(),
+            katalog_labelzeilen: k.labelzeilen(),
+            ..Default::default()
+        })
+    }
+
+    /// Anzahl Katalogeinträge einer Quelle je Art: (Codes, Texte, Einheiten, Labelzeilen).
+    pub fn katalog_anzahl(&self, quelle: i64) -> Result<(usize, usize, usize, usize)> {
+        let mut st = self.con.prepare("SELECT kind, COUNT(*) FROM text_catalog WHERE source_id = ?1 GROUP BY kind")?;
+        let mut n = (0, 0, 0, 0);
+        for r in st.query_map([quelle], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))? {
+            let (art, z) = r?;
+            match Eintragsart::aus_sql(&art) {
+                Eintragsart::Code => n.0 = z,
+                Eintragsart::Text => n.1 = z,
+                Eintragsart::Einheit => n.2 = z,
+                Eintragsart::Label => n.3 = z,
+            }
+        }
+        Ok(n)
+    }
+
+    /// Angaben zum Umfang einer Katalogquelle (Schlüssel → Text).
+    pub fn katalog_info(&self, quelle: i64) -> Result<Vec<(String, String)>> {
+        let mut st = self.con.prepare("SELECT key, value FROM text_catalog_info WHERE source_id = ?1 ORDER BY key")?;
+        let v = st.query_map([quelle], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Im Textkatalog suchen. Gibt höchstens `grenze` Treffer und die
+    /// Gesamtzahl zurück. Leere Suche = Fehler.
+    pub fn katalog_suchen(&self, suche: &str, feld: Suchfeld, grenze: usize) -> Result<(Vec<Treffer>, usize)> {
+        let s = suche.trim();
+        if s.is_empty() {
+            bail!(crate::tr!("Bitte einen Suchbegriff eingeben."));
+        }
+        let muster = format!("%{}%", s.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let kennung = kennung_schluessel(s);
+        let bedingung = match feld {
+            Suchfeld::Kennung => "t.ident_key = ?2",
+            Suchfeld::Datei => "lower(t.file) LIKE ?1 ESCAPE '\\'",
+            Suchfeld::Text => "t.text_key LIKE ?1 ESCAPE '\\'",
+            Suchfeld::Alles => "(t.ident_key = ?2 OR lower(t.file) LIKE ?1 ESCAPE '\\' OR t.text_key LIKE ?1 ESCAPE '\\')",
+        };
+        // beide Parameter immer im Text, damit jede Abfrage beide bekommt
+        let bedingung = format!("?1 IS NOT NULL AND ?2 IS NOT NULL AND {bedingung}");
+        let gesamt: i64 = self.con.query_row(&format!("SELECT COUNT(*) FROM text_catalog t WHERE {bedingung}"), params![muster, kennung], |r| r.get(0))?;
+        let mut st = self.con.prepare(&format!(
+            "SELECT s.source_name, t.kind, t.file, t.category, t.ident, t.line_no, t.text
+               FROM text_catalog t JOIN data_source s ON s.id = t.source_id
+              WHERE {bedingung}
+              ORDER BY (t.ident_key = ?2) DESC, t.kind, t.file, t.line_no, t.ident LIMIT ?3"
+        ))?;
+        let v = st
+            .query_map(params![muster, kennung, grenze as i64], |r| {
+                Ok(Treffer {
+                    quelle: r.get(0)?,
+                    art: Eintragsart::aus_sql(&r.get::<_, String>(1)?),
+                    datei: r.get(2)?,
+                    kategorie: r.get(3)?,
+                    kennung: r.get(4)?,
+                    zeile: r.get::<_, i64>(5)? as u32,
+                    text: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((v, gesamt as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Erfundene Beispieldaten (keine echten Katalogtexte).
+    const BEISPIEL: &str = r#"
+# Testkatalog
+[quelle]
+name = "Testkatalog"
+version = "1"
+sprache = "de"
+nur_lokal = false
+
+[umfang]
+textkatalog_datei = "TEST/Text.rod"
+einheiten_datei = "TEST/Einheit.rod"
+zuordnung = "keine"
+
+[code_drv]
+"00000004" = "Steuergerät für Testbetrieb"
+"00012345" = "Pumpe für Prüfflüssigkeit"
+
+[rod_textkatalog]
+"000003" = "100m - 125m,7,02562"
+"000120" = "Prüfwert erreicht,1,00007"
+
+[rod_einheiten]
+"000003" = "°C"
+
+[[quelle_datei]]
+datei = "Labels/TEST-0001.lbl"
+kategorie = "Labeltext"
+zeilen = ["001,0,Testblock Pumpe", "001,1,Druck,Sollwert: 1...2 bar"]
+
+[[quelle_datei]]
+datei = "Labels/TEST-0002.lbl"
+kategorie = "Labeltext"
+zeilen = ["B060,0,Grundeinstellung Test"]
+"#;
+
+    #[test]
+    fn import_suche_ersetzen_loeschen() {
+        let db = Db::im_speicher().unwrap();
+        let k = Textkatalog::aus_text(BEISPIEL).unwrap();
+        for _ in 0..2 {
+            let e = db.textkatalog_importieren(&k).unwrap();
+            assert_eq!((e.katalog_codes, e.katalog_texte, e.katalog_einheiten, e.katalog_labelzeilen), (2, 2, 1, 3));
+        }
+        // erneuter Import ersetzt — keine Duplikate
+        let q = db.quellen().unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].zeilen, 8);
+        assert!(q[0].nur_lokal && !q[0].ist_teilbar(), "Kataloge bleiben immer lokal");
+        assert_eq!(db.katalog_anzahl(q[0].id).unwrap(), (2, 2, 1, 3));
+        assert!(db.katalog_info(q[0].id).unwrap().contains(&("zuordnung".into(), "keine".into())));
+
+        // Kennung mit und ohne führende Nullen
+        let (t, n) = db.katalog_suchen("4", Suchfeld::Kennung, 10).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(t[0].kennung, "00000004", "Originalkennung bleibt");
+        assert_eq!(t[0].art, Eintragsart::Code);
+        assert_eq!(db.katalog_suchen("00000004", Suchfeld::Kennung, 10).unwrap().1, 1);
+        // gleiche Kennung in zwei Katalogen, Quelldatei bleibt erhalten
+        let (t, _) = db.katalog_suchen("000003", Suchfeld::Kennung, 10).unwrap();
+        let dateien: Vec<&str> = t.iter().map(|t| t.datei.as_str()).collect();
+        assert_eq!(dateien, ["TEST/Einheit.rod", "TEST/Text.rod"]);
+        // Text (Groß/klein egal, Umlaute), Dateiname, Labelzeile mit Zeilennummer
+        assert_eq!(db.katalog_suchen("PRÜF", Suchfeld::Text, 10).unwrap().1, 2);
+        let (t, n) = db.katalog_suchen("test-0002", Suchfeld::Datei, 10).unwrap();
+        assert_eq!((n, t[0].kennung.as_str(), t[0].zeile), (1, "B060", 1));
+        assert_eq!(db.katalog_suchen("pumpe", Suchfeld::Alles, 10).unwrap().1, 2);
+        // Platzhalter im Suchtext sind wörtlich
+        assert_eq!(db.katalog_suchen("%", Suchfeld::Text, 10).unwrap().1, 0);
+        // Grenze
+        let (t, n) = db.katalog_suchen("test", Suchfeld::Alles, 2).unwrap();
+        assert_eq!((t.len(), n), (2, 7));
+
+        // nichts davon landet in Export oder Schnittstelle
+        let (export, weg) = db.paket_exportieren("x", "CC0-1.0").unwrap();
+        assert_eq!(weg.len(), 1);
+        assert!(export.hersteller.is_empty() && export.fehler.is_empty());
+        let (_, quellen) = super::super::api::antworten(&db, "GET", "/api/v1/quellen");
+        assert_eq!(quellen, serde_json::json!([]));
+        let (_, status) = super::super::api::antworten(&db, "GET", "/api/v1/status");
+        assert!(status["tabellen"].get("text_catalog").is_none() && status["tabellen"]["data_source"] == 0, "{status}");
+
+        // keine Ableitung: keine Steuergeräte, DIDs, Kanäle
+        let stat: std::collections::HashMap<_, _> = db.statistik().unwrap().into_iter().collect();
+        assert_eq!((stat["ecu"], stat["did"], stat["adaptation"], stat["text_catalog"]), (0, 0, 0, 8));
+
+        // Löschen nach Quelle
+        assert!(db.quelle_entfernen(q[0].id).unwrap());
+        assert_eq!(db.katalog_suchen("test", Suchfeld::Alles, 10).unwrap().1, 0);
+        assert!(db.katalog_info(q[0].id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fehlerhafter_import_laesst_alten_stand_stehen() {
+        let db = Db::im_speicher().unwrap();
+        db.textkatalog_importieren(&Textkatalog::aus_text(BEISPIEL).unwrap()).unwrap();
+        // strenge Prüfung: unbekannte Felder, leere Texte, leere Kennungen
+        assert!(Textkatalog::aus_text(&BEISPIEL.replace("sprache = \"de\"", "sprache = \"de\"\nunbekannt = 1")).is_err());
+        assert!(Textkatalog::aus_text(&BEISPIEL.replace("\"000003\" = \"°C\"", "\"000003\" = \"\"")).is_err());
+        assert!(Textkatalog::aus_text(&BEISPIEL.replace("\"00000004\"", "\" 0004\"")).is_err());
+        assert!(Textkatalog::aus_text(&BEISPIEL.replace("\"B060,0,Grundeinstellung Test\"", "\"  \"")).is_err());
+        // Fehler mitten im Schreiben (Datenbank lehnt ab) → nichts Halbes, alter Stand bleibt
+        let mut k = Textkatalog::aus_text(BEISPIEL).unwrap();
+        k.rod_textkatalog.insert("999999".into(), "neu".into());
+        db.con.execute_batch("CREATE TRIGGER stopp BEFORE INSERT ON text_catalog WHEN NEW.ident = '999999' BEGIN SELECT RAISE(ABORT, 'Test'); END;").unwrap();
+        assert!(db.textkatalog_importieren(&k).is_err());
+        let q = db.quellen().unwrap();
+        assert_eq!((q.len(), q[0].zeilen), (1, 8));
+        assert_eq!(db.katalog_suchen("neu", Suchfeld::Text, 10).unwrap().1, 0);
+    }
+
+    #[test]
+    fn erkennung_auch_mit_zitiertem_tabellenkopf() {
+        use super::super::import::{toml_art, Art};
+        assert_eq!(toml_art(BEISPIEL).unwrap(), Art::Textkatalog);
+        // ["quelle"] ist dieselbe Tabelle wie [quelle]
+        assert_eq!(toml_art("[\"quelle\"]\n\"name\" = \"P\"\n").unwrap(), Art::Datenpaket);
+        assert_eq!(toml_art("[[\"fehler\"]]\ncode = \"P0001\"\ntext = \"x\"\n[\"quelle\"]\nname = \"P\"\n").unwrap(), Art::Datenpaket);
+        assert_eq!(toml_art("[\"ecu\"]\naddress = 1\n").unwrap(), Art::Label);
+        // „[quelle]“ nur in einem mehrzeiligen Text zählt nicht
+        assert!(toml_art("text = '''\n[quelle]\n'''\n").is_err());
+        assert!(toml_art("quelle = 1\n").is_err());
+        assert!(toml_art("[quelle\n").is_err());
+    }
+}

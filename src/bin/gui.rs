@@ -437,6 +437,10 @@ struct App {
     svz_gelesen_fuer: Option<Option<String>>,
     /// Fehlertext direkt in der Fehlerliste eintragen: (Code, Entwurf)
     ft_inline: Option<(String, String)>,
+    /// UDS-Fehlerart (3. Byte) je angezeigter Fehlerzeile — für die passende Fehlerkombination
+    dtc_arten: HashMap<String, u8>,
+    /// Katalog-Zusätze (Alternativtexte, Kombinationen) je (Codes, UDS-Fehlerart)
+    dtc_katalog: HashMap<(Vec<String>, Option<u8>), Vec<String>>,
     dpf_did: [String; 4],
     dpf_fak: [f64; 4],
     dpf_tx: String,

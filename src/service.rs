@@ -118,6 +118,9 @@ pub struct Config {
     pub werte: Vec<Wert>,
 }
 
+/// Diagnoseadresse des Kombiinstruments.
+const KOMBI_ADRESSE: u16 = 0x17;
+
 fn kombi_tx() -> u16 {
     0x714
 }
@@ -622,7 +625,7 @@ pub fn datenbank_wissen(teilenummer: &str) -> DbWissen {
     let mut c = db_cache().lock().unwrap_or_else(|e| e.into_inner());
     c.entry(teilenummer.to_string())
         .or_insert_with(|| {
-            let Some(w) = crate::db::teile::wissen_falls_vorhanden(teilenummer) else { return DbWissen::default() };
+            let Some(w) = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(KOMBI_ADRESSE)) else { return DbWissen::default() };
             let ist_service = |n: &str| {
                 let n = n.to_lowercase();
                 ["service", "inspektion", "ölwechsel", "oelwechsel", "wartungsintervall", "wiv:", "sia:"].iter().any(|s| n.contains(s))
@@ -672,7 +675,7 @@ pub fn config_fuer(be: &Backend, v: Option<&crate::vehicle::Vehicle>) -> Config 
 /// alle Kombis mit derselben Teilenummer).
 pub fn in_datenbank(v: &crate::vehicle::Vehicle, c: &Config) -> Result<String> {
     let teil = kombi_teilenummer(v).context(tr!("Kombi-Teilenummer unbekannt — erst einen Scan oder „Softwarestände“ lesen."))?;
-    crate::db::eigen::mit_db(|d| d.service_speichern(&teil, crate::trs!("Kombiinstrument"), Some(0x17), c))?;
+    crate::db::eigen::mit_db(|d| d.service_speichern(&teil, crate::trs!("Kombiinstrument"), Some(KOMBI_ADRESSE), c))?;
     datenbank_neu_laden();
     Ok(teil)
 }

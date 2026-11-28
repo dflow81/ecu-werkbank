@@ -242,11 +242,12 @@ impl App {
             .map(|(i, v)| {
                 let st = v
                     .decode()
-                    .and_then(|(x, _)| {
+                    .and_then(|(x, e)| {
                         let feld = i as u8 + 1;
                         match self.db.sollwert("kwp", Some(u16::from(addr)), u16::from(block), Some(feld)) {
                             Some(r) => Some(r.check(x)),
-                            None => self.mw_texte.db_soll(addr, block, feld).and_then(|s| s.pruefen(x)),
+                            // Datenbank: nur eindeutige Bereiche mit passender Einheit
+                            None => self.mw_texte.db_soll(addr, block, feld, e).and_then(|s| s.pruefen(x)),
                         }
                     });
                 (v.display(), st)
@@ -576,7 +577,7 @@ impl App {
             };
             // Namen der Kanäle aus der Fahrzeug-Datenbank (über die Teilenummer)
             if self.an_wissen.as_ref().map(|(a, _)| *a) != Some(addr) {
-                let w = self.tp_teilenummer(addr).and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(&t));
+                let w = self.tp_teilenummer(addr).and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(&t, Some(u16::from(addr))));
                 self.an_wissen = Some((addr, w));
             }
             let wissen = self.an_wissen.as_ref().and_then(|(_, w)| w.clone());
@@ -600,7 +601,7 @@ impl App {
                     self.im_hintergrund(tr!("Anpassung lesen"), move || {
                         // Teilenummer unbekannt (noch kein Suchlauf): Kennung kurz lesen
                         let teil = teil.or_else(|| kwp::teilenummer_lesen(&be, addr));
-                        let wissen = teil.as_deref().and_then(ecu_werkbank::db::teile::wissen_falls_vorhanden);
+                        let wissen = teil.as_deref().and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, Some(u16::from(addr))));
                         let mut zeilen = Vec::new();
                         if let Some(w) = &wissen {
                             zeilen.push(tr!("Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
@@ -1177,8 +1178,8 @@ impl App {
                             Some(s) => t.color(stufe_color(*s)),
                             None => t,
                         });
-                        if let Some(soll) = self.mw_texte.db_soll(addr, block, f) {
-                            ui.weak(tr!("Soll {a}", a = soll.text()));
+                        if let Some(soll) = self.mw_texte.db_soll_text(addr, block, f) {
+                            ui.weak(tr!("Soll {a}", a = soll));
                         }
                         if !self.tp_live {
                             ui.weak(tr!("Tipp: „Live“ einschalten, dann läuft der Wert mit."));
@@ -1213,8 +1214,8 @@ impl App {
                             Some(s) => ui.label(egui::RichText::new(v).heading().color(stufe_color(*s))),
                             None => ui.heading(v),
                         };
-                        if let Some(soll) = self.mw_texte.db_soll(addr, block, feld) {
-                            ui.weak(tr!("Soll {a}", a = soll.text()));
+                        if let Some(soll) = self.mw_texte.db_soll_text(addr, block, feld) {
+                            ui.weak(tr!("Soll {a}", a = soll));
                         }
                     });
                     if feld.is_multiple_of(4) {

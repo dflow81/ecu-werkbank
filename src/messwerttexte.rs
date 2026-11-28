@@ -114,7 +114,8 @@ impl DbSoll {
 #[derive(Debug, Clone, Default)]
 struct DbBloecke {
     namen: BTreeMap<(u8, u8), String>,
-    soll: BTreeMap<(u8, u8), DbSoll>,
+    /// alle Sollbereiche je Feld (verschiedene Bedingungen/Einheiten bleiben erhalten)
+    soll: BTreeMap<(u8, u8), Vec<DbSoll>>,
 }
 
 impl DbBloecke {
@@ -130,18 +131,36 @@ impl DbBloecke {
             for s in &r.sollbereiche {
                 if let Some(b) = block(s.block) {
                     d.namen.entry((b, s.feld)).or_insert_with(|| s.name.trim().to_string());
-                    // mehrere Bedingungen: die erste gilt (meist Leerlauf/betriebswarm)
-                    d.soll.entry((b, s.feld)).or_insert_with(|| DbSoll {
+                    let neu = DbSoll {
                         bereich: crate::limits::Range { min: Some(s.min), max: Some(s.max) },
                         einheit: s.einheit.trim().to_string(),
                         bedingung: s.bedingung.trim().to_string(),
-                    });
+                    };
+                    let liste = d.soll.entry((b, s.feld)).or_default();
+                    if !liste.contains(&neu) {
+                        liste.push(neu);
+                    }
                 }
             }
         }
         d.namen.retain(|_, n| !n.is_empty());
         d
     }
+}
+
+/// Gleiche Einheit? Groß/klein, Leerzeichen und Schreibweisen der Drehzahl
+/// („U/min“, „1/min“, „rpm“) zählen nicht. Beide leer zählt als gleich.
+pub fn einheit_gleich(a: &str, b: &str) -> bool {
+    let n = |e: &str| {
+        let e: String = e.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        match e.as_str() {
+            "u/min" | "1/min" | "rpm" | "/min" | "min-1" => "1/min".to_string(),
+            "grad" | "deg" => "°".to_string(),
+            "gradc" | "°c" | "degc" => "°c".to_string(),
+            _ => e,
+        }
+    };
+    n(a) == n(b)
 }
 
 /// Texte für einen Block (eigene Texte + Fahrzeug-Datenbank + Art aus der Formel).
@@ -171,7 +190,7 @@ impl Texte {
     /// Wissen der Fahrzeug-Datenbank zur Teilenummer des Steuergeräts an
     /// `adresse` übernehmen (Datenbank nur lesend; ohne Treffer bleibt es leer).
     pub fn teilenummer_setzen(&mut self, adresse: u8, teilenummer: &str) {
-        match crate::db::teile::wissen_falls_vorhanden(teilenummer) {
+        match crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(u16::from(adresse))) {
             Some(w) => self.wissen_setzen(adresse, Some(&w)),
             None => self.wissen_setzen(adresse, None),
         }
@@ -199,9 +218,26 @@ impl Texte {
         self.db.get(&adresse)?.namen.get(&(block, feld)).map(String::as_str)
     }
 
-    /// Sollbereich aus der Fahrzeug-Datenbank.
-    pub fn db_soll(&self, adresse: u8, block: u8, feld: u8) -> Option<&DbSoll> {
-        self.db.get(&adresse)?.soll.get(&(block, feld))
+    /// Alle Sollbereiche eines Felds aus der Fahrzeug-Datenbank (zum Anzeigen).
+    pub fn db_sollbereiche(&self, adresse: u8, block: u8, feld: u8) -> &[DbSoll] {
+        self.db.get(&adresse).and_then(|d| d.soll.get(&(block, feld))).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Sollbereich für eine AUTOMATISCHE Bewertung — nur wenn er eindeutig ist:
+    /// genau ein Bereich für das Feld und dessen Einheit passt zur Einheit des
+    /// gemessenen Werts. Bei mehreren Bereichen (z. B. „Leerlauf“ und
+    /// „2000 1/min“) oder anderer Einheit (Rohwert statt °C) wird nicht bewertet.
+    pub fn db_soll(&self, adresse: u8, block: u8, feld: u8, einheit: &str) -> Option<&DbSoll> {
+        match self.db_sollbereiche(adresse, block, feld) {
+            [s] if einheit_gleich(&s.einheit, einheit) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Alle Sollbereiche als Text: „640 – 800 U/min (Leerlauf) · 1800 – 2200 U/min (2000 1/min)“.
+    pub fn db_soll_text(&self, adresse: u8, block: u8, feld: u8) -> Option<String> {
+        let l = self.db_sollbereiche(adresse, block, feld);
+        (!l.is_empty()).then(|| l.iter().map(DbSoll::text).collect::<Vec<_>>().join(" · "))
     }
 
     /// Eigener Name des Blocks.
@@ -236,13 +272,16 @@ impl Texte {
             .filter(|(_, v)| !v.is_leer())
             .map(|(i, v)| {
                 let feld = i as u8 + 1;
-                let soll = match (self.db_soll(adresse, block, feld), v.decode()) {
-                    (Some(s), Some((x, _))) => match s.pruefen(x) {
+                let eindeutig = v.decode().and_then(|(x, e)| Some((self.db_soll(adresse, block, feld, e)?, x)));
+                let soll = match (eindeutig, self.db_soll_text(adresse, block, feld)) {
+                    (Some((s, x)), _) => match s.pruefen(x) {
                         Some(crate::limits::Stufe::Gut) => " ✓".to_string(),
                         Some(_) => format!(" ⚠ {}", tr!("Soll {a}", a = s.text())),
                         None => format!(" ({})", tr!("Soll {a}", a = s.text())),
                     },
-                    _ => String::new(),
+                    // mehrere oder unpassende Bereiche: nur zeigen, nicht bewerten
+                    (None, Some(t)) => format!(" ({})", tr!("Soll {a}", a = t)),
+                    (None, None) => String::new(),
                 };
                 format!("{}: {}{soll}", self.feld(adresse, block, feld, v), v.display())
             })
@@ -304,8 +343,19 @@ mod tests {
         assert_eq!(t.name(0x01, 1, 2), Some("Kühlmittel"));
         assert_eq!(t.name(0x02, 1, 1), None, "nur für dieses Steuergerät");
         assert_eq!(t.eigen(0x01, 1, 1), None, "kein eigener Text");
-        let s = t.db_soll(0x01, 1, 1).unwrap();
-        assert_eq!(s.text(), "640 – 800 U/min (Leerlauf)", "erste Bedingung gilt");
+        // zwei Bereiche (Leerlauf, Volllast): beide bleiben, keine automatische Bewertung
+        assert_eq!(t.db_sollbereiche(0x01, 1, 1).len(), 2);
+        assert!(t.db_soll(0x01, 1, 1, "1/min").is_none(), "mehrdeutig");
+        assert_eq!(t.db_soll_text(0x01, 1, 1).unwrap(), "640 – 800 U/min (Leerlauf) · 0 – 9 U/min (Volllast)");
+        let mehrdeutig = [BlockValue { formula: 0x01, a: 200, b: 25, text: None }];
+        assert!(t.zeile(0x01, 1, &mehrdeutig).ends_with("(Soll 640 – 800 U/min (Leerlauf) · 0 – 9 U/min (Volllast))"), "{}", t.zeile(0x01, 1, &mehrdeutig));
+        // nur ein Bereich: eindeutig, aber nur bei passender Einheit
+        let mut w = w.clone();
+        w.diagnose[0].sollbereiche.truncate(1);
+        t.wissen_setzen(0x01, Some(&w));
+        assert!(t.db_soll(0x01, 1, 1, "°C").is_none(), "andere Einheit: keine Bewertung");
+        let s = t.db_soll(0x01, 1, 1, "1/min").unwrap();
+        assert_eq!(s.text(), "640 – 800 U/min (Leerlauf)");
         // Drehzahl-Formel 0x01: a*b/5 → 200*20/5 = 800 (im Bereich), 200*25/5 = 1000 (zu hoch)
         let gut = [BlockValue { formula: 0x01, a: 200, b: 20, text: None }];
         let hoch = [BlockValue { formula: 0x01, a: 200, b: 25, text: None }];
@@ -321,6 +371,7 @@ mod tests {
         t.m.insert(schluessel(0x01, 1, Some(1)), "Drehzahl eigen".into());
         assert_eq!(t.name(0x01, 1, 1), Some("Drehzahl eigen"));
         t.wissen_setzen(0x01, None);
-        assert!(!t.hat_wissen(0x01) && t.db_soll(0x01, 1, 1).is_none());
+        assert!(!t.hat_wissen(0x01) && t.db_sollbereiche(0x01, 1, 1).is_empty());
+        assert!(einheit_gleich("U/min", "1/min") && einheit_gleich(" °C", "°c") && !einheit_gleich("V", "mV") && einheit_gleich("", ""));
     }
 }

@@ -5,6 +5,7 @@ use super::*;
 use ecu_werkbank::db::{self, eigen::mit_db};
 use ecu_werkbank::db::import::Art;
 use ecu_werkbank::db::inhalt::{CanBotschaft, Inhalt};
+use ecu_werkbank::db::textkatalog::Suchfeld;
 use ecu_werkbank::db::paket::{PaketAnpassung, PaketCodierung, PaketDid, PaketFehler, PaketFehlerart, PaketSteuergeraet, FEHLERART_PROTOKOLLE};
 
 type Vorschau = Vec<(PathBuf, Result<(Art, String, Inhalt), String>)>;
@@ -40,6 +41,9 @@ pub(super) struct DatenbankSeite {
     teil_ergebnis: Vec<String>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
+    katalog_suche: String,
+    katalog_feld: Suchfeld,
+    katalog_ergebnis: Vec<String>,
     /// Anzahl eigener Texte je Bereich (zwischengespeichert)
     eigene_anzahl: Option<Vec<usize>>,
 }
@@ -65,6 +69,9 @@ impl Default for DatenbankSeite {
             teil_ergebnis: Vec::new(),
             fehler_suche: String::new(),
             fehler_ergebnis: Vec::new(),
+            katalog_suche: String::new(),
+            katalog_feld: Suchfeld::Alles,
+            katalog_ergebnis: Vec::new(),
             eigene_anzahl: None,
         }
     }
@@ -198,7 +205,7 @@ impl App {
         ui.add_space(8.0);
         ui.separator();
         ui.strong(tr!("Importieren"));
-        ui.weak(tr!("Die Art wird erkannt: DBC, Datenpaket (TOML/JSON), Label-Datei, CSV (code;text oder did;name;…), ODX/PDX. Dateien lassen sich auch einfach ins Fenster ziehen."));
+        ui.weak(tr!("Die Art wird erkannt: DBC, Datenpaket (TOML/JSON), Textkatalog (TOML), Label-Datei, CSV (code;text oder did;name;…), ODX/PDX. Dateien lassen sich auch einfach ins Fenster ziehen."));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr!("Hersteller:"));
             ui.add(egui::TextEdit::singleline(&mut self.dbs.hersteller).desired_width(120.0)).on_hover_text(tr!("Für DBC und ODX/PDX"));
@@ -269,6 +276,37 @@ impl App {
                 };
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr!("📚 Textkatalog durchsuchen:"));
+            let feld = ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_suche).desired_width(180.0).hint_text(tr!("Kennung, Datei oder Text")));
+            egui::ComboBox::from_id_source("katalog_feld").width(110.0).selected_text(katalog_feld_text(self.dbs.katalog_feld)).show_ui(ui, |ui| {
+                for f in [Suchfeld::Alles, Suchfeld::Kennung, Suchfeld::Datei, Suchfeld::Text] {
+                    ui.selectable_value(&mut self.dbs.katalog_feld, f, katalog_feld_text(f));
+                }
+            });
+            if ui.button(tr!("Suchen")).clicked() || feld.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let (s, f) = (self.dbs.katalog_suche.clone(), self.dbs.katalog_feld);
+                self.dbs.katalog_ergebnis = match mit_db(|d| d.katalog_suchen(&s, f, 300)) {
+                    Ok((t, n)) if t.is_empty() => vec![tr!("Kein Eintrag gefunden (Textkatalog: {a} Einträge insgesamt).", a = n)],
+                    Ok((t, n)) => {
+                        let mut z: Vec<String> = t.iter().map(|t| t.zeile()).collect();
+                        if n > t.len() {
+                            z.push(tr!("… {a} weitere Treffer — Suche genauer fassen.", a = n - t.len()));
+                        }
+                        z
+                    }
+                    Err(e) => vec![format!("{e:#}")],
+                };
+            }
+        });
+        if !self.dbs.katalog_ergebnis.is_empty() {
+            ui.weak(tr!("Nur Referenz: Katalogtexte sind keinem Steuergerät zugeordnet."));
+            egui::ScrollArea::vertical().id_source("katalog_ergebnis").max_height(200.0).show(ui, |ui| {
+                for zeile in &self.dbs.katalog_ergebnis {
+                    ui.add(egui::Label::new(egui::RichText::new(zeile).monospace()).wrap());
+                }
+            });
+        }
         if !self.dbs.fehler_ergebnis.is_empty() {
             egui::ScrollArea::vertical().id_source("fehlerreferenz").max_height(160.0).show(ui, |ui| {
                 for zeile in &self.dbs.fehler_ergebnis {
@@ -454,6 +492,25 @@ fn inhalt_baum(ui: &mut egui::Ui, i: &Inhalt, schluessel: &str) {
                 });
             }
         });
+    }
+    let (c, t, e, l) = i.katalog;
+    if c + t + e + l > 0 {
+        egui::CollapsingHeader::new(tr!("Textkatalog ({a} Einträge, nur Referenz)", a = c + t + e + l)).id_source((schluessel, "katalog")).default_open(true).show(ui, |ui| {
+            ui.monospace(tr!("{c} Code-Katalogeinträge · {t} Katalogtexte · {e} Einheiten · {l} Labelzeilen", c = c, t = t, e = e, l = l));
+            for (k, v) in &i.katalog_info {
+                ui.monospace(format!("{k}: {v}"));
+            }
+            ui.weak(tr!("Die Texte werden mit Originalkennung und Quelldatei gespeichert und sind über „Textkatalog durchsuchen“ zu finden. Sie werden keinem Steuergerät zugeordnet; aus den Kennungen werden keine Messwerte, Kanäle oder Rückstellwerte abgeleitet. Bleibt immer nur bei dir."));
+        });
+    }
+}
+
+fn katalog_feld_text(f: Suchfeld) -> String {
+    match f {
+        Suchfeld::Alles => tr!("überall"),
+        Suchfeld::Kennung => tr!("Kennung"),
+        Suchfeld::Datei => tr!("Dateiname"),
+        Suchfeld::Text => tr!("Text"),
     }
 }
 
