@@ -2,6 +2,13 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Verbessert
+- **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens
+  800 × 400 Pixel) statt über 2 MB abgelehnt zu werden. Ein Logo mit durchsichtigem Hintergrund
+  steht im Berichtskopf direkt auf dem Balken — ohne weißes Kästchen.
+
 ## 1.1.0 — 28.11.2026
 
 ### Neu

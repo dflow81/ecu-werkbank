@@ -241,7 +241,11 @@ fn kopf_ops(k: &crate::firmenkopf::Firmenkopf, logo: Option<&crate::bild::Bild>,
                 h = w / b.verhaeltnis();
             }
             let (x, y) = (rechts - w, A4_H - BANNER_H / 2.0 - h / 2.0);
-            op.push_str(&format!("1 1 1 rg {:.1} {:.1} {:.1} {:.1} re f\n", x - 4.0, y - 4.0, w + 8.0, h + 8.0));
+            // weißes Kästchen nur für Logos ohne Transparenz — ein durchsichtiger
+            // Hintergrund soll durchsichtig bleiben (Logo direkt auf dem Balken)
+            if b.maske.is_none() {
+                op.push_str(&format!("1 1 1 rg {:.1} {:.1} {:.1} {:.1} re f\n", x - 4.0, y - 4.0, w + 8.0, h + 8.0));
+            }
             op.push_str(&format!("q {w:.2} 0 0 {h:.2} {x:.2} {y:.2} cm /Logo Do Q\n"));
             x_text = x - 14.0;
         }

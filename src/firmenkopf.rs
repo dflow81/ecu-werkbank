@@ -27,6 +27,10 @@ pub struct Firmenkopf {
 
 /// Größtes erlaubtes Logo (Datei), damit Berichte klein bleiben.
 pub const LOGO_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Größte Logo-Datei, die angenommen wird (PNG wird danach verkleinert).
+pub const LOGO_MAX_DATEI: usize = 30 * 1024 * 1024;
+/// PNG-Logos werden höchstens so groß gespeichert (Breite, Höhe in Pixeln).
+pub const LOGO_MAX_PIXEL: (u32, u32) = (800, 400);
 
 impl Firmenkopf {
     pub fn ist_leer(&self) -> bool {
@@ -40,13 +44,19 @@ impl Firmenkopf {
         [self.name.trim().to_string(), self.adresse.trim().to_string(), kontakt, self.zusatz.trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect()
     }
 
-    /// Logo aus einer Datei übernehmen (PNG oder JPG; wird geprüft).
+    /// Logo aus einer Datei übernehmen (PNG oder JPG; wird geprüft). Große
+    /// PNG werden auf höchstens [`LOGO_MAX_PIXEL`] verkleinert — für den
+    /// Berichtskopf reicht das, und Fahrzeug-Datenbank und PDFs bleiben klein.
     pub fn logo_setzen(&mut self, roh: &[u8]) -> Result<crate::bild::Bild> {
-        if roh.len() > LOGO_MAX_BYTES {
-            anyhow::bail!(crate::tr!("Logo zu groß ({a} KB) — bitte höchstens 2 MB, am besten unter 300 KB.", a = roh.len() / 1024));
+        if roh.len() > LOGO_MAX_DATEI {
+            anyhow::bail!(crate::tr!("Logo-Datei zu groß ({a} MB) — bitte höchstens 30 MB.", a = roh.len() / (1024 * 1024)));
         }
-        let b = crate::bild::Bild::lesen(roh)?;
-        self.logo = crate::bild::base64(roh);
+        let roh = if roh.starts_with(b"\x89PNG\r\n\x1a\n") { crate::bild::png_verkleinern(roh, LOGO_MAX_PIXEL.0, LOGO_MAX_PIXEL.1)? } else { roh.to_vec() };
+        if roh.len() > LOGO_MAX_BYTES {
+            anyhow::bail!(crate::tr!("Logo zu groß ({a} KB) — bitte höchstens 2 MB, am besten unter 300 KB. Große Bilder am besten als PNG wählen, die werden automatisch verkleinert.", a = roh.len() / 1024));
+        }
+        let b = crate::bild::Bild::lesen(&roh)?;
+        self.logo = crate::bild::base64(&roh);
         Ok(b)
     }
 

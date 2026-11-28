@@ -73,7 +73,7 @@ fn jpeg(roh: &[u8]) -> Result<Bild> {
 
 /// PNG: alle üblichen Farbarten mit 8 oder 16 Bit, Palette auch mit 1/2/4 Bit;
 /// ohne Zeilensprung (Interlace).
-fn png(roh: &[u8]) -> Result<Bild> {
+fn png_pixel(roh: &[u8]) -> Result<Pixel> {
     let mut i = 8;
     let (mut breite, mut hoehe, mut tiefe, mut art, mut interlace) = (0u32, 0u32, 0u8, 0u8, 0u8);
     let mut palette: Vec<[u8; 3]> = Vec::new();
@@ -191,15 +191,125 @@ fn png(roh: &[u8]) -> Result<Bild> {
             alpha.push(a);
         }
     }
+    Ok(Pixel { breite, hoehe, grau, farbe, alpha, hat_alpha })
+}
+
+/// Entpackte Bildpunkte: Farbe (1 oder 3 Byte je Punkt) und Alpha (1 Byte).
+struct Pixel {
+    breite: u32,
+    hoehe: u32,
+    grau: bool,
+    farbe: Vec<u8>,
+    alpha: Vec<u8>,
+    hat_alpha: bool,
+}
+
+fn png(roh: &[u8]) -> Result<Bild> {
+    let p = png_pixel(roh)?;
     let packen = |d: &[u8]| miniz_oxide::deflate::compress_to_vec_zlib(d, 6);
     Ok(Bild {
-        breite,
-        hoehe,
-        farbraum: if grau { "DeviceGray" } else { "DeviceRGB" },
+        breite: p.breite,
+        hoehe: p.hoehe,
+        farbraum: if p.grau { "DeviceGray" } else { "DeviceRGB" },
         filter: "FlateDecode",
-        daten: packen(&farbe),
-        maske: hat_alpha.then(|| packen(&alpha)),
+        daten: packen(&p.farbe),
+        maske: p.hat_alpha.then(|| packen(&p.alpha)),
     })
+}
+
+/// PNG verkleinern, wenn es größer als `max_b` × `max_h` ist (Seitenverhältnis
+/// bleibt; Mittelwert über die zusammengefassten Punkte). Gibt ein neues PNG
+/// zurück — oder das alte unverändert, wenn es schon klein genug ist.
+pub fn png_verkleinern(roh: &[u8], max_b: u32, max_h: u32) -> Result<Vec<u8>> {
+    let p = png_pixel(roh)?;
+    let faktor = (f64::from(p.breite) / f64::from(max_b)).max(f64::from(p.hoehe) / f64::from(max_h));
+    if faktor <= 1.0 {
+        return Ok(roh.to_vec());
+    }
+    let nb = ((f64::from(p.breite) / faktor).round() as u32).max(1);
+    let nh = ((f64::from(p.hoehe) / faktor).round() as u32).max(1);
+    let k = if p.grau { 1 } else { 3 };
+    let (b, h) = (p.breite as usize, p.hoehe as usize);
+    // je Zielpunkt der Bereich im Original: [x0, x1) × [y0, y1)
+    let mut aus = Vec::with_capacity(nb as usize * nh as usize * (k + 1));
+    for ny in 0..nh as usize {
+        let y0 = ny * h / nh as usize;
+        let y1 = ((ny + 1) * h / nh as usize).max(y0 + 1);
+        for nx in 0..nb as usize {
+            let x0 = nx * b / nb as usize;
+            let x1 = ((nx + 1) * b / nb as usize).max(x0 + 1);
+            // Farbe mit Alpha gewichtet, damit durchsichtige Ränder nicht abfärben
+            let (mut summe, mut a_summe, mut n) = ([0u64; 3], 0u64, 0u64);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = y * b + x;
+                    let a = u64::from(p.alpha[i]);
+                    for (s, f) in summe.iter_mut().zip(&p.farbe[i * k..i * k + k]) {
+                        *s += u64::from(*f) * a;
+                    }
+                    a_summe += a;
+                    n += 1;
+                }
+            }
+            for s in summe.iter().take(k) {
+                aus.push(s.checked_div(a_summe).unwrap_or(0) as u8);
+            }
+            if p.hat_alpha {
+                aus.push((a_summe / n) as u8);
+            }
+        }
+    }
+    let art = match (p.grau, p.hat_alpha) {
+        (true, false) => 0,
+        (false, false) => 2,
+        (true, true) => 4,
+        (false, true) => 6,
+    };
+    Ok(png_schreiben(nb, nh, art, &aus))
+}
+
+/// 8-Bit-PNG schreiben (ohne Zeilenfilter, zlib über miniz_oxide).
+fn png_schreiben(breite: u32, hoehe: u32, art: u8, daten: &[u8]) -> Vec<u8> {
+    let kanaele = match art {
+        0 => 1,
+        2 => 3,
+        4 => 2,
+        _ => 4,
+    };
+    let zeile = breite as usize * kanaele;
+    let mut roh = Vec::with_capacity((zeile + 1) * hoehe as usize);
+    for z in daten.chunks(zeile) {
+        roh.push(0);
+        roh.extend_from_slice(z);
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut block = |typ: &[u8; 4], inhalt: &[u8]| {
+        out.extend_from_slice(&(inhalt.len() as u32).to_be_bytes());
+        let mut c = typ.to_vec();
+        c.extend_from_slice(inhalt);
+        out.extend_from_slice(&c);
+        out.extend_from_slice(&crc32(&c).to_be_bytes());
+    };
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&breite.to_be_bytes());
+    ihdr.extend_from_slice(&hoehe.to_be_bytes());
+    ihdr.extend_from_slice(&[8, art, 0, 0, 0]);
+    block(b"IHDR", &ihdr);
+    block(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&roh, 9));
+    block(b"IEND", &[]);
+    out
+}
+
+/// CRC-32 (wie in PNG und ZIP).
+fn crc32(d: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in d {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -260,6 +370,29 @@ pub fn base64_lesen(text: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grosses_png_wird_verkleinert() {
+        // 1600 × 1000 RGBA: links rot deckend, rechts durchsichtig
+        let (b, h) = (1600u32, 1000u32);
+        let mut d = Vec::new();
+        for _y in 0..h {
+            for x in 0..b {
+                d.extend_from_slice(if x < b / 2 { &[200, 10, 10, 255] } else { &[0, 0, 0, 0] });
+            }
+        }
+        let gross = png_schreiben(b, h, 6, &d);
+        let klein = png_verkleinern(&gross, 800, 400).unwrap();
+        let bild = Bild::lesen(&klein).unwrap();
+        assert_eq!((bild.breite, bild.hoehe), (640, 400), "Seitenverhältnis bleibt");
+        assert!(bild.maske.is_some() && klein.len() < gross.len());
+        let p = png_pixel(&klein).unwrap();
+        assert_eq!(&p.farbe[..3], &[200, 10, 10], "Farbe bleibt");
+        assert_eq!(p.alpha[639], 0, "durchsichtig bleibt durchsichtig");
+        // klein genug: unverändert
+        assert_eq!(png_verkleinern(&klein, 800, 400).unwrap(), klein);
+        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+    }
 
     /// Kleines PNG selbst bauen (RGBA, Filter 0/1/2/4 gemischt).
     fn png_bauen(b: u32, h: u32, art: u8, pixel: &[u8], filter_zeile: impl Fn(usize) -> u8) -> Vec<u8> {
