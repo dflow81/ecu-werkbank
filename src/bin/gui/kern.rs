@@ -181,6 +181,8 @@ impl App {
             tl_text: String::new(),
             si_report: None,
             scope_did: "0xF40C".into(),
+            scope_block_suche: String::new(),
+            scope_did_suche: String::new(),
             scope_tx: "0x7E0".into(),
             scope_rx: "0x7E8".into(),
             scope_running: false,

@@ -27,7 +27,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// Kopf einer Label-Datei.
@@ -476,6 +476,27 @@ impl LabelDb {
         self.measuring_fuer(None, None, id)
     }
 
+    /// Alle Messwerte (DIDs), die für das Steuergerät mit Anfrage-ID `tx`
+    /// bekannt sind: deine Labels dieses Geräts und Datenbank-Einträge dieses
+    /// Geräts (über Adresse oder CAN-ID). Für Auswahllisten; (DID, Name, Einheit).
+    pub fn bekannte_dids(&self, tx: u16) -> Vec<(u16, String, String)> {
+        let ecu = self.adresse_zu_tx(tx);
+        let mut v: BTreeMap<u16, (String, String)> = BTreeMap::new();
+        for d in self.db_dids.values().flatten() {
+            if (ecu.is_some() && d.0 == ecu) || d.1 == Some(tx) {
+                v.insert(d.2.id, (d.2.name.clone(), d.2.unit.clone()));
+            }
+        }
+        if let Some(e) = ecu {
+            for ((a, id), m) in &self.measuring {
+                if *a == e && !m.name.is_empty() {
+                    v.insert(*id, (m.name.clone(), m.unit.clone()));
+                }
+            }
+        }
+        v.into_iter().map(|(id, (n, u))| (id, n, u)).collect()
+    }
+
     /// Datenbank-Messwerte übernehmen (spätere Quellen zuletzt).
     pub fn db_dids_setzen(&mut self, liste: Vec<crate::db::DbDid>) {
         self.db_dids.clear();
@@ -655,6 +676,8 @@ mod tests {
         assert_eq!(db.measuring_fuer(Some(0x08), None, 0x2000).unwrap().name, "eigen");
         db.ecu_can.insert(0x08, (0x746, 0x7B0));
         assert_eq!(db.measuring_fuer(None, Some(0x746), 0x2000).unwrap().name, "eigen");
+        assert_eq!(db.bekannte_dids(0x746), [(0x2000, "eigen".to_string(), "°C".to_string()), (0x2001, "Gleich".to_string(), "°C".to_string())]);
+        assert_eq!(db.bekannte_dids(0x7E0).iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["Temp Motor"]);
     }
 
     const BEISPIEL: &str = r#"# Eigene Label-Datei — Vorlage. Alle Texte hier sind selbst formuliert.

@@ -478,6 +478,9 @@ struct App {
 
     // Scope (Live-Grafik, mehrere Kurven)
     scope_did: String,
+    /// Suchtext in den Auswahllisten der Live-Grafik (Blöcke, DIDs)
+    scope_block_suche: String,
+    scope_did_suche: String,
     scope_tx: String,
     scope_rx: String,
     scope_running: bool,

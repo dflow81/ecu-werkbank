@@ -152,6 +152,28 @@ impl App {
         });
     }
 
+    /// Teilenummer eines TP-2.0-Steuergeräts lesen (nur lesen) und damit die
+    /// Feldnamen der Fahrzeug-Datenbank holen — für die Blockauswahl.
+    fn scope_teilenummer_lesen(&mut self, addr: u8) {
+        if self.scope_running {
+            self.status = tr!("Erst die laufende Messung stoppen.");
+            return;
+        }
+        let be = self.backend();
+        self.im_hintergrund(tr!("Teilenummer {a} lesen", a = format!("{addr:02X}")), move || {
+            let teil = kwp::teilenummer_lesen(&be, addr);
+            Box::new(move |app: &mut App| match teil {
+                Some(t) => {
+                    app.mw_texte.teilenummer_setzen(addr, &t);
+                    app.mw_teile.insert(addr, t.clone());
+                    let n = app.mw_texte.bekannte_bloecke(addr).len();
+                    app.status = tr!("Teilenummer {a}: {n} Blöcke mit Namen.", a = t, n = n);
+                }
+                None => app.status = tr!("Teilenummer von {a} nicht lesbar (Zündung an? TP 2.0?).", a = format!("{addr:02X}")),
+            })
+        });
+    }
+
     /// Aufzeichnung (CSV) als Kurven laden (nicht während einer Messung).
     pub(super) fn scope_csv_laden(&mut self, p: &std::path::Path) {
         if self.scope_running {
@@ -756,6 +778,49 @@ impl App {
                 ui.add_sized([46.0, 20.0], egui::TextEdit::singleline(&mut self.scope_add_kwp_addr)).on_hover_text(tr!("Adresse von Hand (hex), falls das Steuergerät nicht in der Liste steht"));
                 ui.label(tr!("Block"));
                 ui.add_sized([34.0, 20.0], egui::TextEdit::singleline(&mut self.scope_add_kwp_block));
+                // bekannte Blöcke dieses Steuergeräts (eigene Texte, Fahrzeug-Datenbank über die Teilenummer)
+                egui::ComboBox::from_id_source("scope_kwp_block").selected_text("▾").width(24.0).show_ui(ui, |ui| {
+                    ui.set_min_width(320.0);
+                    let Some(a) = akt else {
+                        ui.weak(tr!("Erst ein Steuergerät wählen."));
+                        return;
+                    };
+                    self.mw_wissen_fuer(a);
+                    let teil = self.mw_teile.get(&a).cloned().or_else(|| self.tp_teilenummer(a));
+                    match &teil {
+                        Some(t) => {
+                            ui.weak(tr!("Teilenummer {a}", a = t));
+                        }
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.weak(tr!("Teilenummer noch unbekannt."));
+                                if ui.small_button(tr!("Teilenummer lesen")).on_hover_text(tr!("Kennung des Steuergeräts lesen (nur lesen), damit die Namen aus der Fahrzeug-Datenbank gefunden werden")).clicked() {
+                                    self.scope_teilenummer_lesen(a);
+                                }
+                            });
+                        }
+                    }
+                    let liste = self.mw_texte.bekannte_bloecke(a);
+                    if liste.is_empty() {
+                        ui.weak(tr!("Zu diesem Steuergerät sind keine Blocktexte bekannt — Block von Hand eintragen. Eigene Texte: im TP-2.0-Reiter mit ✏."));
+                    } else {
+                        ui.add(egui::TextEdit::singleline(&mut self.scope_block_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                    }
+                    let suche = self.scope_block_suche.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for (b, n) in liste {
+                            let zeile = format!("{b:03}  {n}");
+                            if !suche.is_empty() && !zeile.to_lowercase().contains(&suche) {
+                                continue;
+                            }
+                            if ui.selectable_label(self.scope_add_kwp_block.trim() == b.to_string(), zeile).clicked() {
+                                self.scope_add_kwp_block = b.to_string();
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text(tr!("Bekannte Messwertblöcke mit Namen"));
                 if ui.button(tr!("hinzufügen")).clicked() {
                     self.scope_add_kwp_block_series();
                 }
@@ -765,13 +830,46 @@ impl App {
                 ui.add_sized([56.0, 20.0], egui::TextEdit::singleline(&mut self.scope_did));
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_rx));
+                // bekannte DIDs dieses Steuergeräts (eigene Namen, Labels, Fahrzeug-Datenbank)
+                egui::ComboBox::from_id_source("scope_did_liste").selected_text("▾").width(24.0).show_ui(ui, |ui| {
+                    ui.set_min_width(320.0);
+                    let Some(tx) = parse_hex(&self.scope_tx) else {
+                        ui.weak(tr!("Erst die Anfrage-ID (TX) eintragen, z. B. 0x7E0."));
+                        return;
+                    };
+                    let liste = did_auswahl(&self.db, tx);
+                    if liste.is_empty() {
+                        ui.weak(tr!("Zu {a} sind keine Kennungen mit Namen bekannt — DID von Hand eintragen. Eigene Namen: Fahrzeug-Datenbank → Eigene Texte → Kennungs-Namen.", a = format!("{tx:#05x}")));
+                    } else {
+                        ui.add(egui::TextEdit::singleline(&mut self.scope_did_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                    }
+                    let suche = self.scope_did_suche.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for (did, n) in liste {
+                            let zeile = format!("{did:04X}  {n}");
+                            if !suche.is_empty() && !zeile.to_lowercase().contains(&suche) {
+                                continue;
+                            }
+                            if ui.selectable_label(parse_hex(&self.scope_did) == Some(did), zeile).clicked() {
+                                self.scope_did = format!("{did:#06x}");
+                                if parse_hex(&self.scope_rx).is_none() {
+                                    self.scope_rx = format!("{:#05x}", ecu_werkbank::uds::antwort_id(tx));
+                                }
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text(tr!("Bekannte Kennungen (DIDs) mit Namen"));
                 if ui.button(tr!("hinzufügen")).clicked() {
                     match (parse_hex(&self.scope_did), parse_hex(&self.scope_tx), parse_hex(&self.scope_rx)) {
                         (Some(did), Some(tx), Some(rx)) => {
+                            let eigen = ecu_werkbank::kennungstexte::alle().get(&ecu_werkbank::kennungstexte::schluessel(tx, did)).cloned();
                             let (n, u) = self
                                 .db
                                 .measuring_fuer(None, Some(tx), did)
-                                .map(|m| (m.name.clone(), m.unit.clone()))
+                                .map(|m| (eigen.clone().unwrap_or_else(|| m.name.clone()), m.unit.clone()))
+                                .or_else(|| eigen.map(|n| (n, String::new())))
                                 .unwrap_or_else(|| (format!("DID {did:#06x}"), String::new()));
                             self.scope_series.push(Series::new(&n, &u, ChanKind::Did { tx, rx, did }));
                         }
@@ -894,4 +992,17 @@ fn qr_zeichnen(ui: &mut egui::Ui, text: &str, groesse: f32) {
             maler.rect_filled(r, 0.0, egui::Color32::BLACK);
         }
     }
+}
+
+/// Kennungen mit Namen für ein UDS-Steuergerät: eigene Namen (Kennungstexte)
+/// vor Labels und Fahrzeug-Datenbank.
+fn did_auswahl(db: &LabelDb, tx: u16) -> Vec<(u16, String)> {
+    let mut v: std::collections::BTreeMap<u16, String> = db.bekannte_dids(tx).into_iter().map(|(d, n, u)| (d, if u.is_empty() { n } else { format!("{n} [{u}]") })).collect();
+    let praefix = format!("{tx:03X}-");
+    for (k, n) in ecu_werkbank::kennungstexte::alle() {
+        if let Some(d) = k.strip_prefix(&praefix).and_then(|d| u16::from_str_radix(d, 16).ok()) {
+            v.insert(d, n);
+        }
+    }
+    v.into_iter().collect()
 }

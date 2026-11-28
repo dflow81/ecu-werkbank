@@ -240,6 +240,34 @@ impl Texte {
         (!l.is_empty()).then(|| l.iter().map(DbSoll::text).collect::<Vec<_>>().join(" · "))
     }
 
+    /// Alle Blöcke, zu denen für `adresse` Texte bekannt sind (eigene Texte und
+    /// Fahrzeug-Datenbank), mit einer kurzen Beschreibung: Blockname, sonst die
+    /// Feldnamen. Für Auswahllisten.
+    pub fn bekannte_bloecke(&self, adresse: u8) -> Vec<(u8, String)> {
+        let mut bloecke: BTreeMap<u8, ()> = BTreeMap::new();
+        let praefix = format!("{adresse:02X}-");
+        for k in self.m.keys() {
+            if let Some(b) = k.strip_prefix(&praefix).and_then(|r| r.get(..3)).and_then(|b| b.parse().ok()) {
+                bloecke.insert(b, ());
+            }
+        }
+        if let Some(d) = self.db.get(&adresse) {
+            for (b, _) in d.namen.keys().chain(d.soll.keys()) {
+                bloecke.insert(*b, ());
+            }
+        }
+        bloecke
+            .into_keys()
+            .map(|b| {
+                let text = match self.block(adresse, b) {
+                    Some(n) => n.to_string(),
+                    None => (1..=4).filter_map(|f| self.name(adresse, b, f)).collect::<Vec<_>>().join(", "),
+                };
+                (b, text)
+            })
+            .collect()
+    }
+
     /// Eigener Name des Blocks.
     pub fn block(&self, adresse: u8, block: u8) -> Option<&str> {
         self.m.get(&schluessel(adresse, block, None)).map(String::as_str)
@@ -370,6 +398,8 @@ mod tests {
         // eigener Text gewinnt
         t.m.insert(schluessel(0x01, 1, Some(1)), "Drehzahl eigen".into());
         assert_eq!(t.name(0x01, 1, 1), Some("Drehzahl eigen"));
+        assert_eq!(t.bekannte_bloecke(0x01), [(1, "Drehzahl eigen, Kühlmittel".to_string())]);
+        assert!(t.bekannte_bloecke(0x02).is_empty());
         t.wissen_setzen(0x01, None);
         assert!(!t.hat_wissen(0x01) && t.db_sollbereiche(0x01, 1, 1).is_empty());
         assert!(einheit_gleich("U/min", "1/min") && einheit_gleich(" °C", "°c") && !einheit_gleich("V", "mV") && einheit_gleich("", ""));
