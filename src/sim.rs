@@ -1132,7 +1132,9 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
         },
         // Gateway: lange Codierung schreiben (0x3B 0x9A), gleicher Aufbau wie gelesen
         0x3B if req.get(1) == Some(&0x9A) && !m.ident_9a.is_empty() => {
-            if req.len() - 2 != m.ident_9a.len() || req[2..12] != m.ident_9a[..10] {
+            // Betriebsnummer (Byte 0–5) darf sich ändern — das Gateway übernimmt den
+            // Werkstattcode des Testers; Softwarestand (Byte 6–9) muss passen
+            if req.len() - 2 != m.ident_9a.len() || req[8..12] != m.ident_9a[6..10] {
                 vec![vec![0x7F, 0x3B, 0x31]]
             } else {
                 m.ident_9a = req[2..].to_vec();
