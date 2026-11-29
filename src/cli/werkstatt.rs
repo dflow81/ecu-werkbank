@@ -515,7 +515,7 @@ pub(super) fn schreib_ergebnis(r: &kwp::Schreiben, zeige: impl Fn(&[u8]) -> Stri
     }
 }
 
-pub(super) fn kwp_langcodierung(be: &Backend, address: u8, neu: Option<&str>, ja: bool, db: &LabelDb) -> Result<()> {
+pub(super) fn kwp_langcodierung(be: &Backend, address: u8, neu: Option<&str>, ja: bool, db: &LabelDb, fahrzeug: Option<&str>) -> Result<()> {
     let mut ch = kwp_open(be, address)?;
     let (art, alt) = kwp::langcodierung_lesen(&mut Kwp::new(&mut ch)).ok_or_else(|| anyhow::anyhow!(tr!("Steuergerät {a} hat keine lange Codierung.", a = format!("{address:02X}"))))?;
     drop(ch);
@@ -541,6 +541,29 @@ pub(super) fn kwp_langcodierung(be: &Backend, address: u8, neu: Option<&str>, ja
     if !ja {
         println!("{}", tr!("Nichts geschrieben (Anfrage wäre {a}). Den alten Stand notieren, dann mit --ja schreiben.", a = ecu_werkbank::backup::hex(&anfrage)));
         return Ok(());
+    }
+    // alten Stand vorher sichern (wie in der Oberfläche) — ohne Sicherung kein Schreiben
+    if kwp::darf_senden(be, kwp::LANGCODIERUNG_GEPRUEFT || kwp::GATEWAY_CODIERUNG_GEPRUEFT) {
+        let sicherung = ecu_werkbank::backup::CodingBackup {
+            created: ecu_werkbank::report::now_local(),
+            timestamp: ecu_werkbank::report::unix_now(),
+            vin: None,
+            transport: be.describe(),
+            vehicle: ecu_werkbank::vehicle::resolve(None, fahrzeug).map(|v| v.key).unwrap_or_default(),
+            entries: vec![ecu_werkbank::backup::CodingEntry {
+                protocol: "TP 2.0".into(),
+                address: Some(u16::from(address)),
+                name: String::new(),
+                tx: 0,
+                rx: 0,
+                did: Some(kwp::CODING_DID),
+                part: String::new(),
+                data_hex: ecu_werkbank::backup::hex(&alt),
+                note: tr!("vor dem Schreiben der langen Codierung"),
+            }],
+        };
+        let pfad = ecu_werkbank::backup::save(&sicherung).context(tr!("Sicherung vorher fehlgeschlagen — nichts geschrieben"))?;
+        println!("{}", tr!("Alter Stand gesichert: {a}", a = pfad.display()));
     }
     let r = kwp::langcodierung_schreiben(be, address, &neu)?;
     schreib_ergebnis(&r, ecu_werkbank::backup::hex);

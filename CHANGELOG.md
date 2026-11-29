@@ -21,6 +21,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 - **Kurzcodierung schreiben** (TP 2.0, `kwp-codierung-schreiben`, GUI): zeigt jetzt die vorher
   geprüfte Bordspannung an.
+- **Lange Codierung schreiben im Terminal** (`kwp-langcodierung --neu … --ja`): sichert den alten
+  Stand vorher wie die Oberfläche (Fahrzeugordner → `codierung/`).
 
 ### Dokumentation
 - **Handbuch auf Stand 1.2** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,

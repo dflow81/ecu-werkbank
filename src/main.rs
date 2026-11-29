@@ -1701,7 +1701,7 @@ fn main() -> Result<()> {
         Command::KwpStellglied { address, ja } => kwp_stellglied(&be, address as u8, ja),
         Command::KwpCodierungSchreiben { address, wert, ja } => kwp_codierung_schreiben(&be, address as u8, wert, ja),
         Command::KwpAnpassung { address, kanal } => kwp_anpassung(&be, address as u8, &kanal),
-        Command::KwpLangcodierung { address, neu, ja } => kwp_langcodierung(&be, address as u8, neu.as_deref(), ja, &db),
+        Command::KwpLangcodierung { address, neu, ja } => kwp_langcodierung(&be, address as u8, neu.as_deref(), ja, &db, cli.fahrzeug.as_deref()),
         Command::KwpGrundeinstellung { address, gruppe, lernen, sekunden, ja } => {
             kwp_grundeinstellung(&be, address as u8, gruppe, lernen.as_deref(), ja, sekunden, cli.fahrzeug.as_deref())
         }

@@ -71,9 +71,9 @@ setzt die echte Service-Anzeige zurück — darum nur nach einem echten Service.
 | # | Was | Wie | Erwartung | Status |
 |---|---|---|---|---|
 | C1 | Spannungsprüfung greift | Codierung schreiben ohne Ladegerät bei Motor aus, Zündung lange an | bei < 12,0 V Abbruch „nichts geschrieben“ | ⏳ |
-| C2 | Lange Codierung (nach B1) | gleichen Wert schreiben, dann 1 harmloses Bit hin und zurück | Kontrolle „geschrieben und kontrolliert“, Sicherung angelegt | ⏳ |
-| C3 | Anpassung (nach B3) | Komfortblinken o. ä. ändern und zurück | Wert stimmt, Funktion am Auto ändert sich | ⏳ |
-| C4 | Codier-Helfer Rückgängig | GUI Codierung: Bits ändern, „↶ Rückgängig“, „Alles zurück“, dann erst schreiben | nur der gewünschte Stand wird geschrieben | ⏳ |
+| C2 | Lange Codierung (nach B1) | gleichen Wert schreiben, dann 1 harmloses Bit hin und zurück | Kontrolle „geschrieben und kontrolliert“, Sicherung angelegt | ✅ 29.11.2026 Bordnetz 0x20 (30 Byte): gleicher Wert geschrieben und kontrolliert. Terminal-Befehl legte keine Sicherung an → behoben („Alter Stand gesichert: …/codierung/<zeit>.toml“). Bit hin/zurück weggelassen: keine gesicherte Bit-Bedeutung für 5K0937086 |
+| C3 | Anpassung (nach B3) | Komfortblinken o. ä. ändern und zurück | Wert stimmt, Funktion am Auto ändert sich | ✅ 29.11.2026 Bordnetz 0x20 Kanal 31 (Komfortblinken, Wert 3): auf 5 → Blinker blinkt 6× beim Antippen, zurück auf 3, jeweils zurückgelesen. Werkstattcode nötig (sonst Abbruch vor dem Senden) |
+| C4 | Codier-Helfer Rückgängig | GUI Codierung: Bits ändern, „↶ Rückgängig“, „Alles zurück“, dann erst schreiben | nur der gewünschte Stand wird geschrieben | ✅ 29.11.2026 GUI, Bordnetz 0x20: Bits geändert, „↶ Rückgängig“ und „Alles zurück“ stellen den gelesenen Stand wieder her (vom Nutzer geprüft) |
 | C5 | Kurzcodierung Tür (schon geprüft) – Gegenprobe mit Spannungsprüfung | `kwp-codierung-schreiben --address 22 --wert <gleich> --ja` | Spannung wird angezeigt, Schreiben klappt wie vorher | ✅ 29.11.2026: 0000180 → 0000180 geschrieben und kontrolliert; Spannung wurde geprüft, aber nicht angezeigt → behoben, jetzt „Bordspannung 14.3 V — in Ordnung.“ (auch in der GUI-Statuszeile) |
 
 ## D. Ohne Auto, aber mit Administratorrechten
