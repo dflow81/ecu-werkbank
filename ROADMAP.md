@@ -58,7 +58,7 @@ Status: ✅ erledigt · 🟡 teilweise · ⏳ offen
 | 39 | REST-Schnittstelle (lokal, mit Schlüssel) | – | mittel | mittel | mittel | mittel | 2.0 | ✅ `ecu-werkbank api` (Datenbank, nur lesen); mit `--live` auch Live-Werte vom Auto (`/api/v1/live/obd?pids=0C,0D`, OBD-II, nur lesen) |
 | 40 | Skripte (Lua oder Rhai, eingebettet) | – | mittel | mittel | mittel | niedrig | 2.0 | ✅ Rhai: `skript`, GUI Werkzeuge → Skripte; nur lesende Funktionen |
 | 41 | Python-Anbindung (pyo3 oder REST) | – | mittel | mittel | niedrig | niedrig | Vision | 🟡 über REST, Beispiel `beispiele/api_abfrage.py` |
-| 42 | Plugin-Schnittstelle für Fahrzeug-Funktionen | – | mittel | hoch | mittel | niedrig | Vision | ⏳ |
+| 42 | Plugin-Schnittstelle für Fahrzeug-Funktionen | – | mittel | hoch | mittel | niedrig | Vision | 🟡 `plugins.rs`: Funktionen als Rhai-Skripte (nur lesen, wie Skripte), Decoder für UDS-Kennungen (Rechenzeit-Grenze, ohne Busfunktionen); `plugin start`, GUI Werkzeuge → Skripte |
 | 43 | Fehler-Erklärung lokal (eigene Wissensbasis + Wahrscheinlichkeit aus eigener Historie) | Autel | mittel | mittel | niedrig | mittel | 2.0 | ✅ Fehlerbilder, Prüfpläne und Statistik aus der eigenen Historie (alle eigenen Fahrzeuge): wie oft aufgetreten, nach welcher Maßnahme weg (Anteil), wie oft wiedergekommen — im Prüfplan und an jedem Fehler in der GUI |
 | 44 | Mitschnitt-Analyse mit Auffälligkeiten (Zeitüberschreitungen, NRC-Häufung) | – | mittel | niedrig | niedrig | mittel | 1.0 | ✅ `auffaelligkeiten.rs` im Prüfbericht (`decode-log`, GUI) |
 | 45 | MDF4-/BLF-Export | CANalyzer | niedrig | hoch | niedrig | niedrig | Vision | ✅ 28.11.2026: MDF4 (`mdf.rs`, ASAM MDF 4.1; Live-Grafik „💾 Als MDF4“, `csv-mdf`; mit asammdf gegengelesen) und BLF (`spurexport.rs`, zlib-Behälter, CAN und CAN FD; `log-export --out x.blf`; mit python-can gegengelesen) |
@@ -83,7 +83,7 @@ Plan siehe unten „Plan: Fahrzeug-Datenbank“. Baut auf Punkt 20 (Herstellerda
 | 57 | ODX-Import (selbst gekaufte Daten, bleiben lokal) | ODIS | hoch | hoch | mittel | mittel | 2.0 | 🟡 `db odx`: Steuergeräte, Fehler, 0x22-DIDs mit linearer Umrechnung (COMPU-METHOD LINEAR/IDENTICAL) und Einheit; Tabellen-Umrechnungen und Codierung fehlen; mit echter Datei noch nicht geprüft |
 | 58 | PDX-Import (ODX-Paket als ZIP) | ODIS | mittel | mittel | mittel | niedrig | 2.0 | ✅ `db odx` erkennt PDX (gespeichert/deflate) |
 | 59 | ~~Rollen und Rechte (lesen, codieren, flashen, verwalten)~~ | ODIS | – | – | – | **gestrichen** | – | ❌ nicht gebraucht (Entscheidung 18.11.2026); Ein-Personen-Programm, Schnittstelle nur lesend |
-| 60 | Plugin-Ordner `plugins/` (Hersteller, Importer, Decoder, Codierer, Flasher, Analyse) | – | mittel | hoch | mittel | niedrig | Vision | ⏳ |
+| 60 | Plugin-Ordner `plugins/` (Hersteller, Importer, Decoder, Codierer, Flasher, Analyse) | – | mittel | hoch | mittel | niedrig | Vision | 🟡 Ordner `<Datenordner>/plugins/<name>/plugin.toml`: Daten (Hersteller/Datenpakete/DBC über den normalen Import), Analyse-Funktionen, Decoder ✅; Codierer und Flasher werden bewusst abgelehnt (erst mit „Plan: Flashing“); eigene Importer-Formate offen |
 | 61 | Farben der PDF-Berichte einstellbar (Kopfbalken, Überschriften, Ampelfarben) — passend zum eigenen Firmenlogo | – | mittel | niedrig | niedrig | mittel | 2.0 | ✅ Hausfarbe im Firmenkopf (GUI-Farbwähler, „🎨 aus dem Logo“, `firmenkopf --farbe`): Titelbalken, Überschriften, Tabellenstreifen; bei heller Farbe dunkle Schrift. Ampelfarben bleiben bewusst fest (Bedeutung) |
 
 ## Stufen

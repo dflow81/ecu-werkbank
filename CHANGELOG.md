@@ -2,6 +2,18 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Neu
+- **Plugins** (Roadmap 42/60): Ordner mit `plugin.toml` unter `<Datenordner>/plugins/` — Daten
+  für die Fahrzeug-Datenbank, Funktionen als Rhai-Skripte (nur lesen) und Decoder für
+  UDS-Kennungen. `plugin liste|start|daten|neu`, in der GUI unter Werkzeuge → Skripte. Codierer
+  und Flasher werden abgelehnt.
+
+### Dokumentation
+- **Handbuch auf Stand 1.2** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,
+  Textkatalog, Katalog-Hinweise, Hausfarbe, MDF4/BLF, Plugins; neue Bildschirmfotos.
+
 ## 1.2.0 — 29.11.2026
 
 ### Neu

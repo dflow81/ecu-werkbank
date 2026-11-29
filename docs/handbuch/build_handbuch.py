@@ -46,16 +46,52 @@ HIER = Path(__file__).resolve().parent
 EN = "--en" in sys.argv[1:]
 BILDER = HIER / ("bilder-en" if EN else "bilder")
 AUSGABE = HIER / ("ecu-werkbank-Manual.pdf" if EN else "ecu-werkbank-Handbuch.pdf")
-STAND = "27.11.2026"
+STAND = "29.11.2026"
 # Ausschnitt (oben, unten in Pixeln) aus dem Bild grundeinstellung.png: Abschnitt „Grundeinstellung“
 GRUND_AUSSCHNITT = (306, 462)
-VERSION = "1.0.0"
+VERSION = "1.2.0"
 
 FONTS = Path("/usr/share/fonts/truetype/dejavu")
 pdfmetrics.registerFont(TTFont("DV", str(FONTS / "DejaVuSans.ttf")))
 pdfmetrics.registerFont(TTFont("DV-B", str(FONTS / "DejaVuSans-Bold.ttf")))
 pdfmetrics.registerFont(TTFont("DV-M", str(FONTS / "DejaVuSansMono.ttf")))
 pdfmetrics.registerFontFamily("DV", normal="DV", bold="DV-B", italic="DV", boldItalic="DV-B")
+
+# Bildzeichen (Emojis der Knöpfe): DejaVu hat sie nicht. Was die Symbolschrift kennt, wird
+# damit gesetzt; 🔎 wird zum fast gleichen 🔍; der Rest fällt weg (sonst leere Kästchen).
+_SYMBOLE = Path("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf")
+_DV_GLYPHEN = set(TTFont("_DVprobe", str(FONTS / "DejaVuSans.ttf")).face.charToGlyph)
+_SYM_GLYPHEN = set()
+if _SYMBOLE.exists():
+    pdfmetrics.registerFont(TTFont("SYM", str(_SYMBOLE)))
+    _SYM_GLYPHEN = set(TTFont("_SYMprobe", str(_SYMBOLE)).face.charToGlyph)
+
+
+def zeichen_sauber(t):
+    t = str(t).replace("\U0001F50E", "\U0001F50D")
+    out = []
+    weg = False
+    for c in t:
+        o = ord(c)
+        if o < 128 or o in _DV_GLYPHEN or c in "\ufe0f\u200d":
+            if c in "\ufe0f\u200d":
+                continue
+            if weg and c == " ":
+                weg = False
+                continue
+            weg = False
+            out.append(c)
+        elif o in _SYM_GLYPHEN:
+            out.append(f"<font name='SYM'>{c}</font>")
+        else:
+            weg = True  # Zeichen und ein folgendes Leerzeichen weglassen
+    return "".join(out)
+
+
+class Paragraph(Paragraph):  # noqa: F811 — alle Absätze laufen durch zeichen_sauber
+    def __init__(self, text, *a, **k):
+        super().__init__(zeichen_sauber(text), *a, **k)
+
 
 BLAU = colors.HexColor("#1f4e79")
 GRAU = colors.HexColor("#555555")

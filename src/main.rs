@@ -99,6 +99,27 @@ impl Cli {
 }
 
 #[derive(Subcommand)]
+enum PluginAktion {
+    /// Alle Plugins mit Funktionen und Decodern (fehlerhafte mit Grund)
+    Liste,
+    /// Funktion eines Plugins ausführen (nur lesen am Auto)
+    Start {
+        /// Name oder Ordner des Plugins
+        plugin: String,
+        /// Name der Funktion
+        funktion: String,
+    },
+    /// Daten-Dateien eines Plugins in die Fahrzeug-Datenbank übernehmen
+    Daten {
+        plugin: String,
+    },
+    /// Leeres Plugin mit Beispiel-Funktion und -Decoder anlegen
+    Neu {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum DbAktion {
     /// Übersicht: Speicherort, Schema-Version, Anzahl Einträge (Standard)
     Status,
@@ -1110,6 +1131,11 @@ enum Command {
         #[arg(long)]
         text: Option<String>,
     },
+    /// Plugins (Ordner mit plugin.toml): auflisten, Funktion starten, Daten übernehmen, Vorlage anlegen
+    Plugin {
+        #[command(subcommand)]
+        aktion: PluginAktion,
+    },
     /// Skript (Rhai) ausführen — nur lesende Funktionen am Auto (siehe beispiele/*.rhai)
     Skript {
         datei: PathBuf,
@@ -1746,6 +1772,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Plugin { aktion } => plugin_cmd(aktion, &be, db),
         Command::Skript { datei } => {
             let code = ecu_werkbank::ablage::lesen(&datei).with_context(|| tr!("{a} lesen", a = datei.display()))?;
             let stopp = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3113,6 +3140,61 @@ fn rdid(be: &Backend, tx: u16, rx: u16, did: u16, db: &LabelDb) -> Result<()> {
 }
 
 /// Gemeinsame Darstellung über die Library-Funktion.
+fn plugin_cmd(aktion: PluginAktion, be: &Backend, db: LabelDb) -> Result<()> {
+    use ecu_werkbank::plugins;
+    match aktion {
+        PluginAktion::Liste => {
+            let (gut, schlecht) = plugins::alle();
+            println!("{}", tr!("Plugin-Ordner: {a}", a = plugins::ordner().display()));
+            if gut.is_empty() && schlecht.is_empty() {
+                println!("{}", tr!("Keine Plugins. Vorlage anlegen: ecu-werkbank plugin neu <name>"));
+            }
+            for p in &gut {
+                println!("✔ {}", p.zeile());
+                if !p.kopf.beschreibung.is_empty() {
+                    println!("    {}", p.kopf.beschreibung);
+                }
+                for f in &p.funktionen {
+                    println!("    ▶ {}  {}", f.name, f.beschreibung);
+                }
+                for d in &p.decoder {
+                    let a = d.adresse.map(|a| format!(" @ {a:02X}")).unwrap_or_default();
+                    println!("    ⇄ DID {:#06x}{a}  {}", d.did, d.name);
+                }
+                for x in &p.kopf.daten {
+                    println!("    📦 {x}");
+                }
+            }
+            for (o, grund) in &schlecht {
+                println!("⚠ {}: {grund}", o.display());
+            }
+            Ok(())
+        }
+        PluginAktion::Start { plugin, funktion } => {
+            let p = plugins::finden(&plugin)?;
+            let stopp = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            plugins::ausfuehren(&p, &funktion, be.clone(), std::sync::Arc::new(db), |s| println!("{s}"), stopp)
+        }
+        PluginAktion::Daten { plugin } => {
+            let p = plugins::finden(&plugin)?;
+            if p.kopf.daten.is_empty() {
+                println!("{}", tr!("{a} bringt keine Daten mit.", a = p.kopf.name));
+                return Ok(());
+            }
+            let d = ecu_werkbank::db::Db::oeffnen(&ecu_werkbank::db::standard_pfad())?;
+            for z in plugins::daten_uebernehmen(&p, &d)? {
+                println!("✔ {z}");
+            }
+            Ok(())
+        }
+        PluginAktion::Neu { name } => {
+            let o = plugins::vorlage(&name)?;
+            println!("{}", tr!("Plugin angelegt: {a}", a = o.display()));
+            Ok(())
+        }
+    }
+}
+
 fn print_value(did: u16, data: &[u8], db: &LabelDb) {
     println!("{}", format_value(db, did, data));
 }

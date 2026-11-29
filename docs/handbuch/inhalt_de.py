@@ -76,6 +76,22 @@ tabelle(["Anschluss", "Wofür", "Einstellen"], [
     ["J2534-Adapter", "Nur unter <b>Windows</b>: Adapter mit J2534-Treiber (64 Bit).",
                       "Verbindung → Transport „J2534-Adapter“"],
 ], [35, 80, 55])
+h2("Welcher Anschluss? Automatisch erkennen (neu in 1.2)")
+p("Mehrere Adapter dürfen gleichzeitig stecken, auch über einen <b>USB-Hub</b>: CAN-Adapter, KKL-Kabel und "
+  "ein USB-Ethernet-Adapter für DoIP. CAN und DoIP liegen in der OBD-Buchse auf verschiedenen Pins. Mit dem Auto "
+  "spricht trotzdem immer nur <b>eine</b> Verbindung.")
+liste(
+    "<b>🔎</b> neben der Verbindungsart sucht gleichzeitig über alle CAN-Adapter und über jede Netzwerkkarte nach "
+    "einem DoIP-Gateway — nur lesend — und stellt die Verbindungsart selbst ein. Antworten beide, wird DoIP genommen.",
+    "Ist <b>SocketCAN</b> oder <b>DoIP</b> gewählt, macht die Fahrzeug-Erkennung das beim Start und nach dem "
+    "Einstecken von selbst — auch wenn der CAN-Adapter nach dem Umstecken <b>can1</b> statt can0 heißt.",
+    "Das Fenster <b>🔌 Verbindung</b> listet alle <b>angesteckten Adapter</b> mit Ampel: CAN-Schnittstellen, "
+    "serielle Adapter (FTDI/KKL, ELM327 — mit festem Namen unter <font face='DV-M'>/dev/serial/by-id</font>) und "
+    "Netzwerkkarten mit IP-Adresse. Fehlt etwas, steht dort, was zu tun ist.",
+)
+klein("Für DoIP braucht der USB-Ethernet-Adapter eine Adresse: in den Netzwerkeinstellungen für diese Karte "
+      "„Nur Link-Local“ wählen (ohne sudo). Im Terminal: <font face='DV-M'>ecu-werkbank erkennen</font>, "
+      "<font face='DV-M'>ecu-werkbank adapter</font>, oder bei jedem Befehl <font face='DV-M'>-t auto</font>.")
 h2("Installieren")
 p("Im Projektordner einmal bauen und für deinen Benutzer installieren (ohne sudo):")
 code("cargo build --release", "./packaging/install.sh")
@@ -91,7 +107,8 @@ schritte(
 )
 code("sudo ip link set can0 type can bitrate 500000", "sudo ip link set can0 up")
 p("In der GUI oben auf <b>Verbindung</b> klicken. Der Verbindungs-Assistent prüft Adapter, Bitrate und ob ein "
-  "Steuergerät antwortet, und sagt dir, was zu tun ist.")
+  "Steuergerät antwortet, und sagt dir, was zu tun ist. Darunter stehen alle angesteckten Adapter mit Ampel "
+  "(Kapitel 2).")
 kasten("Adapter DSD TECH SH-C31x startet im Update-Modus",
        "Manchmal meldet sich dieser Adapter nach dem Einstecken als „STM Device in DFU Mode“ "
        "(<font face='DV-M'>lsusb</font>). Dann gibt es kein can0. So holst du ihn zurück:"
@@ -140,7 +157,7 @@ h2("Auto automatisch erkennen")
 p("Oben neben der Adapter-Anzeige steht „kein Auto“. Steckst du den Adapter ans Auto und schaltest die Zündung "
   "ein, erscheint nach ein paar Sekunden ein Auto-Symbol mit dem Fahrzeug, und ECUWerkbank wählt es selbst aus. Gefragt wird "
   "nur lesend und nur, wenn gerade nichts anderes läuft. Ein Klick auf die Anzeige schaltet die Erkennung aus "
-  "oder wieder an.")
+  "oder wieder an. Bei SocketCAN und DoIP stellt sie auch die Verbindungsart selbst um (Kapitel 2).")
 
 # ---------------------------------------------------------------- 6
 h1("6  Fehler lesen")
@@ -174,6 +191,9 @@ p("Beim Motor rechnet ECUWerkbank die 5-stellige Herstellernummer in den OBD-Cod
   "herstellereigene Bauteil-Nummern wie 01627, für die es keine offene Liste gibt. Hier hilft ein eigener Text: "
   "Neben einem Code ohne Text steht ein <b>✏</b>-Knopf. Klicken, Text schreiben, Enter. Er erscheint danach "
   "überall, auch im PDF.")
+p("Kennt die Fahrzeug-Datenbank mehr zu einem Fehler, steht darunter <b>ℹ Katalog: n Hinweis(e)</b> zum "
+  "Aufklappen: Alternativtexte und — nur bei UDS-Steuergeräten und genau der gemeldeten Fehlerart — die "
+  "passende Fehlerkombination. Das sind Hinweise zum Nachschlagen; am Fehler selbst ändert sich nichts.")
 h2("Umgebungsbedingungen")
 p("Zu vielen Fehlern speichert das Steuergerät, <b>wann und unter welchen Umständen</b> er aufgetreten ist: "
   "Kilometerstand, Datum und Uhrzeit, Häufigkeit, Verlernzähler und einige Messwerte. ECUWerkbank zeigt sie "
@@ -228,6 +248,13 @@ p("Messen → <b>Live-Grafik</b> zeichnet beliebige Werte gleichzeitig auf: OBD-
   "Balken (Rechtsklick auf ein Instrument). Eine Zusammenstellung speicherst du als <b>Ansicht</b>. "
   "<b>⚠ Warnen bei Grenzwert</b> meldet Überschreitungen und zeichnet die 30 Sekunden davor und danach auf; "
   "<b>⏺ CSV aufzeichnen</b> schreibt alles mit.")
+p("Messwertblöcke und UDS-Kennungen wählst du aus einer <b>Liste mit Namen und Suche</b> (▾ neben dem Feld). "
+  "Die Namen kommen aus deinen eigenen Texten und aus der Fahrzeug-Datenbank; <b>Teilenummer lesen</b> holt sie "
+  "für das gewählte Steuergerät. Hat ein Messwert mehrere Sollbereiche (z. B. je nach Betriebszustand), werden "
+  "alle angezeigt; die Ampel bewertet nur, wenn genau ein Bereich mit passender Einheit gilt.")
+p("<b>💾 Als MDF4</b> speichert die sichtbaren Kurven als <font face='DV-M'>.mf4</font> (ASAM MDF 4) — das "
+  "Austauschformat vieler Mess- und Auswerteprogramme. Jede Kurve behält ihre eigenen Zeitpunkte, Name und "
+  "Einheit. Eine CSV-Aufzeichnung wandelt <font face='DV-M'>ecu-werkbank csv-mdf fahrt.csv</font> um.")
 bild("scope", "Messen → Live-Grafik mit einem Messwertblock des Motors (Simulation).", 120)
 bild("armaturen", "Dieselben Werte als Armaturen.", 120)
 h2("Live-Werte auf dem Handy (QR-Code)")
@@ -281,6 +308,11 @@ p("Für Werkstätten: unter Fahrzeug → Fahrzeuge &amp; Wartung → <b>Firmenko
   "Telefon, E-Mail und eine Zusatzzeile eintragen, mit <b>🖼 Logo wählen…</b> ein Firmenlogo (PNG oder JPG) "
   "hinzufügen und speichern. Der Firmenkopf steht dann oben auf jeder Seite aller PDF-Berichte — auf Seite 1 "
   "rechts im Titelbalken mit dem Logo.")
+p("Große Logos verkleinert ECUWerkbank beim Übernehmen selbst (höchstens 800 × 400 Pixel). Ein PNG mit "
+  "<b>durchsichtigem Hintergrund</b> steht direkt auf dem Titelbalken. Mit der <b>Hausfarbe</b> bekommen "
+  "Titelbalken, Überschriften und Tabellenstreifen aller Berichte deine Farbe: Farbwähler mit Vorschau, "
+  "<b>🎨 aus dem Logo</b> übernimmt die kräftigste Farbe des Logos, <b>↺ Standard</b> stellt das Blau wieder her. "
+  "Bei heller Farbe wird die Schrift im Balken automatisch dunkel. Die Ampelfarben bleiben immer gleich.")
 p("Im selben Abschnitt steht der <b>Werkstattcode</b> (Betriebsnummer/Importeur/Gerätenummer, z. B. 12345/123/12345). "
   "Ihn schickt ECUWerkbank beim Codieren und Anpassen mit, so wie ein Werkstattgerät. Viele Steuergeräte "
   "(z. B. das Bordnetz im Golf 6) lehnen ohne ihn ab — ohne eingetragenen Werkstattcode schreibt ECUWerkbank "
@@ -399,11 +431,25 @@ p("Werkzeuge → <b>CAN-Monitor</b> zeigt live alle Botschaften auf dem Bus: je 
   "aus einer eigenen DBC-Datei. Braucht den CAN-Adapter; am Golf 6 kommt am OBD-Stecker meist nur der "
   "Diagnose-Verkehr an.")
 bild("canmonitor", "Werkzeuge → CAN-Monitor (Simulation).", 120)
+p("Einen CAN-Mitschnitt wandelt <font face='DV-M'>log-export</font> für andere Programme um: "
+  "<font face='DV-M'>.pcap</font> (Wireshark), <font face='DV-M'>.asc</font> oder <font face='DV-M'>.blf</font> "
+  "(Vector) — die Art ergibt sich aus der Dateiendung, z. B. "
+  "<font face='DV-M'>ecu-werkbank log-export --log mitschnitt.log --out mitschnitt.blf</font>.")
 h2("Skripte")
 p("Für eigene Abläufe: kleine Programme in der Sprache Rhai, z. B. „lies diese drei Werte, vergleiche, "
   "wiederhole“. Skripte können <b>nur lesen</b> — schreiben ans Auto geht nur über die normalen Seiten mit "
   "Rückfrage.")
 bild("skripte", "Werkzeuge → Skripte mit dem mitgelieferten Beispiel.", 110)
+h2("Plugins")
+p("Ein <b>Plugin</b> ist ein Ordner im Plugin-Ordner (Werkzeuge → Skripte → <b>🧩 Plugins</b> → „📁 Plugin-Ordner“) "
+  "mit einer Beschreibung <font face='DV-M'>plugin.toml</font>. Es kann <b>Funktionen</b> mitbringen (Skripte wie oben, "
+  "die ▶-Knöpfe starten sie), <b>Decoder</b>, die die Rohbytes einer UDS-Kennung in Klartext umrechnen, und "
+  "<b>Daten</b> für die Fahrzeug-Datenbank („📦 Daten übernehmen“). <b>+ Vorlage anlegen</b> erzeugt ein Beispiel "
+  "zum Abwandeln.")
+kasten("Plugins können nur lesen",
+       "Funktionen eines Plugins haben dieselben lesenden Befehle wie Skripte, Decoder gar keinen Zugriff aufs Auto. "
+       "Plugins zum <b>Codieren oder Flashen werden abgelehnt</b>, ebenso Dateien außerhalb des Plugin-Ordners. "
+       "Trotzdem: nur Plugins aus vertrauenswürdiger Quelle einsetzen.")
 h2("Erweiterte Identifikation")
 p("Der Knopf <b>🆔 Erweiterte Identifikation</b> beim gewählten Steuergerät liest alle genormten Kennungen eines "
   "<b>UDS</b>-Steuergeräts (Fahrgestellnummer, Teilenummern, Software- und Hardwarestand, Seriennummer, "
@@ -448,10 +494,19 @@ p("Quelle wählen, links einen Eintrag anklicken, rechts ändern: Name, Adresse,
   "Codier-Kennung, Fehlertexte, Messwerte, Codier-Bits (auch „braucht“ und „nicht mit“), Anpassungskanäle und "
   "<b>Sollwerte</b> für die Ampel bei Messwerten. <b>+ Steuergerät</b> legt ein neues an.")
 bild("datenbank-inhalt", "Ein Steuergerät der Vorlage im Editor.", 130)
+h2("Textkatalog (nur zum Nachschlagen)")
+p("Eine eigene Textsammlung (TOML mit <font face='DV-M'>[quelle]</font> und Katalogtabellen) übernimmt der Import "
+  "als <b>Textkatalog</b>: Codes, Katalogtexte, Einheiten und Labelzeilen mit Originalkennung (führende Nullen "
+  "bleiben) und Quelldatei. <b>Textkatalog durchsuchen</b> findet Einträge nach Kennung, Dateiname oder Text "
+  "(im Terminal: <font face='DV-M'>db katalog</font>). Ein Textkatalog wird keinem Steuergerät zugeordnet und "
+  "liefert keine Kennungen, Kanäle oder Rückstellwerte. Er bleibt immer auf deinem Rechner und geht nie in "
+  "Exporte oder die Schnittstelle. Ein neuer Import derselben Quelle ersetzt die alte ohne Doppelte.")
 kasten("Die Teilenummer ist der Schlüssel",
        "Am Auto sucht ECUWerkbank die Namen von Anpassungskanälen und Codier-Bits über die <b>Teilenummer</b> des "
        "Steuergeräts (z. B. 5K0937086) — die steht in jeder Kennung. Darum beim Eintragen die Teilenummer nicht "
-       "vergessen. Mit <b>🔎 Teilenummer</b> siehst du, was die Datenbank zu einem Steuergerät weiß.")
+       "vergessen. Mit <b>🔎 Teilenummer</b> siehst du, was die Datenbank zu einem Steuergerät weiß. Steckt dieselbe "
+       "Teilenummer an zwei Adressen (z. B. Kombi und Wegfahrsperre in einem Gerät), hält ECUWerkbank die Angaben "
+       "je Adresse getrennt.")
 p("Du kannst dir auch selbst Beschriftungen anlegen — so viel oder so wenig du willst. Es gibt drei Wege:")
 tabelle(["Weg", "Wofür", "Wo"], [
     ["Eigene Namen", "Namen von Messwertblöcken und ihren Feldern", "✏ am Messwertblock; Liste: Fahrzeug-Datenbank → Eigene Texte"],
@@ -547,6 +602,10 @@ tabelle(["Problem", "Ursache und Lösung"], [
     ["Schreiben abgelehnt („Bedingungen nicht erfüllt“)", "Meist fehlt der Werkstattcode — unter Fahrzeug → Fahrzeuge "
                                                           "&amp; Wartung → Firmenkopf eintragen (Kapitel 9)."],
     ["Feld heißt „~Drehzahl“ statt eines Namens", "Noch kein eigener Name eingetragen — ✏ am Feld (Kapitel 7)."],
+    ["🔎 findet kein DoIP-Auto", "USB-Ethernet-Adapter ohne IP-Adresse → für diese Karte „Nur Link-Local“ "
+                                 "wählen; DoIP-Kabel mit Aktivierung (Pin 8) und Zündung an. „🔌 Verbindung“ zeigt, was fehlt."],
+    ["Adapter heißt nach dem Umstecken anders", "can1 statt can0 findet die Erkennung selbst. Für KKL-Kabel den "
+                                                "festen Namen unter /dev/serial/by-id nehmen (steht in „🔌 Verbindung“)."],
     ["GUI hängt / zeigt nichts Neues", "Statuszeile unten lesen. Notfalls GUI schließen und neu starten; Daten "
                                        "gehen dabei nicht verloren."],
 ], [55, 115])
@@ -557,6 +616,8 @@ p("Alles aus der GUI geht auch im Terminal. Ohne Adapter: <font face='DV-M'>-t d
   "<font face='DV-M'>-t golf6</font> anhängen. Hilfe zu jedem Befehl: <font face='DV-M'>ecu-werkbank &lt;befehl&gt; --help</font>.")
 tabelle(["Befehl", "Was er tut"], [
     ["verbindung / detect", "Verbindungs-Assistent / welche Diagnose-Art das Auto spricht"],
+    ["erkennen / adapter", "CAN oder DoIP automatisch finden / angesteckte Adapter auflisten (sendet nichts); "
+                           "<font face='DV-M'>-t auto</font> bei jedem Befehl nimmt den gefundenen Weg"],
     ["report", "Fehlerspeicher aller Steuergeräte als PDF (Schnell-Scan; <font face='DV-M'>--voll</font> = alles)"],
     ["check", "Schnell-Check mit Ampel und PDF"],
     ["testlauf --km 242488", "Testlauf mit Tachostand"],
@@ -583,8 +644,14 @@ tabelle(["Befehl", "Was er tut"], [
     ["kline --adresse 0x01 --gruppe 1", "Sehr alte VW über K-Leitung (KKL-Kabel)"],
     ["speicher-lesen --geraet 0x7E0 --von 0x0 --laenge 256", "Speicher eines UDS-Steuergeräts lesen (Experten)"],
     ["api --live", "REST-Schnittstelle mit Datenbank und Live-Werten"],
+    ["plugin liste / start / daten / neu", "Plugins auflisten, Funktion starten, Daten übernehmen, Vorlage anlegen"],
     ["pruefplan --code P0300", "Prüfplan zu einem Fehler, mit Statistik aus deiner Historie"],
     ["firmenkopf --werkstattcode 12345/123/12345", "Werkstattcode zum Schreiben eintragen"],
+    ["firmenkopf --farbe \"#8B1A1A\"", "Hausfarbe der Berichte (<font face='DV-M'>--farbe logo</font> = aus dem Logo)"],
+    ["csv-mdf fahrt.csv", "CSV-Aufzeichnung als MDF4 (.mf4) speichern"],
+    ["log-export --log x.log --out x.blf", "CAN-Mitschnitt als BLF, ASC oder PCAP"],
+    ["db katalog 01234 / db teil 5K0920860F", "Textkatalog durchsuchen / Wissen zu einer Teilenummer "
+                                                     "(<font face='DV-M'>--adresse 17</font> für eine Adresse)"],
 ], [72, 98])
 h2("Befehle, die schreiben")
 p("Diese Befehle zeigen <b>ohne</b> <font face='DV-M'>--ja</font> nur eine Vorschau dessen, was sie senden würden:")

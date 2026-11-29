@@ -1041,6 +1041,28 @@ Eigene Abläufe als kleines Programm: `obd(pid)`, `obd_vin()`, `uds_lesen(tx, di
 `fehlertext(code)`, `hex(liste)`, `warte(ms)`, `zeit()`, `print(…)`. In der GUI:
 Werkzeuge → Skripte (mit Stopp-Knopf). Skripte können **nur lesen**.
 
+### Plugins
+
+Ein Plugin ist ein Ordner unter `<Datenordner>/plugins/` (oder `VAG_PLUGINS`) mit einer
+`plugin.toml`. Es kann drei Dinge mitbringen:
+
+| Teil | Was es tut |
+|---|---|
+| `daten = [...]` | Datenpakete, DBC- oder CSV-Dateien für die Fahrzeug-Datenbank (`plugin daten`, GUI „📦 Daten übernehmen“; ein Datenpaket ersetzt beim erneuten Übernehmen seine alte Fassung) |
+| `[[funktion]]` | ein Rhai-Skript mit denselben Funktionen wie unter Skripte — **nur lesen** am Auto |
+| `[[decoder]]` | rechnet die Rohbytes einer UDS-Kennung (DID) mit `fn dekodieren(daten)` in Text um; ohne Zugriff aufs Auto, mit Rechenzeit-Grenze; gilt, wenn die Datenbank die Kennung nicht kennt |
+
+```bash
+./target/release/ecu-werkbank plugin neu "Mein Plugin"     # Vorlage mit Beispielen
+./target/release/ecu-werkbank plugin liste
+./target/release/ecu-werkbank -t golf6 plugin start "Mein Plugin" Drehzahl
+./target/release/ecu-werkbank plugin daten "Mein Plugin"
+```
+
+In der GUI: Werkzeuge → Skripte → „🧩 Plugins“. **Codierer- und Flasher-Plugins werden
+abgelehnt**, ebenso Pfade außerhalb des Plugin-Ordners — fremder Code kann nichts ans Auto
+schreiben.
+
 ### REST-Schnittstelle (für eigene Skripte)
 
 ```bash

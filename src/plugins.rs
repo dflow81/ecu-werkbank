@@ -1,0 +1,452 @@
+//! Plugins (Roadmap 42/60): ein Ordner je Plugin unter `<Datenordner>/plugins/`
+//! (oder `VAG_PLUGINS`) mit einer Beschreibung `plugin.toml`.
+//!
+//! Ein Plugin kann bringen:
+//! - **Daten** (Hersteller, Steuergeräte, Fehlertexte, DBC …): Dateien, die wie
+//!   ein normaler Import in die Fahrzeug-Datenbank übernommen werden.
+//! - **Funktionen** (Analyse): Rhai-Skripte mit denselben Funktionen wie unter
+//!   Werkzeuge → Skripte — also **nur lesen** am Auto.
+//! - **Decoder**: eine Rhai-Funktion rechnet die Rohbytes einer UDS-Kennung
+//!   (DID) in Text um. Ohne Zugriff aufs Auto, mit Rechenzeit-Grenze.
+//!
+//! Bewusst nicht: Codierer und Flasher. Fremder Code kann nichts ans Auto
+//! schreiben — Schreiben geht nur über die eingebauten Seiten mit Rückfrage.
+//! Dateien eines Plugins müssen in seinem Ordner liegen (kein `..`, kein
+//! absoluter Pfad).
+//!
+//! ```toml
+//! [plugin]
+//! name = "Beispiel"
+//! version = "0.1"
+//! autor = "Max Muster"
+//! beschreibung = "Was das Plugin macht"
+//! daten = ["daten.toml"]
+//!
+//! [[funktion]]
+//! name = "Bordspannung"
+//! skript = "bordspannung.rhai"
+//! beschreibung = "Spannung 10× lesen"
+//!
+//! [[decoder]]
+//! did = "0x2203"          # oder als Zahl
+//! adresse = "01"          # optional (hex): nur für dieses Steuergerät
+//! name = "Öltemperatur"
+//! skript = "decoder.rhai" # muss fn dekodieren(daten) enthalten
+//! ```
+
+use crate::labels::LabelDb;
+use crate::tr;
+use crate::transport::Backend;
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+/// Dateiname der Beschreibung in jedem Plugin-Ordner.
+pub const BESCHREIBUNG: &str = "plugin.toml";
+/// Höchstzahl Rechenschritte je Decoder-Aufruf (gegen Endlosschleifen).
+const DECODER_SCHRITTE: u64 = 200_000;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kopf {
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub autor: String,
+    #[serde(default)]
+    pub beschreibung: String,
+    #[serde(default)]
+    pub lizenz: String,
+    /// Daten-Dateien (relativ zum Plugin-Ordner)
+    #[serde(default)]
+    pub daten: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Funktion {
+    pub name: String,
+    pub skript: String,
+    #[serde(default)]
+    pub beschreibung: String,
+}
+
+/// Zahl oder Text („0x2203“, „2203“ = hex) — für DID und Adresse.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum Zahl {
+    Zahl(i64),
+    Text(String),
+}
+
+impl Zahl {
+    fn wert(&self) -> Option<u16> {
+        match self {
+            Zahl::Zahl(n) => u16::try_from(*n).ok(),
+            Zahl::Text(t) => u16::from_str_radix(t.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecoderRoh {
+    did: Zahl,
+    #[serde(default)]
+    adresse: Option<Zahl>,
+    #[serde(default)]
+    name: String,
+    skript: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Decoder {
+    pub did: u16,
+    pub adresse: Option<u16>,
+    pub name: String,
+    pub skript: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Datei {
+    plugin: Kopf,
+    #[serde(default)]
+    funktion: Vec<Funktion>,
+    #[serde(default)]
+    decoder: Vec<DecoderRoh>,
+    /// Nur, um eine verständliche Ablehnung zu geben
+    #[serde(default)]
+    codierer: Option<toml::Value>,
+    #[serde(default)]
+    flasher: Option<toml::Value>,
+}
+
+/// Ein geladenes, geprüftes Plugin.
+#[derive(Debug, Clone)]
+pub struct Plugin {
+    pub ordner: PathBuf,
+    pub kopf: Kopf,
+    pub funktionen: Vec<Funktion>,
+    pub decoder: Vec<Decoder>,
+}
+
+/// Ordner, in dem die Plugins liegen.
+pub fn ordner() -> PathBuf {
+    std::env::var_os("VAG_PLUGINS").map(PathBuf::from).unwrap_or_else(|| crate::history::data_dir().join("plugins"))
+}
+
+/// Pfad im Plugin-Ordner — nur relative Pfade ohne `..`.
+fn innen(ordner: &Path, rel: &str) -> Result<PathBuf> {
+    let p = Path::new(rel);
+    if rel.trim().is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!(tr!("Pfad „{a}“ ist nicht erlaubt — nur Dateien im Plugin-Ordner", a = rel));
+    }
+    let voll = ordner.join(p);
+    if !voll.is_file() {
+        bail!(tr!("Datei „{a}“ fehlt im Plugin", a = rel));
+    }
+    Ok(voll)
+}
+
+impl Plugin {
+    /// Plugin aus einem Ordner lesen und prüfen.
+    pub fn laden(ordner: &Path) -> Result<Self> {
+        let pfad = ordner.join(BESCHREIBUNG);
+        let text = std::fs::read_to_string(&pfad).with_context(|| tr!("{a} lesen", a = pfad.display()))?;
+        let d: Datei = toml::from_str(&text).with_context(|| tr!("{a} ist fehlerhaft", a = pfad.display()))?;
+        if d.codierer.is_some() || d.flasher.is_some() {
+            bail!(tr!("Codierer- und Flasher-Plugins werden nicht unterstützt: Plugins dürfen nur lesen."));
+        }
+        if d.plugin.name.trim().is_empty() {
+            bail!(tr!("Plugin ohne Namen"));
+        }
+        for x in &d.plugin.daten {
+            innen(ordner, x)?;
+        }
+        for f in &d.funktion {
+            if f.name.trim().is_empty() {
+                bail!(tr!("Funktion ohne Namen"));
+            }
+            innen(ordner, &f.skript)?;
+        }
+        let mut decoder = Vec::new();
+        for r in d.decoder {
+            innen(ordner, &r.skript)?;
+            let did = r.did.wert().ok_or_else(|| anyhow::anyhow!(tr!("Decoder: DID ungültig")))?;
+            let adresse = match &r.adresse {
+                None => None,
+                Some(a) => Some(a.wert().ok_or_else(|| anyhow::anyhow!(tr!("Decoder: Adresse ungültig")))?),
+            };
+            decoder.push(Decoder { did, adresse, name: r.name, skript: r.skript });
+        }
+        Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder })
+    }
+
+    pub fn daten_pfade(&self) -> Vec<PathBuf> {
+        self.kopf.daten.iter().filter_map(|d| innen(&self.ordner, d).ok()).collect()
+    }
+
+    pub fn funktion(&self, name: &str) -> Option<&Funktion> {
+        self.funktionen.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Kurzbeschreibung für Listen.
+    pub fn zeile(&self) -> String {
+        let v = if self.kopf.version.is_empty() { String::new() } else { format!(" {}", self.kopf.version) };
+        let a = if self.kopf.autor.is_empty() { String::new() } else { format!(" — {}", self.kopf.autor) };
+        format!("{}{v}{a}", self.kopf.name)
+    }
+}
+
+/// Alle Plugins im Ordner: geladene und fehlerhafte (Ordner, Grund).
+pub fn alle() -> (Vec<Plugin>, Vec<(PathBuf, String)>) {
+    alle_in(&ordner())
+}
+
+pub fn alle_in(basis: &Path) -> (Vec<Plugin>, Vec<(PathBuf, String)>) {
+    let mut gut = Vec::new();
+    let mut schlecht = Vec::new();
+    let mut ordner: Vec<PathBuf> = std::fs::read_dir(basis).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join(BESCHREIBUNG).is_file()).collect();
+    ordner.sort();
+    for o in ordner {
+        match Plugin::laden(&o) {
+            Ok(p) => gut.push(p),
+            Err(e) => schlecht.push((o, format!("{e:#}"))),
+        }
+    }
+    (gut, schlecht)
+}
+
+pub fn finden(name: &str) -> Result<Plugin> {
+    let (gut, _) = alle();
+    gut.into_iter()
+        .find(|p| p.kopf.name.eq_ignore_ascii_case(name) || p.ordner.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+        .ok_or_else(|| anyhow::anyhow!(tr!("Plugin „{a}“ nicht gefunden (Ordner {o})", a = name, o = ordner().display())))
+}
+
+/// Eine Funktion eines Plugins ausführen (Rhai, nur lesen am Auto).
+pub fn ausfuehren(p: &Plugin, funktion: &str, be: Backend, db: Arc<LabelDb>, ausgabe: impl Fn(&str) + Send + Sync + 'static, stopp: Arc<AtomicBool>) -> Result<()> {
+    let f = p.funktion(funktion).ok_or_else(|| anyhow::anyhow!(tr!("Funktion „{a}“ gibt es in {b} nicht", a = funktion, b = p.kopf.name)))?;
+    let code = std::fs::read_to_string(innen(&p.ordner, &f.skript)?)?;
+    crate::skript::ausfuehren(be, db, &code, ausgabe, stopp)
+}
+
+/// Die Daten-Dateien eines Plugins in die Fahrzeug-Datenbank übernehmen.
+/// Datenpakete ersetzen beim erneuten Übernehmen ihre alte Fassung.
+pub fn daten_uebernehmen(p: &Plugin, db: &crate::db::Db) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for pfad in p.daten_pfade() {
+        let (art, text) = crate::db::import::datei(db, &pfad, "", &p.kopf.lizenz)?;
+        out.push(format!("{}: {} — {text}", pfad.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), art.text()));
+    }
+    Ok(out)
+}
+
+/// Vorlage für ein neues Plugin anlegen (Ordner darf noch nicht existieren).
+pub fn vorlage(name: &str) -> Result<PathBuf> {
+    let sauber: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    if sauber.trim_matches('-').is_empty() {
+        bail!(tr!("Bitte einen Namen angeben"));
+    }
+    let o = ordner().join(&sauber);
+    if o.exists() {
+        bail!(tr!("{a} gibt es schon", a = o.display()));
+    }
+    std::fs::create_dir_all(&o)?;
+    std::fs::write(
+        o.join(BESCHREIBUNG),
+        format!(
+            r#"# Plugin für ECUWerkbank — Beschreibung siehe README, Abschnitt „Plugins“.
+[plugin]
+name = "{name}"
+version = "0.1"
+autor = ""
+beschreibung = "Beispiel: eine Funktion und ein Decoder"
+# Daten, die beim Übernehmen in die Fahrzeug-Datenbank kommen (Datenpaket, DBC, CSV …):
+daten = []
+
+[[funktion]]
+name = "Drehzahl"
+skript = "drehzahl.rhai"
+beschreibung = "Drehzahl fünfmal lesen (OBD)"
+
+[[decoder]]
+did = "0xF40C"
+name = "Drehzahl (OBD über UDS)"
+skript = "decoder.rhai"
+"#
+        ),
+    )?;
+    std::fs::write(o.join("drehzahl.rhai"), "// Nur lesen: dieselben Funktionen wie unter Werkzeuge → Skripte\nfor i in 0..5 {\n    print(`Drehzahl: ${obd(0x0C)} 1/min`);\n    warte(500);\n}\n")?;
+    std::fs::write(
+        o.join("decoder.rhai"),
+        "// daten = Rohbytes der Kennung (Liste von Zahlen); Rückgabe = Text\nfn dekodieren(daten) {\n    if daten.len() < 2 { return \"\"; }\n    let u = (daten[0] * 256 + daten[1]) / 4;\n    `${u} 1/min`\n}\n",
+    )?;
+    Ok(o)
+}
+
+// ---------------------------------------------------------------- Decoder
+
+struct Geladen {
+    plugin: String,
+    decoder: Decoder,
+    ast: rhai::AST,
+}
+
+static DECODER: Mutex<Option<Arc<Vec<Geladen>>>> = Mutex::new(None);
+
+fn decoder_engine() -> rhai::Engine {
+    let mut e = rhai::Engine::new();
+    e.set_max_operations(DECODER_SCHRITTE);
+    e.set_max_call_levels(32);
+    e.set_max_string_size(4096);
+    e.set_max_array_size(4096);
+    e.on_print(|_| {});
+    e
+}
+
+fn decoder_laden() -> Arc<Vec<Geladen>> {
+    let mut g = DECODER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = &*g {
+        return v.clone();
+    }
+    let e = decoder_engine();
+    let mut v = Vec::new();
+    for p in alle().0 {
+        for d in &p.decoder {
+            let Ok(pfad) = innen(&p.ordner, &d.skript) else { continue };
+            let Ok(code) = std::fs::read_to_string(pfad) else { continue };
+            if let Ok(ast) = e.compile(&code) {
+                v.push(Geladen { plugin: p.kopf.name.clone(), decoder: d.clone(), ast });
+            }
+        }
+    }
+    let v = Arc::new(v);
+    *g = Some(v.clone());
+    v
+}
+
+/// Nach Änderungen im Plugin-Ordner neu einlesen.
+pub fn neu_laden() {
+    *DECODER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Rohbytes einer DID mit einem Plugin-Decoder in Text umrechnen. Ein Decoder
+/// mit Adresse gilt nur dort; einer ohne Adresse überall. `None` = kein Decoder
+/// oder er lieferte nichts / einen Fehler.
+pub fn dekodieren(did: u16, adresse: Option<u16>, daten: &[u8]) -> Option<(String, String)> {
+    let alle = decoder_laden();
+    let passend = alle
+        .iter()
+        .filter(|g| g.decoder.did == did && (g.decoder.adresse.is_none() || g.decoder.adresse == adresse))
+        // einer mit passender Adresse geht vor
+        .max_by_key(|g| g.decoder.adresse.is_some())?;
+    let e = decoder_engine();
+    let arr: rhai::Array = daten.iter().map(|&b| rhai::Dynamic::from(i64::from(b))).collect();
+    let mut scope = rhai::Scope::new();
+    let r: rhai::Dynamic = e.call_fn(&mut scope, &passend.ast, "dekodieren", (arr,)).ok()?;
+    let text = r.to_string();
+    let name = if passend.decoder.name.is_empty() { passend.plugin.clone() } else { passend.decoder.name.clone() };
+    (!text.trim().is_empty() && !r.is_unit()).then_some((name, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ordner_mit(name: &str, toml: &str, dateien: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        let basis = std::env::temp_dir().join(format!("ecuwb-plugins-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&basis);
+        let o = basis.join(name);
+        std::fs::create_dir_all(&o).unwrap();
+        std::fs::write(o.join(BESCHREIBUNG), toml).unwrap();
+        for (n, t) in dateien {
+            std::fs::write(o.join(n), t).unwrap();
+        }
+        (basis, o)
+    }
+
+    #[test]
+    fn laden_und_pruefen() {
+        let (basis, _) = ordner_mit(
+            "gut",
+            "[plugin]\nname = \"Gut\"\nversion = \"1\"\n\n[[funktion]]\nname = \"Test\"\nskript = \"t.rhai\"\n\n[[decoder]]\ndid = \"0x2203\"\nadresse = \"01\"\nskript = \"d.rhai\"\n",
+            &[("t.rhai", "print(\"hallo\");"), ("d.rhai", "fn dekodieren(d) { `${d.len()} Byte` }")],
+        );
+        let (gut, schlecht) = alle_in(&basis);
+        assert!(schlecht.is_empty(), "{schlecht:?}");
+        assert_eq!(gut[0].kopf.name, "Gut");
+        assert_eq!(gut[0].decoder[0].did, 0x2203);
+        assert_eq!(gut[0].decoder[0].adresse, Some(1));
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn verboten_wird_abgelehnt() {
+        for (name, toml, grund) in [
+            ("flash", "[plugin]\nname = \"F\"\n[flasher]\nx = 1\n", "nur lesen"),
+            ("pfad", "[plugin]\nname = \"P\"\n[[funktion]]\nname = \"x\"\nskript = \"../../etc/passwd\"\n", "nicht erlaubt"),
+            ("abs", "[plugin]\nname = \"A\"\ndaten = [\"/etc/passwd\"]\n", "nicht erlaubt"),
+            ("fehlt", "[plugin]\nname = \"B\"\n[[funktion]]\nname = \"x\"\nskript = \"gibtsnicht.rhai\"\n", "fehlt"),
+            ("unbekannt", "[plugin]\nname = \"U\"\nschreiben = true\n", "fehlerhaft"),
+        ] {
+            let (basis, _) = ordner_mit(name, toml, &[]);
+            let (gut, schlecht) = alle_in(&basis);
+            assert!(gut.is_empty(), "{name}");
+            assert!(schlecht[0].1.contains(grund), "{name}: {}", schlecht[0].1);
+            let _ = std::fs::remove_dir_all(basis);
+        }
+    }
+
+    #[test]
+    fn funktion_laeuft_nur_lesend() {
+        let (basis, o) = ordner_mit(
+            "lauf",
+            "[plugin]\nname = \"Lauf\"\n[[funktion]]\nname = \"VIN\"\nskript = \"v.rhai\"\n[[funktion]]\nname = \"Schreiben\"\nskript = \"s.rhai\"\n",
+            &[("v.rhai", "print(obd_vin());"), ("s.rhai", "uds_schreiben(0x714, 0x0600, [1]);")],
+        );
+        let p = Plugin::laden(&o).unwrap();
+        let zeilen = Arc::new(Mutex::new(Vec::new()));
+        let z2 = zeilen.clone();
+        ausfuehren(&p, "vin", Backend::Demo, Arc::default(), move |s| z2.lock().unwrap().push(s.to_string()), Arc::default()).unwrap();
+        assert!(zeilen.lock().unwrap()[0].starts_with("WVW"));
+        assert!(ausfuehren(&p, "Schreiben", Backend::Demo, Arc::default(), |_| {}, Arc::default()).is_err(), "keine Schreibfunktion");
+        assert!(ausfuehren(&p, "gibtsnicht", Backend::Demo, Arc::default(), |_| {}, Arc::default()).is_err());
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn decoder_rechnet_und_ist_begrenzt() {
+        let e = decoder_engine();
+        let ast = e.compile("fn dekodieren(d) { (d[0] * 256 + d[1]) / 4 }").unwrap();
+        let r: rhai::Dynamic = e.call_fn(&mut rhai::Scope::new(), &ast, "dekodieren", (vec![rhai::Dynamic::from(0x1Fi64), rhai::Dynamic::from(0x40i64)],)).unwrap();
+        assert_eq!(r.as_int().unwrap(), 2000);
+        let ast = e.compile("fn dekodieren(d) { loop { } }").unwrap();
+        assert!(e.call_fn::<rhai::Dynamic>(&mut rhai::Scope::new(), &ast, "dekodieren", (rhai::Array::new(),)).is_err(), "Endlosschleife wird abgebrochen");
+        // ohne Busfunktionen
+        let ast = e.compile("fn dekodieren(d) { obd(0x0C) }").unwrap();
+        assert!(e.call_fn::<rhai::Dynamic>(&mut rhai::Scope::new(), &ast, "dekodieren", (rhai::Array::new(),)).is_err());
+    }
+
+    #[test]
+    fn vorlage_ist_gueltig() {
+        let basis = std::env::temp_dir().join(format!("ecuwb-vorlage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&basis);
+        std::env::set_var("VAG_PLUGINS", &basis);
+        let o = vorlage("Mein Plugin").unwrap();
+        let p = Plugin::laden(&o).unwrap();
+        assert_eq!(p.funktionen.len(), 1);
+        neu_laden();
+        let (name, text) = dekodieren(0xF40C, Some(1), &[0x1F, 0x40]).expect("Decoder der Vorlage");
+        assert!(name.contains("Drehzahl"));
+        assert_eq!(text, "2000 1/min");
+        assert!(dekodieren(0x1234, None, &[1]).is_none());
+        std::env::remove_var("VAG_PLUGINS");
+        neu_laden();
+        let _ = std::fs::remove_dir_all(basis);
+    }
+}

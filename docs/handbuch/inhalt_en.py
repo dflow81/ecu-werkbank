@@ -79,6 +79,22 @@ tabelle(["Connection", "What for", "Setting"], [
                       "Connection → transport “J2534 adapter”"],
 ], [35, 80, 55])
 klein("DoIP, KKL cable and J2534 have not been tested on a real car yet; CAN FD was tested on a virtual CAN bus.")
+h2("Which connection? Detect automatically (new in 1.2)")
+p("Several adapters may be plugged in at the same time, also via a <b>USB hub</b>: CAN adapter, KKL cable and a "
+  "USB Ethernet adapter for DoIP. CAN and DoIP use different pins of the OBD socket. Still, only <b>one</b> "
+  "connection talks to the car at a time.")
+liste(
+    "<b>🔎</b> next to the connection type searches all CAN adapters and every network card for a DoIP gateway at "
+    "the same time — read-only — and sets the connection type itself. If both answer, DoIP is used.",
+    "With <b>SocketCAN</b> or <b>DoIP</b> selected, vehicle detection does this by itself at start-up and after "
+    "plugging in — also when the CAN adapter is called <b>can1</b> instead of can0 after replugging.",
+    "The <b>🔌 Connection</b> window lists all <b>connected adapters</b> with a traffic light: CAN interfaces, serial "
+    "adapters (FTDI/KKL, ELM327 — with a fixed name under <font face='DV-M'>/dev/serial/by-id</font>) and network "
+    "cards with their IP address. If something is missing, it says what to do.",
+)
+klein("For DoIP the USB Ethernet adapter needs an address: choose “Link-Local only” for this card in the network "
+      "settings (no sudo). In the terminal: <font face='DV-M'>ecu-werkbank erkennen</font>, "
+      "<font face='DV-M'>ecu-werkbank adapter</font>, or <font face='DV-M'>-t auto</font> with any command.")
 h2("Installing")
 p("Build once in the project folder and install for your user (no sudo):")
 code("cargo build --release", "./packaging/install.sh")
@@ -94,7 +110,8 @@ schritte(
 )
 code("sudo ip link set can0 type can bitrate 500000", "sudo ip link set can0 up")
 p("In the GUI click <b>Connection</b> at the top. The connection assistant checks adapter, bitrate and whether a "
-  "control unit answers, and tells you what to do.")
+  "control unit answers, and tells you what to do. Below, all connected adapters are listed with a traffic light "
+  "(chapter 2).")
 kasten("Adapter DSD TECH SH-C31x starts in update mode",
        "Sometimes this adapter reports itself as “STM Device in DFU Mode” after plugging in "
        "(<font face='DV-M'>lsusb</font>). Then there is no can0. This is how you get it back:"
@@ -143,7 +160,7 @@ h2("Detect the car automatically")
 p("At the top next to the adapter display it says “no car”. When you plug the adapter into the car and switch on "
   "the ignition, a car symbol with the vehicle appears after a few seconds, and ECUWerkbank selects it by itself. "
   "It only asks read-only and only when nothing else is running. A click on the display switches detection off "
-  "or on again.")
+  "or on again. With SocketCAN and DoIP it also switches the connection type itself (chapter 2).")
 
 # ---------------------------------------------------------------- 6
 h1("6  Reading faults")
@@ -176,6 +193,9 @@ p("For the engine, ECUWerkbank converts the 5-digit manufacturer number into the
   "report manufacturer-specific component numbers like 01627, for which there is no open list. Your own text helps "
   "here: next to a code without text there is a <b>✏</b> button. Click, write the text, Enter. It then appears "
   "everywhere, also in the PDF.")
+p("If the vehicle database knows more about a fault, <b>ℹ Catalogue: n note(s)</b> appears below it and can be "
+  "expanded: alternative texts and — only for UDS control units and exactly the reported failure type — the "
+  "matching fault combination. These are notes for reference; nothing about the fault itself changes.")
 h2("Freeze frame data")
 p("For many faults the control unit stores <b>when and under which circumstances</b> it occurred: mileage, date "
   "and time, frequency, unlearn counter and some measured values. ECUWerkbank shows them indented below the fault, "
@@ -229,6 +249,13 @@ p("Measure → <b>Live graph</b> records any values at the same time: OBD values
   "modules and UDS identifiers. With <b>🕓 Gauges</b> they become round instruments, large numbers or bars (right-click "
   "on an instrument). You save a combination as a <b>view</b>. <b>⚠ Warn at limit</b> reports exceedances and records "
   "the 30 seconds before and after; <b>⏺ Record CSV</b> writes everything along.")
+p("You pick measuring blocks and UDS identifiers from a <b>list with names and a search</b> (▾ next to the field). "
+  "The names come from your own texts and from the vehicle database; <b>Read part number</b> fetches them for the "
+  "selected control unit. If a value has several specification ranges (e.g. depending on the operating state), "
+  "all are shown; the traffic light only rates when exactly one range with a matching unit applies.")
+p("<b>💾 As MDF4</b> saves the visible curves as <font face='DV-M'>.mf4</font> (ASAM MDF 4) — the exchange format "
+  "of many measurement and analysis programs. Each curve keeps its own time stamps, name and unit. "
+  "<font face='DV-M'>ecu-werkbank csv-mdf drive.csv</font> converts a CSV recording.")
 bild("scope", "Measure → Live graph with a measuring block of the engine (simulation).", 120)
 bild("armaturen", "The same values as gauges.", 120)
 h2("Live values on the phone (QR code)")
@@ -282,6 +309,11 @@ p("For workshops: under Vehicle → Vehicles &amp; maintenance → <b>Company he
   "phone, e-mail and an extra line, add a company logo (PNG or JPG) with <b>🖼 Choose logo…</b> and save. The company "
   "header then appears at the top of every page of all PDF reports — on page 1 on the right in the title bar with "
   "the logo.")
+p("Large logos are scaled down automatically (at most 800 × 400 pixels). A PNG with a <b>transparent background</b> "
+  "sits directly on the title bar. With the <b>house colour</b>, title bars, headings and table stripes of all "
+  "reports get your colour: colour picker with preview, <b>🎨 from the logo</b> takes the strongest colour of the "
+  "logo, <b>↺ Default</b> restores the blue. With a light colour the text in the bar automatically turns dark. "
+  "The traffic-light colours always stay the same.")
 p("The same section holds the <b>workshop code</b> (workshop number/importer/equipment number, e.g. 12345/123/12345). "
   "ECUWerkbank sends it along when coding and adapting, just like a workshop tool. Many control units (e.g. the "
   "central electrics in the Golf 6) refuse without it — so ECUWerkbank does not write without a workshop code. "
@@ -398,10 +430,22 @@ p("Tools → <b>CAN monitor</b> shows all messages on the bus live: per CAN ID t
   "signals come from the vehicle database (imported DBC files) or from your own DBC file. Needs the CAN adapter; on "
   "the Golf 6 usually only the diagnostic traffic arrives at the OBD socket.")
 bild("canmonitor", "Tools → CAN monitor (simulation).", 120)
+p("<font face='DV-M'>log-export</font> converts a CAN capture for other programs: <font face='DV-M'>.pcap</font> "
+  "(Wireshark), <font face='DV-M'>.asc</font> or <font face='DV-M'>.blf</font> (Vector) — chosen by the file "
+  "extension, e.g. <font face='DV-M'>ecu-werkbank log-export --log capture.log --out capture.blf</font>.")
 h2("Scripts")
 p("For your own sequences: small programs in the Rhai language, e.g. “read these three values, compare, repeat”. "
   "Scripts can <b>only read</b> — writing to the car only works via the normal pages with confirmation.")
 bild("skripte", "Tools → Scripts with the bundled example.", 110)
+h2("Plugins")
+p("A <b>plugin</b> is a folder in the plugin folder (Tools → Scripts → <b>🧩 Plugins</b> → “📁 Plugin folder”) with a "
+  "description <font face='DV-M'>plugin.toml</font>. It can bring <b>functions</b> (scripts as above, started with the ▶ "
+  "buttons), <b>decoders</b> that convert the raw bytes of a UDS identifier into plain text, and <b>data</b> for the "
+  "vehicle database (“📦 Import data”). <b>+ Create template</b> creates an example to adapt.")
+kasten("Plugins can only read",
+       "Plugin functions have the same reading commands as scripts, decoders have no access to the car at all. "
+       "Plugins for <b>coding or flashing are rejected</b>, as are files outside the plugin folder. Still: only use "
+       "plugins from a trustworthy source.")
 h2("Extended identification")
 p("The button <b>🆔 Extended identification</b> at the selected control unit reads all standardised identifiers of a "
   "<b>UDS</b> control unit (VIN, part numbers, software and hardware version, serial number, coding …) and names "
@@ -444,10 +488,19 @@ p("Choose a source, click an entry on the left, change it on the right: name, ad
   "coding identifier, fault texts, measured values, coding bits (also “needs” and “not with”), adaptation channels and "
   "<b>target values</b> for the traffic light at measured values. <b>+ Control unit</b> creates a new one.")
 bild("datenbank-inhalt", "A control unit of the template in the editor.", 130)
+h2("Text catalogue (reference only)")
+p("The import takes an own text collection (TOML with <font face='DV-M'>[quelle]</font> and catalogue tables) as a "
+  "<b>text catalogue</b>: codes, catalogue texts, units and label lines with their original ID (leading zeros are "
+  "kept) and source file. <b>Search text catalogue</b> finds entries by ID, file name or text (terminal: "
+  "<font face='DV-M'>db katalog</font>). A text catalogue is not assigned to any control unit and provides no "
+  "identifiers, channels or reset values. It always stays on your computer and never goes into exports or the "
+  "interface. Importing the same source again replaces the old one without duplicates.")
 kasten("The part number is the key",
        "On the car ECUWerkbank looks up the names of adaptation channels and coding bits by the <b>part number</b> of the "
        "control unit (e.g. 5K0937086) — it is in every identification. So do not forget the part number when "
-       "entering data. With <b>🔎 Part number</b> you see what the database knows about a control unit.")
+       "entering data. With <b>🔎 Part number</b> you see what the database knows about a control unit. If the same part "
+       "number sits at two addresses (e.g. instrument cluster and immobiliser in one unit), ECUWerkbank keeps the "
+       "data separate per address.")
 p("You can also create descriptions yourself — as much or as little as you like. There are three ways:")
 tabelle(["Way", "What for", "Where"], [
     ["Own names", "Names of measuring blocks and their fields", "✏ at the measuring block; list: Vehicle database → Own texts"],
@@ -539,6 +592,10 @@ tabelle(["Problem", "Cause and solution"], [
     ["Writing refused (“conditions not correct”)", "Usually the workshop code is missing — enter it under Vehicle → "
                                                    "Vehicles &amp; maintenance → Company header (chapter 9)."],
     ["Field is called “~Engine speed” instead of a name", "No own name entered yet — ✏ at the field (chapter 7)."],
+    ["🔎 finds no DoIP car", "USB Ethernet adapter without IP address → choose “Link-Local only” for this card; "
+                             "DoIP cable with activation (pin 8) and ignition on. “🔌 Connection” shows what is missing."],
+    ["Adapter has a different name after replugging", "Detection finds can1 instead of can0 by itself. For KKL cables "
+                                                      "use the fixed name under /dev/serial/by-id (shown in “🔌 Connection”)."],
     ["GUI hangs / shows nothing new", "Read the status line at the bottom. If needed, close the GUI and start it again; "
                                       "no data is lost."],
 ], [55, 115])
@@ -550,6 +607,8 @@ p("Everything from the GUI also works in the terminal. Without an adapter: add <
   "Command names and options are German; <font face='DV-M'>--sprache en</font> switches the output to English.")
 tabelle(["Command", "What it does"], [
     ["verbindung / detect", "Connection assistant / which kind of diagnostics the car speaks"],
+    ["erkennen / adapter", "Find CAN or DoIP automatically / list connected adapters (sends nothing); "
+                           "<font face='DV-M'>-t auto</font> with any command uses what was found"],
     ["report", "Fault memory of all control units as PDF (quick scan; <font face='DV-M'>--voll</font> = everything)"],
     ["check", "Quick check with traffic light and PDF"],
     ["testlauf --km 242488", "Test run with odometer reading"],
@@ -576,8 +635,14 @@ tabelle(["Command", "What it does"], [
     ["kline --adresse 0x01 --gruppe 1", "Very old VWs via K-line (KKL cable)"],
     ["speicher-lesen --geraet 0x7E0 --von 0x0 --laenge 256", "Read memory of a UDS control unit (experts)"],
     ["api --live", "REST interface with database and live values"],
+    ["plugin liste / start / daten / neu", "List plugins, start a function, import data, create a template"],
     ["pruefplan --code P0300", "Test plan for a fault, with statistics from your history"],
     ["firmenkopf --werkstattcode 12345/123/12345", "Enter the workshop code for writing"],
+    ["firmenkopf --farbe \"#8B1A1A\"", "House colour of the reports (<font face='DV-M'>--farbe logo</font> = from the logo)"],
+    ["csv-mdf drive.csv", "Save a CSV recording as MDF4 (.mf4)"],
+    ["log-export --log x.log --out x.blf", "CAN capture as BLF, ASC or PCAP"],
+    ["db katalog 01234 / db teil 5K0920860F", "Search the text catalogue / knowledge about a part number "
+                                             "(<font face='DV-M'>--adresse 17</font> for one address)"],
 ], [72, 98])
 h2("Commands that write")
 p("<b>Without</b> <font face='DV-M'>--ja</font> (yes) these commands only show a preview of what they would send:")

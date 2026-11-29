@@ -148,6 +148,8 @@ im.save(sys.argv[1])" "$ARBEIT/logo.png"
         "$CLI" firmenkopf --name "Kfz-Werkstatt Muster" --adresse "Musterstraße 1, 12345 Musterstadt" \
             --telefon "0123 456789" --email "info@example.org" --logo "$ARBEIT/logo.png" >/dev/null
     fi
+    # Hausfarbe = Blau des Beispiel-Logos (zeigt die Funktion, ohne grell zu sein)
+    "$CLI" firmenkopf --farbe "#1F3A78" >/dev/null
     T=(-t golf6)
     "$CLI" "${T[@]}" report --out "$ARBEIT/bericht.pdf" --no-history >/dev/null 2>&1
     pdf_bild "$ARBEIT/bericht.pdf" bericht

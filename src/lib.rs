@@ -61,6 +61,7 @@ pub mod motorcheck;
 pub mod mwvorschlag;
 pub mod obd;
 pub mod pdf;
+pub mod plugins;
 pub mod readiness;
 pub mod repair;
 pub mod replay;
@@ -149,6 +150,9 @@ pub fn format_value(db: &LabelDb, did: u16, data: &[u8]) -> String {
         let scaled = raw_to_f64(data) * m.factor + m.offset;
         let unit = if m.unit.is_empty() { String::new() } else { format!(" {}", m.unit) };
         return format!("{} (DID {did:#06x}): {:.2}{}", m.name, scaled, unit);
+    }
+    if let Some((name, text)) = crate::plugins::dekodieren(did, None, data) {
+        return format!("{name} (DID {did:#06x}): {text}");
     }
     if !data.is_empty() && data.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
         format!("DID {did:#06x}: \"{}\"", String::from_utf8_lossy(data))
