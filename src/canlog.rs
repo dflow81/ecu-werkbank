@@ -508,7 +508,12 @@ pub fn describe(proto: Proto, msg: &[u8]) -> String {
             format!("VIN {}", String::from_utf8_lossy(msg.get(3..).unwrap_or(&[])))
         }
         (Proto::Kwp, 0x1A, false) => tr!("Option {a}", a = format!("{:#04x}", a(1))),
-        (Proto::Kwp, 0x1A, true) => kwp::ident_strings(msg.get(2..).unwrap_or(&[])).join(" | "),
+        (Proto::Kwp, 0x1A, true) => {
+            let roh = msg.get(2..).unwrap_or(&[]);
+            // 0x9B mit festen Feldern wie im Scan, sonst alle Textstücke
+            let felder = if msg.get(1) == Some(&0x9B) { kwp::ident_9b(roh) } else { None };
+            felder.unwrap_or_else(|| kwp::ident_strings(roh)).join(" | ")
+        }
         (Proto::Kwp, 0x18, true) => {
             let d = kwp::parse_dtcs(&msg[1..]);
             if d.is_empty() {

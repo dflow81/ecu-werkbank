@@ -66,7 +66,12 @@ fn can() -> Vec<Adapter> {
             }
             let (stufe, hinweis) = if !an {
                 (Stufe::Warnung, Some(tr!("ausgeschaltet — einschalten: ip link set {a} up type can bitrate 500000", a = name)))
-            } else if let Some((s, h)) = zustand.as_deref().and_then(|z| crate::connect::state_hint(&name, z)) {
+            } else if let Some((s, h)) = zustand
+                .as_deref()
+                // ERROR-ACTIVE ist der gesunde Zustand; der Hinweis dazu gilt nur nach einer gescheiterten Verbindung
+                .filter(|z| *z != "ERROR-ACTIVE")
+                .and_then(|z| crate::connect::state_hint(&name, z))
+            {
                 (s, Some(h))
             } else if virtuell {
                 (Stufe::Hinweis, None)
@@ -81,7 +86,7 @@ fn can() -> Vec<Adapter> {
 /// Bekannte USB-Seriell-Chips aus dem Namen unter /dev/serial/by-id.
 fn chip(by_id: &str) -> Option<&'static str> {
     let l = by_id.to_ascii_lowercase();
-    [("ftdi", "FTDI"), ("prolific", "Prolific PL2303"), ("cp210", "Silabs CP210x"), ("ch34", "WCH CH340"), ("1a86", "WCH CH340"), ("elm", "ELM327")].into_iter().find(|(k, _)| l.contains(k)).map(|(_, n)| n)
+    [("hex-usb", "KKL (HEX-USB)"), ("kkl", "KKL"), ("ftdi", "FTDI"), ("prolific", "Prolific PL2303"), ("cp210", "Silabs CP210x"), ("ch34", "WCH CH340"), ("1a86", "WCH CH340"), ("elm", "ELM327")].into_iter().find(|(k, _)| l.contains(k)).map(|(_, n)| n)
 }
 
 fn seriell() -> Vec<Adapter> {
@@ -188,6 +193,7 @@ mod tests {
     fn chips_werden_erkannt() {
         assert_eq!(chip("usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0"), Some("FTDI"));
         assert_eq!(chip("usb-1a86_USB2.0-Serial-if00-port0"), Some("WCH CH340"));
+        assert_eq!(chip("usb-Hersteller_HEX-USB_000001-if00-port0"), Some("KKL (HEX-USB)"));
         assert_eq!(chip("usb-Unbekannt_Gerät"), None);
     }
 

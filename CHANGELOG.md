@@ -10,6 +10,15 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   UDS-Kennungen. `plugin liste|start|daten|neu`, in der GUI unter Werkzeuge → Skripte. Codierer
   und Flasher werden abgelehnt.
 
+### Behoben (am Golf 6 gefunden, 29.11.2026)
+- **Adapter-Übersicht:** kein falscher Hinweis „kein Steuergerät antwortet“ mehr bei einem
+  gesunden CAN-Adapter (ERROR-ACTIVE); HEX-USB-Kabel werden als KKL erkannt.
+- **Mitschnitt-Auffälligkeiten:** keine ⚠ mehr beim Suchlauf über leere Adressen
+  (0x700…0x7FF) und nicht mehr „langsam“, wenn das Steuergerät vorher „Antwort folgt“ (0x78)
+  gemeldet hat — dann gelten bis zu 5 s.
+- **Mitschnitt-Klartext:** TP-2.0-Identifikation 0x9B wie im Scan („1401 | J388“ statt
+  „401 | BJ388“).
+
 ### Dokumentation
 - **Handbuch auf Stand 1.2** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,
   Textkatalog, Katalog-Hinweise, Hausfarbe, MDF4/BLF, Plugins; neue Bildschirmfotos.

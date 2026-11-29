@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 
 /// Ab hier gilt eine Antwort als langsam (s). ISO 14229 P2: 50 ms, P2*: 5 s.
 const LANGSAM: f64 = 1.0;
+/// Nach „Antwort folgt“ (NRC 0x78) darf es bis P2* dauern (ISO 14229: 5 s).
+const LANGSAM_NACH_78: f64 = 5.0;
 /// Ohne Antwort nach so vielen Sekunden: „keine Antwort“.
 const ZEITUEBERSCHREITUNG: f64 = 2.0;
 /// Ab so vielen gleichen Fehlercodes: auffällig.
@@ -55,8 +57,10 @@ fn partner(m: &Message) -> (Proto, u32) {
 
 pub fn analysieren(nachrichten: &[Message]) -> Analyse {
     let mut a = Analyse::default();
-    // offene Anfrage je Gesprächspartner: (Zeit, Dienst, Text-Zeit der letzten 0x78)
-    let mut offen: BTreeMap<(Proto, u32), (Option<f64>, u8)> = BTreeMap::new();
+    // offene Anfrage je Gesprächspartner: (Zeit, Dienst, CAN-ID der Anfrage)
+    let mut offen: BTreeMap<(Proto, u32), (Option<f64>, u8, u32)> = BTreeMap::new();
+    // Gesprächspartner, die für die offene Anfrage „Antwort folgt“ gemeldet haben
+    let mut vertroestet: std::collections::BTreeSet<(Proto, u32)> = Default::default();
     let mut letzte_zeit: Option<f64> = None;
     for m in nachrichten {
         if let (Some(t), Some(v)) = (m.t, letzte_zeit) {
@@ -74,7 +78,10 @@ pub fn analysieren(nachrichten: &[Message]) -> Analyse {
             if sid == 0x3E && m.data.get(1).is_some_and(|b| b & 0x80 != 0) {
                 continue;
             }
-            if let Some((t0, alt)) = offen.insert(k, (m.t, sid)) {
+            // Geht die nächste Anfrage an eine andere Adresse, wird abgetastet
+            // (Suchlauf 0x700…0x7FF): dass dort niemand antwortet, ist normal.
+            vertroestet.remove(&k);
+            if let Some((t0, alt, _)) = offen.insert(k, (m.t, sid, m.id)).filter(|(_, _, id)| *id == m.id) {
                 a.punkte.push(Auffaelligkeit { t: t0, text: crate::tr!("Keine Antwort auf {a} ({b})", a = dienst(k.0, alt), b = wer(k)), warnung: true });
             }
             a.anfragen += 1;
@@ -84,9 +91,10 @@ pub fn analysieren(nachrichten: &[Message]) -> Analyse {
         let (bezug, nrc) = if sid == 0x7F { (m.data.get(1).copied().unwrap_or(0), m.data.get(2).copied()) } else { (sid.wrapping_sub(0x40), None) };
         if nrc == Some(0x78) {
             a.warten += 1;
+            vertroestet.insert(k);
             continue; // Anfrage bleibt offen, endgültige Antwort folgt
         }
-        let Some((t0, req)) = offen.get(&k).copied() else { continue };
+        let Some((t0, req, _)) = offen.get(&k).copied() else { continue };
         if req != bezug {
             continue;
         }
@@ -95,7 +103,8 @@ pub fn analysieren(nachrichten: &[Message]) -> Analyse {
         if let (Some(t0), Some(t1)) = (t0, m.t) {
             let dt = t1 - t0;
             a.zeiten.push(dt);
-            if dt >= LANGSAM {
+            let grenze = if vertroestet.remove(&k) { LANGSAM_NACH_78 } else { LANGSAM };
+            if dt >= grenze {
                 a.punkte.push(Auffaelligkeit { t: Some(t0), text: crate::tr!("Langsame Antwort auf {a}: {s} s ({b})", a = dienst(k.0, req), s = format!("{dt:.1}"), b = wer(k)), warnung: true });
             }
         }
@@ -104,7 +113,7 @@ pub fn analysieren(nachrichten: &[Message]) -> Analyse {
         }
     }
     // am Ende noch offen: nur melden, wenn danach noch genug Zeit im Mitschnitt war
-    for (k, (t0, req)) in offen {
+    for (k, (t0, req, _)) in offen {
         let lang_genug = match (t0, letzte_zeit) {
             (Some(t0), Some(ende)) => ende - t0 >= ZEITUEBERSCHREITUNG,
             _ => false,
@@ -205,13 +214,36 @@ mod tests {
         assert_eq!(a.warten, 1);
         assert_eq!(a.nrc[&(0x27, 0x35)], 3);
         let t = a.text();
-        assert!(t.contains("Langsame Antwort auf 0x31"), "{t}");
+        assert!(!t.contains("Langsame Antwort auf 0x31"), "nach 0x78 sind 1,5 s erlaubt: {t}");
         assert!(t.contains("Keine Antwort auf 0x22"), "{t}");
         assert!(t.contains("3× abgelehnt: 0x27"), "{t}");
         assert!(!t.contains("abgelehnt: 0x22"), "requestOutOfRange beim Abtasten ist normal: {t}");
         assert!(t.contains("ohne Diagnose-Verkehr"), "{t}");
         assert!(t.contains("Keine Antwort auf 0x19"), "{t}");
         assert!(!t.contains("0x3E"), "Tester-Present mit Unterdrückung ist normal: {t}");
+    }
+
+    #[test]
+    fn langsam_ohne_antwort_folgt() {
+        let v = vec![m(0.0, true, &[0x22, 0xF1, 0x90]), m(1.5, false, &[0x62, 0xF1, 0x90, 0x41]), m(2.0, true, &[0x31, 0x01]), m(2.1, false, &[0x7F, 0x31, 0x78]), m(8.0, false, &[0x71, 0x01])];
+        let t = analysieren(&v).text();
+        assert!(t.contains("Langsame Antwort auf 0x22"), "{t}");
+        assert!(t.contains("Langsame Antwort auf 0x31"), "auch nach 0x78 ist 6 s zu lang: {t}");
+    }
+
+    #[test]
+    fn suchlauf_ueber_adressen_ist_unauffaellig() {
+        // Scan wie am Golf 6: 0x700…0x70F, nur 0x70A antwortet
+        let mut v = Vec::new();
+        for i in 0..16u32 {
+            let t = f64::from(i) * 0.012;
+            v.push(Message { t: Some(t), id: 0x700 + i, proto: Proto::Uds, from_tester: true, address: None, data: vec![0x22, 0xF1, 0x87] });
+            if i == 10 {
+                v.push(Message { t: Some(t + 0.002), id: 0x774, proto: Proto::Uds, from_tester: false, address: None, data: vec![0x62, 0xF1, 0x87, 0x35] });
+            }
+        }
+        let a = analysieren(&v);
+        assert!(!a.punkte.iter().any(|p| p.warnung), "{}", a.text());
     }
 
     #[test]
