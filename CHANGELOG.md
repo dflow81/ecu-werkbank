@@ -21,6 +21,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 - **Kurzcodierung schreiben** (TP 2.0, `kwp-codierung-schreiben`, GUI): zeigt jetzt die vorher
   geprüfte Bordspannung an.
+- **Spannungsprüfung:** zeigt die gemessene Spannung mit zwei Nachkommastellen — knapp unter
+  12 V stand vorher „12.0 V ist zu niedrig (mindestens 12.0 V)“.
 - **Lange Codierung schreiben im Terminal** (`kwp-langcodierung --neu … --ja`): sichert den alten
   Stand vorher wie die Oberfläche (Fahrzeugordner → `codierung/`).
 

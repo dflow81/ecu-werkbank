@@ -73,7 +73,7 @@ impl<'a> Waechter<'a> {
             if x < MINDEST_V {
                 bail!(crate::tr!(
                     "Bordspannung ist während des Schreibens auf {a} V gefallen (mindestens {b} V) — abgebrochen, bevor weiter geschrieben wurde. Ladegerät anschließen.",
-                    a = format!("{x:.1}"),
+                    a = format!("{x:.2}"),
                     b = format!("{MINDEST_V:.1}")
                 ));
             }
@@ -92,7 +92,7 @@ fn pruefen(v: Option<f64>) -> Result<()> {
         if v < MINDEST_V {
             bail!(crate::tr!(
                 "Bordspannung {a} V ist zu niedrig zum Schreiben (mindestens {b} V). Ladegerät anschließen oder Motor laufen lassen — nichts geschrieben.",
-                a = format!("{v:.1}"),
+                a = format!("{v:.2}"),
                 b = format!("{MINDEST_V:.1}")
             ));
         }
@@ -110,7 +110,10 @@ mod tests {
         assert!(pruefen(Some(12.4)).is_ok());
         assert!(pruefen(None).is_ok(), "nicht lesbar blockiert nicht");
         let e = pruefen(Some(11.0)).unwrap_err().to_string();
-        assert!(e.contains("11.0") && e.contains("nichts geschrieben"), "{e}");
+        assert!(e.contains("11.00") && e.contains("nichts geschrieben"), "{e}");
+        // knapp unter der Grenze: nicht als „12.0 … mindestens 12.0“ anzeigen (am Golf 6 gesehen)
+        let e = pruefen(Some(11.96)).unwrap_err().to_string();
+        assert!(e.contains("11.96"), "{e}");
     }
 
     #[test]
@@ -120,7 +123,7 @@ mod tests {
         assert!(w.vor_naechstem().is_ok(), "gleich danach: keine neue Messung");
         assert!(w.merken(Some(12.6)).is_ok());
         let e = w.merken(Some(11.7)).unwrap_err().to_string();
-        assert!(e.contains("11.7") && e.contains("abgebrochen"), "{e}");
+        assert!(e.contains("11.70") && e.contains("abgebrochen"), "{e}");
         assert_eq!(w.tiefst, Some(11.7));
         assert!(w.merken(None).is_ok(), "nicht lesbar blockiert nicht");
         assert!(ist_motor(Some(0x01), 0) && ist_motor(None, 0x7E0) && !ist_motor(Some(0x20), 0x7E0) && !ist_motor(None, 0x714));

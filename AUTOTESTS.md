@@ -70,7 +70,7 @@ setzt die echte Service-Anzeige zurück — darum nur nach einem echten Service.
 
 | # | Was | Wie | Erwartung | Status |
 |---|---|---|---|---|
-| C1 | Spannungsprüfung greift | Codierung schreiben ohne Ladegerät bei Motor aus, Zündung lange an | bei < 12,0 V Abbruch „nichts geschrieben“ | ⏳ |
+| C1 | Spannungsprüfung greift | Codierung schreiben ohne Ladegerät bei Motor aus, Zündung lange an | bei < 12,0 V Abbruch „nichts geschrieben“ | ✅ 29.11.2026 ohne Ladegerät, Sitzheizung an: 12,2 → unter 12,0 V in ~8 min; `kwp-codierung-schreiben` Tür 22 bricht vor dem Senden ab („nichts geschrieben“), Codierung und Betriebsnummer unverändert. Meldung zeigte gerundet „12.0 V … mindestens 12.0 V“ → jetzt zwei Nachkommastellen |
 | C2 | Lange Codierung (nach B1) | gleichen Wert schreiben, dann 1 harmloses Bit hin und zurück | Kontrolle „geschrieben und kontrolliert“, Sicherung angelegt | ✅ 29.11.2026 Bordnetz 0x20 (30 Byte): gleicher Wert geschrieben und kontrolliert. Terminal-Befehl legte keine Sicherung an → behoben („Alter Stand gesichert: …/codierung/<zeit>.toml“). Bit hin/zurück weggelassen: keine gesicherte Bit-Bedeutung für 5K0937086 |
 | C3 | Anpassung (nach B3) | Komfortblinken o. ä. ändern und zurück | Wert stimmt, Funktion am Auto ändert sich | ✅ 29.11.2026 Bordnetz 0x20 Kanal 31 (Komfortblinken, Wert 3): auf 5 → Blinker blinkt 6× beim Antippen, zurück auf 3, jeweils zurückgelesen. Werkstattcode nötig (sonst Abbruch vor dem Senden) |
 | C4 | Codier-Helfer Rückgängig | GUI Codierung: Bits ändern, „↶ Rückgängig“, „Alles zurück“, dann erst schreiben | nur der gewünschte Stand wird geschrieben | ✅ 29.11.2026 GUI, Bordnetz 0x20: Bits geändert, „↶ Rückgängig“ und „Alles zurück“ stellen den gelesenen Stand wieder her (vom Nutzer geprüft) |
