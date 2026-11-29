@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.2.0 — 29.11.2026
 
 ### Neu
 - **Hausfarbe der Berichte** (Roadmap 61): unter Fahrzeuge → Firmenkopf mit Farbwähler, Vorschau
