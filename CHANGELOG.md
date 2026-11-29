@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.3.0 — 29.11.2026
 
 ### Neu
 - **Plugins** (Roadmap 42/60): Ordner mit `plugin.toml` unter `<Datenordner>/plugins/` — Daten
@@ -10,7 +10,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   UDS-Kennungen. `plugin liste|start|daten|neu`, in der GUI unter Werkzeuge → Skripte. Codierer
   und Flasher werden abgelehnt.
 
-### Behoben (am Golf 6 gefunden, 29.11.2026)
+### Behoben (am Golf 6 gefunden; Auto-Tests A7, A21, A22, B5 und C1–C5 bestanden)
 - **Adapter-Übersicht:** kein falscher Hinweis „kein Steuergerät antwortet“ mehr bei einem
   gesunden CAN-Adapter (ERROR-ACTIVE); HEX-USB-Kabel werden als KKL erkannt.
 - **Mitschnitt-Auffälligkeiten:** keine ⚠ mehr beim Suchlauf über leere Adressen
@@ -18,7 +18,6 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   gemeldet hat — dann gelten bis zu 5 s.
 - **Mitschnitt-Klartext:** TP-2.0-Identifikation 0x9B wie im Scan („1401 | J388“ statt
   „401 | BJ388“).
-
 - **Kurzcodierung schreiben** (TP 2.0, `kwp-codierung-schreiben`, GUI): zeigt jetzt die vorher
   geprüfte Bordspannung an.
 - **Spannungsprüfung:** zeigt die gemessene Spannung mit zwei Nachkommastellen — knapp unter
@@ -27,7 +26,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Stand vorher wie die Oberfläche (Fahrzeugordner → `codierung/`).
 
 ### Dokumentation
-- **Handbuch auf Stand 1.2** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,
+- **Handbuch auf Stand 1.2/1.3** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,
   Textkatalog, Katalog-Hinweise, Hausfarbe, MDF4/BLF, Plugins; neue Bildschirmfotos.
 
 ## 1.2.0 — 29.11.2026
