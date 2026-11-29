@@ -74,7 +74,7 @@ setzt die echte Service-Anzeige zurück — darum nur nach einem echten Service.
 | C2 | Lange Codierung (nach B1) | gleichen Wert schreiben, dann 1 harmloses Bit hin und zurück | Kontrolle „geschrieben und kontrolliert“, Sicherung angelegt | ⏳ |
 | C3 | Anpassung (nach B3) | Komfortblinken o. ä. ändern und zurück | Wert stimmt, Funktion am Auto ändert sich | ⏳ |
 | C4 | Codier-Helfer Rückgängig | GUI Codierung: Bits ändern, „↶ Rückgängig“, „Alles zurück“, dann erst schreiben | nur der gewünschte Stand wird geschrieben | ⏳ |
-| C5 | Kurzcodierung Tür (schon geprüft) – Gegenprobe mit Spannungsprüfung | `kwp-codierung-schreiben --address 22 --wert <gleich> --ja` | Spannung wird angezeigt, Schreiben klappt wie vorher | ⏳ |
+| C5 | Kurzcodierung Tür (schon geprüft) – Gegenprobe mit Spannungsprüfung | `kwp-codierung-schreiben --address 22 --wert <gleich> --ja` | Spannung wird angezeigt, Schreiben klappt wie vorher | ✅ 29.11.2026: 0000180 → 0000180 geschrieben und kontrolliert; Spannung wurde geprüft, aber nicht angezeigt → behoben, jetzt „Bordspannung 14.3 V — in Ordnung.“ (auch in der GUI-Statuszeile) |
 
 ## D. Ohne Auto, aber mit Administratorrechten
 

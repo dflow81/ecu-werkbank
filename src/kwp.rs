@@ -571,10 +571,10 @@ pub fn kurzcodierung_daten(raw_9b: &[u8], neu: u32) -> Option<Vec<u8>> {
 }
 
 /// Kurzcodierung eines TP-2.0-Steuergeräts schreiben und zur Kontrolle neu
-/// lesen. Gibt (alter Wert, danach gelesener Wert) zurück.
-pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu: u32) -> Result<(u32, u32)> {
+/// lesen. Gibt (alter Wert, danach gelesener Wert, Bordspannung vorher) zurück.
+pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu: u32) -> Result<(u32, u32, Option<f64>)> {
     // vor dem TP-2.0-Kanal (OBD-Abfrage sperrt den Golf-6-Motor kurz für TP 2.0)
-    crate::spannung::vor_dem_schreiben(be)?;
+    let spannung = crate::spannung::vor_dem_schreiben(be)?;
     let mut ch = open_session(be, adresse)?;
     let mut k = Kwp::new(&mut ch);
     let raw = k.read_ecu_id(ECU_ID_VAG)?;
@@ -588,7 +588,7 @@ pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu:
         Some(TpCodierung::Kurz { wert, .. }) => wert,
         _ => bail!(tr!("Kontrolle: Codierung danach nicht lesbar.")),
     };
-    Ok((alt, danach))
+    Ok((alt, danach, spannung))
 }
 
 /// Lange Codierung über 0x0600 schreiben — am Auto mit einem Mitschnitt

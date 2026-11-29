@@ -375,11 +375,14 @@ impl App {
                     self.im_hintergrund(tr!("Kurzcodierung schreiben"), move || {
                         let r = kwp::kurzcodierung_schreiben(&be, addr, neu);
                         Box::new(move |app: &mut App| match r {
-                            Ok((vorher, danach)) if danach == neu => {
+                            Ok((vorher, danach, v)) if danach == neu => {
                                 app.code_kurz = Some(danach);
                                 app.status = tr!("Geschrieben und kontrolliert: {a} → {b}.", a = format!("{vorher:07}"), b = format!("{danach:07}"));
+                                if let Some(v) = v {
+                                    app.status.push_str(&format!(" · {}", tr!("Bordspannung {a} V", a = format!("{v:.1}"))));
+                                }
                             }
-                            Ok((vorher, danach)) => {
+                            Ok((vorher, danach, _)) => {
                                 app.code_kurz = Some(danach);
                                 app.status = tr!("Achtung: danach gelesen {a}, erwartet {b}. Alter Wert war {c}.", a = format!("{danach:07}"), b = format!("{neu:07}"), c = format!("{vorher:07}"));
                             }

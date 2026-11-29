@@ -488,7 +488,11 @@ pub(super) fn kwp_codierung_schreiben(be: &Backend, address: u8, wert: u32, ja: 
         println!("{}", tr!("Nichts geschrieben. Den alten Wert notieren, dann mit --ja schreiben."));
         return Ok(());
     }
-    let (vorher, danach) = kwp::kurzcodierung_schreiben(be, address, wert)?;
+    let (vorher, danach, spannung) = kwp::kurzcodierung_schreiben(be, address, wert)?;
+    match spannung {
+        Some(v) => println!("{}", tr!("Bordspannung {a} V — in Ordnung.", a = format!("{v:.1}"))),
+        None => println!("{}", tr!("Bordspannung nicht lesbar — ohne Spannungsprüfung geschrieben.")),
+    }
     if danach == wert {
         println!("{}", tr!("Geschrieben und kontrolliert: {a} → {b}.", a = format!("{vorher:07}"), b = format!("{danach:07}")));
     } else {

@@ -1473,7 +1473,8 @@ mod tests {
             gw_neu[9] = 0x03;
             assert_eq!(kwp::langcodierung_schreiben(&be, 0x1F, &gw_neu)?, Schreiben::Geschrieben { alt: gw_alt, danach: gw_neu });
             // Kurzcodierung Tür
-            assert_eq!(kwp::kurzcodierung_schreiben(&be, 0x22, 180)?, (72, 180));
+            let (alt, danach, _) = kwp::kurzcodierung_schreiben(&be, 0x22, 180)?;
+            assert_eq!((alt, danach), (72, 180));
             Ok(())
         })();
         set_modell(Modell::Demo);

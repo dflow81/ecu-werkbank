@@ -19,6 +19,9 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Mitschnitt-Klartext:** TP-2.0-Identifikation 0x9B wie im Scan („1401 | J388“ statt
   „401 | BJ388“).
 
+- **Kurzcodierung schreiben** (TP 2.0, `kwp-codierung-schreiben`, GUI): zeigt jetzt die vorher
+  geprüfte Bordspannung an.
+
 ### Dokumentation
 - **Handbuch auf Stand 1.2** (Deutsch und Englisch): Auto-Erkennung, Adapter-Übersicht,
   Textkatalog, Katalog-Hinweise, Hausfarbe, MDF4/BLF, Plugins; neue Bildschirmfotos.
