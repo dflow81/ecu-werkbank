@@ -37,6 +37,8 @@ Status: ⏳ offen · ✅ erledigt · ❌ Problem
 | A19 | Service-Seite zeigt Datenbank-Wissen (Golf, Kombi 5K0920860F) | GUI Fahrzeug → Service-Anzeige | Aufklappbereich „Service-Anpassungen dieses Kombis laut Fahrzeug-Datenbank (13)“; Lesen der Werte 0x2243/0x2244 wie bisher | ✅ 25.11.2026 Golf: „Service-Anpassungen … (17)“, Werte 20 500 km / 506 Tage seit Service. Behoben: Seite las am Bus-Arbeiter vorbei (Zusammenstoß mit Fahrzeugerkennung beim Start); Hintergrund-Ergebnisse wurden erst nach Mausbewegung gezeichnet |
 | A20 | Umgebungsbedingungen TP 2.0 | `kwp-dtc --address 1d` / `23`, GUI TP 2.0 Fehlerspeicher | Werte wie im Werkstattgerät | ✅ 25.11.2026 Golf: Einparkhilfe 01627 und Tür BF 00097/00929 — alle Felder gleich wie VCDS-Protokoll vom selben Stand (Mitschnitt in logs/) |
 | A9 | Polo 6R: Fahrzeugtyp / Gateway-Verbauliste (Roadmap 16) | GUI „Fahrzeugtyp erkennen“, Verbauliste aus dem Gateway | UDS oder TP 2.0 richtig erkannt | ✅ 19.11.2026: UDS + TP 2.0 gemischt erkannt. Gateway 6N0 909 901 kennt keine Verbauliste (NRC 0x11) — Meldung jetzt in Klartext |
+| A21 | Auto-Erkennung CAN (1.2.0) | Golf 6, SocketCAN: GUI neu starten **ohne** 🔎; dann `ecu-werkbank erkennen` und `ecu-werkbank -t auto ident --geraet 714` | GUI findet das Auto von selbst; `erkennen` zeigt „CAN über can0, VIN …“; `-t auto` nimmt CAN | ⏳ |
+| A22 | Adapter am USB-Hub (1.2.0) | CAN-Adapter, KKL/FTDI-Kabel und USB-Ethernet über einen Hub: `ecu-werkbank adapter`, GUI „🔌 Verbindung“; CAN-Adapter ab- und wieder anstecken | alle drei mit richtigem Namen; FTDI mit festem Namen; nach dem Umstecken findet die Erkennung das Auto wieder (auch als can1) | ⏳ |
 
 ## B. Mitschnitte mit dem Werkstattgerät (Y-Kabel, Werkstattgerät liest/schreibt)
 
