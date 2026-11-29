@@ -44,10 +44,38 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let weg = self.erk_fund.as_ref().map(|f| f.weg);
         let vorher = self.erk_zaehler;
+        // Bei SocketCAN und DoIP sucht die Erkennung auf beiden Wegen und stellt selbst um.
+        let selbst_umstellen = matches!(self.transport.as_str(), "socketcan" | "doip") && ecu_werkbank::can::VERFUEGBAR;
+        let iface = (self.transport == "socketcan").then(|| self.iface.clone());
         std::thread::spawn(move || {
+            use ecu_werkbank::autoerkennung as a;
             use ecu_werkbank::erkennung as e;
             let m = match weg {
                 Some(w) => ErkMsg::NochDa(e::noch_da(&be, w)),
+                None if selbst_umstellen => {
+                    // 1. DoIP: nur ein UDP-Rundruf, kein Verkehr auf dem CAN-Bus
+                    if let Some(t) = a::doip_suchen(&a::rundruf_adressen(), a::DOIP_WARTEN_KURZ).into_iter().next() {
+                        let f = e::Fund { vin: t.vin.clone(), weg: e::Weg::Doip };
+                        ErkMsg::Umstellen(t, f)
+                    } else {
+                        // 2. CAN: gewähltes Interface oder das erste vorhandene
+                        match a::can_schnittstelle(iface.as_deref()) {
+                            None => ErkMsg::Ausgelassen,
+                            Some(i) => {
+                                let cbe = Backend::SocketCan { iface: i.clone() };
+                                let gleich = iface.as_deref() == Some(i.as_str());
+                                if !e::versuch_lohnt(&cbe, if gleich { vorher } else { None }, seit) {
+                                    ErkMsg::Ausgelassen
+                                } else {
+                                    match e::suchen(&cbe) {
+                                        Some(f) if !gleich => ErkMsg::Umstellen(a::Treffer { zugang: a::Zugang::Can { iface: i }, vin: f.vin.clone() }, f),
+                                        f => ErkMsg::Gesucht(f, e::zaehler(&cbe)),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 None if !e::versuch_lohnt(&be, vorher, seit) => ErkMsg::Ausgelassen,
                 None => {
                     let f = e::suchen(&be);
@@ -77,6 +105,23 @@ impl App {
                 }
                 self.erk_fund = Some(f);
             }
+            ErkMsg::Umstellen(t, f) => {
+                use ecu_werkbank::autoerkennung::Zugang;
+                match &t.zugang {
+                    Zugang::Can { iface } => {
+                        self.transport = "socketcan".into();
+                        self.iface = iface.clone();
+                    }
+                    Zugang::Doip { adresse, .. } => {
+                        self.transport = "doip".into();
+                        self.port = adresse.clone();
+                    }
+                }
+                // neuer Zugang gilt ab jetzt, nicht wieder von vorn anfangen
+                self.erk_fuer = self.backend().describe();
+                self.erkennung_ergebnis(ErkMsg::Gesucht(Some(f), None));
+                self.status = tr!("{a} — Zugang: {b}", a = self.status.clone(), b = t.text());
+            }
             ErkMsg::NochDa(true) => {}
             ErkMsg::NochDa(false) => {
                 self.erk_fund = None;
@@ -97,7 +142,7 @@ impl App {
             (None, true) => (tr!("kein Auto"), ui.visuals().weak_text_color()),
         };
         let hilfe = if self.erk_an {
-            tr!("ECUWerkbank schaut alle paar Sekunden (nur lesend), ob ein Auto antwortet, und wählt es automatisch aus. Klick: Erkennung ausschalten.")
+            tr!("ECUWerkbank schaut alle paar Sekunden (nur lesend), ob ein Auto antwortet, und wählt es automatisch aus. Bei SocketCAN und DoIP wird auch der Zugang selbst umgestellt (CAN-Adapter oder Ethernet). Klick: Erkennung ausschalten.")
         } else {
             tr!("Automatische Fahrzeug-Erkennung ist aus. Klick: einschalten.")
         };

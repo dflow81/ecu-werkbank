@@ -20,6 +20,8 @@ use std::time::Duration;
 
 /// Wie lange auf DoIP-Antworten gewartet wird (Gateways antworten in < 0,5 s).
 const DOIP_WARTEN: Duration = Duration::from_millis(1200);
+/// Kürzer für die laufende Erkennung in der Oberfläche (alle paar Sekunden).
+pub const DOIP_WARTEN_KURZ: Duration = Duration::from_millis(700);
 
 /// Ein gefundener Zugang zum Auto.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,19 @@ pub fn doip_suchen(ziele: &[String], warten: Duration) -> Vec<Treffer> {
             zugang: Zugang::Doip { adresse: f.adresse, logisch: f.logisch },
         })
         .collect()
+}
+
+/// Welche CAN-Schnittstelle die laufende Erkennung fragen soll: die gewählte,
+/// wenn sie da und eingeschaltet ist, sonst die erste echte eingeschaltete
+/// (z. B. wenn der Adapter nach dem Umstecken `can1` heißt).
+pub fn can_schnittstelle(gewaehlt: Option<&str>) -> Option<String> {
+    let alle = crate::connect::can_interfaces();
+    if let Some(g) = gewaehlt {
+        if alle.iter().any(|(n, an, _)| n == g && *an) {
+            return Some(g.to_string());
+        }
+    }
+    alle.into_iter().find(|(n, an, _)| *an && !n.starts_with("vcan")).map(|(n, ..)| n)
 }
 
 /// CAN-Schnittstellen abfragen. Virtuelle (vcan) zählen nicht als Auto.

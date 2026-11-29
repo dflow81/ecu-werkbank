@@ -1306,6 +1306,13 @@ read-only. With `-t auto` every command uses what was found; if both answer, DoI
 adapter and a DoIP cable may be plugged in together (different pins), but only one connection
 talks to the car at a time. For DoIP set the USB Ethernet adapter to “Link-Local only”.
 
+**Also runs by itself:** with SocketCAN or DoIP selected in the GUI, vehicle detection searches
+both ways at start-up and after plugging in, and switches the connection itself (also when the CAN
+adapter is called `can1` after replugging). **Which adapters are plugged in?** `ecu-werkbank adapter`
+or “🔌 Verbindung” lists CAN interfaces, serial adapters (FTDI/KKL, ELM327, with a fixed name under
+`/dev/serial/by-id`) and network cards with their IP address — with a traffic light and a hint about
+what is missing. Nothing is sent.
+
 **K-line behind the gateway** (from our own capture on the Polo 6R with a workshop tool): such
 control units answer the TP 2.0 channel setup only briefly with `00 D0 xx`. ECUWerkbank then opens
 the tunnel (`200#<target> C0 A0`, tester 0x7A0, answer 0x7xx), sends the 5-baud address as the

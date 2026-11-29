@@ -14,17 +14,34 @@ impl App {
                     ui.label(t);
                 });
             }
-            let ifaces = ecu_werkbank::connect::can_interfaces();
-            if !ifaces.is_empty() {
-                ui.add_space(4.0);
-                ui.weak(tr!("CAN-Interfaces im System:"));
-                for (n, up, br) in ifaces {
-                    ui.weak(format!("  {n}: {}{}", if up { "aktiv" } else { "aus" }, br.map(|b| tr!(", {a} kbit/s", a = b / 1000)).unwrap_or_default()));
+            let adapter = ecu_werkbank::adapter::liste();
+            ui.add_space(6.0);
+            ui.strong(tr!("Angesteckte Adapter"));
+            if adapter.is_empty() {
+                ui.weak(tr!("Keine Adapter gefunden."));
+            }
+            egui::Grid::new("adapter_liste").num_columns(4).spacing([10.0, 3.0]).show(ui, |ui| {
+                for a in &adapter {
+                    dot(ui, stufe_color(a.stufe));
+                    ui.label(a.art.name());
+                    ui.monospace(&a.name);
+                    ui.vertical(|ui| {
+                        ui.weak(&a.text);
+                        if let Some(h) = &a.hinweis {
+                            ui.label(egui::RichText::new(format!("→ {h}")).small());
+                        }
+                    });
+                    ui.end_row();
                 }
-            }
-            if ui.button(tr!("↻ erneut prüfen")).clicked() {
-                self.verbindung_pruefen();
-            }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(tr!("↻ erneut prüfen")).clicked() {
+                    self.verbindung_pruefen();
+                }
+                if ui.button(tr!("🔎 Auto suchen (CAN und DoIP)")).clicked() {
+                    self.zugang_erkennen();
+                }
+            });
         });
         if !open {
             self.con_result = None;

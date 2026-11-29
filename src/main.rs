@@ -836,6 +836,8 @@ enum Command {
     Check,
     /// Erkennen, wie das Auto erreichbar ist: CAN-Adapter oder DoIP (Ethernet) — nur lesen
     Erkennen,
+    /// Angesteckte Adapter auflisten (CAN, seriell/KKL/ELM327, Ethernet für DoIP) — sendet nichts
+    Adapter,
     /// Batterie-/Starttest: Spannung messen, währenddessen Motor starten
     Batterie {
         /// Messdauer in Sekunden
@@ -2163,6 +2165,24 @@ fn main() -> Result<()> {
         Command::Stellen { funktion, muster, seconds, ja } => stellen(&be, &db, &funktion, &muster, seconds, ja),
         Command::Handy { port, pids, seconds } => handy(&be, &db, port, &pids, seconds, cli.fahrzeug.as_deref()),
         Command::Check => quick_check(&be, &db, cli.fahrzeug.as_deref()),
+        Command::Adapter => {
+            let l = ecu_werkbank::adapter::liste();
+            if l.is_empty() {
+                println!("{}", ecu_werkbank::tr!("Keine Adapter gefunden."));
+            }
+            for a in l {
+                let zeichen = match a.stufe {
+                    ecu_werkbank::limits::Stufe::Gut => "✔",
+                    ecu_werkbank::limits::Stufe::Hinweis => "•",
+                    ecu_werkbank::limits::Stufe::Warnung => "⚠",
+                };
+                println!("{zeichen} {:<16} {:<18} {}", a.art.name(), a.name, a.text);
+                if let Some(h) = a.hinweis {
+                    println!("    → {h}");
+                }
+            }
+            Ok(())
+        }
         Command::Erkennen => {
             let e = ecu_werkbank::autoerkennung::erkennen();
             for t in &e.treffer {

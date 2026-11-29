@@ -1340,6 +1340,13 @@ beide, wird DoIP genommen. CAN-Adapter und DoIP-Kabel dürfen gleichzeitig steck
 es spricht aber immer nur eine Verbindung mit dem Auto. Für DoIP am USB-Ethernet-Adapter in den
 Netzwerkeinstellungen „Nur Link-Local“ wählen.
 
+**Läuft auch von selbst:** Ist in der Oberfläche SocketCAN oder DoIP gewählt, sucht die
+Fahrzeug-Erkennung beim Start und nach dem Einstecken auf beiden Wegen und stellt den Zugang
+selbst um (auch wenn der CAN-Adapter nach dem Umstecken `can1` heißt). **Welche Adapter stecken?**
+`ecu-werkbank adapter` bzw. „🔌 Verbindung“ listet CAN-Schnittstellen, serielle Adapter (FTDI/KKL,
+ELM327, mit festem Namen unter `/dev/serial/by-id`) und Netzwerkkarten mit IP-Adresse — mit Ampel
+und Hinweis, was fehlt. Dabei wird nichts gesendet.
+
 **K-Leitung hinter dem Gateway** (aus einem eigenen Mitschnitt am Polo 6R mit Werkstattgerät):
 Solche Steuergeräte antworten auf den TP-2.0-Kanalaufbau nur kurz mit `00 D0 xx`. Dann öffnet
 ECUWerkbank den Tunnel (`200#<Ziel> C0 A0`, Tester 0x7A0, Antwort 0x7xx), schickt als erste

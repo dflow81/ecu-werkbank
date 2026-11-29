@@ -186,6 +186,8 @@ enum ErkMsg {
     Gesucht(Option<ecu_werkbank::erkennung::Fund>, Option<(u64, u64)>),
     /// Nachschauen: Auto noch da?
     NochDa(bool),
+    /// Auto über einen anderen Zugang gefunden (DoIP statt CAN, anderes CAN-Interface)
+    Umstellen(ecu_werkbank::autoerkennung::Treffer, ecu_werkbank::erkennung::Fund),
 }
 
 /// Meldungen der TP-2.0-Suche (läuft im Hintergrund-Thread).
@@ -1048,6 +1050,7 @@ impl eframe::App for App {
                     "doip" => {
                         ui.label(tr!("Gateway-IP:"));
                         ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(130.0).hint_text("169.254.1.10"));
+                        self.erkennung_anzeige(ui);
                     }
                     "j2534" => {
                         ui.label(tr!("Adapter/DLL:"));

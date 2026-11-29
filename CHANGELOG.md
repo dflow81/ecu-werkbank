@@ -17,6 +17,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **CAN oder DoIP automatisch erkennen:** `erkennen` bzw. `-t auto`, in der Oberfläche 🔎 neben dem
   Transport. Fragt alle CAN-Adapter und ruft über jede Netzwerkkarte nach DoIP-Gateways (auch über
   einen USB-Ethernet-Adapter); nur lesend.
+  Die Fahrzeug-Erkennung der Oberfläche macht das bei SocketCAN und DoIP beim Start und nach dem
+  Einstecken selbst und stellt den Zugang um.
+- **Adapter-Übersicht:** `adapter` bzw. im Fenster „🔌 Verbindung“ — CAN-Schnittstellen, serielle
+  Adapter (FTDI/KKL, ELM327, fester Name unter `/dev/serial/by-id`) und Netzwerkkarten mit
+  IP-Adresse, mit Ampel und Hinweis (z. B. „Nur Link-Local“ wählen, Berechtigung `dialout`).
 
 ### Verbessert
 - **Firmenlogo:** Große PNG-Logos werden beim Übernehmen automatisch verkleinert (höchstens

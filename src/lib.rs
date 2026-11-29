@@ -22,6 +22,7 @@ pub mod csvlog;
 pub mod mdf;
 pub mod datensicherung;
 pub mod ablage;
+pub mod adapter;
 pub mod ansichten;
 pub mod auffaelligkeiten;
 pub mod canmonitor;

@@ -24,6 +24,8 @@ const KOMBI: (u16, u16) = (0x714, 0x77E);
 pub enum Weg {
     Kombi,
     Obd,
+    /// DoIP-Gateway (Fahrzeug-Anfrage per UDP)
+    Doip,
 }
 
 /// Ergebnis eines Erkennungsversuchs.
@@ -73,10 +75,15 @@ pub fn suchen(be: &Backend) -> Option<Fund> {
 
 /// Ist das Auto noch da? Fragt dasselbe Steuergerät wie beim Erkennen.
 pub fn noch_da(be: &Backend, weg: Weg) -> bool {
+    if weg == Weg::Doip {
+        let Backend::Doip { addr } = be else { return false };
+        // zweimal fragen: UDP kann verloren gehen
+        return (0..2).any(|_| crate::doip::suchen(addr, Duration::from_millis(600)).is_ok_and(|v| !v.is_empty()));
+    }
     crate::bus::leise(|| {
         let (tx, rx) = match weg {
             Weg::Kombi => KOMBI,
-            Weg::Obd => (crate::obd::DEFAULT_TX, crate::obd::DEFAULT_RX),
+            Weg::Obd | Weg::Doip => (crate::obd::DEFAULT_TX, crate::obd::DEFAULT_RX),
         };
         let Ok(tp) = be.open(tx, rx) else { return false };
         let u = Uds::new(&*tp);
