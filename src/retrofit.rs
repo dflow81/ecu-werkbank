@@ -112,7 +112,7 @@ mod tests {
         let mut b = e.bytes();
         b[1] ^= 0x01;
         e.data_hex = backup::hex(&b);
-        backup::restore(&be, &e, None).unwrap();
+        backup::restore(&be, &a.codierung, &e, None, false).unwrap();
         let n = aufnehmen(&be, &db, |_| {}).unwrap();
         crate::sim::reset();
         let r = vergleich(&a, &n, &db);

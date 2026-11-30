@@ -149,13 +149,20 @@ fn innen(ordner: &Path, rel: &str) -> Result<PathBuf> {
     if !voll.is_file() {
         bail!(tr!("Datei „{a}“ fehlt im Plugin", a = rel));
     }
-    Ok(voll)
+    // das tatsächliche Ziel prüfen: ein symbolischer Link darf nicht aus dem
+    // Plugin-Ordner hinausführen
+    let echt = voll.canonicalize().with_context(|| tr!("Datei „{a}“ im Plugin nicht lesbar", a = rel))?;
+    let basis = ordner.canonicalize().with_context(|| tr!("Plugin-Ordner {a} nicht lesbar", a = ordner.display()))?;
+    if !echt.starts_with(&basis) {
+        bail!(tr!("Datei „{a}“ zeigt (symbolischer Link) auf {b} — außerhalb des Plugin-Ordners, nicht erlaubt", a = rel, b = echt.display()));
+    }
+    Ok(echt)
 }
 
 impl Plugin {
     /// Plugin aus einem Ordner lesen und prüfen.
     pub fn laden(ordner: &Path) -> Result<Self> {
-        let pfad = ordner.join(BESCHREIBUNG);
+        let pfad = innen(ordner, BESCHREIBUNG)?;
         let text = std::fs::read_to_string(&pfad).with_context(|| tr!("{a} lesen", a = pfad.display()))?;
         let d: Datei = toml::from_str(&text).with_context(|| tr!("{a} ist fehlerhaft", a = pfad.display()))?;
         if d.codierer.is_some() || d.flasher.is_some() {
@@ -186,8 +193,10 @@ impl Plugin {
         Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder })
     }
 
-    pub fn daten_pfade(&self) -> Vec<PathBuf> {
-        self.kopf.daten.iter().filter_map(|d| innen(&self.ordner, d).ok()).collect()
+    /// Datenpakete des Plugins — jedes Ziel wird erneut geprüft (die Dateien
+    /// können sich seit dem Laden geändert haben); ein ungültiges Ziel ist ein Fehler.
+    pub fn daten_pfade(&self) -> Result<Vec<PathBuf>> {
+        self.kopf.daten.iter().map(|d| innen(&self.ordner, d)).collect()
     }
 
     pub fn funktion(&self, name: &str) -> Option<&Funktion> {
@@ -239,7 +248,7 @@ pub fn ausfuehren(p: &Plugin, funktion: &str, be: Backend, db: Arc<LabelDb>, aus
 /// Datenpakete ersetzen beim erneuten Übernehmen ihre alte Fassung.
 pub fn daten_uebernehmen(p: &Plugin, db: &crate::db::Db) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for pfad in p.daten_pfade() {
+    for pfad in p.daten_pfade()? {
         let (art, text) = crate::db::import::datei(db, &pfad, "", &p.kopf.lizenz)?;
         out.push(format!("{}: {} — {text}", pfad.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), art.text()));
     }
@@ -400,6 +409,30 @@ mod tests {
             assert!(schlecht[0].1.contains(grund), "{name}: {}", schlecht[0].1);
             let _ = std::fs::remove_dir_all(basis);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolischer_link_nach_draussen_wird_abgelehnt() {
+        let (basis, o) = ordner_mit("link", "[plugin]\nname = \"L\"\ndaten = [\"d.toml\"]\n[[funktion]]\nname = \"x\"\nskript = \"x.rhai\"\n", &[("x.rhai", "print(1);")]);
+        let draussen = basis.with_extension("draussen.toml");
+        std::fs::write(&draussen, "geheim = 1\n").unwrap();
+        std::os::unix::fs::symlink(&draussen, o.join("d.toml")).unwrap();
+        let (gut, schlecht) = alle_in(&basis);
+        assert!(gut.is_empty());
+        assert!(schlecht[0].1.contains("außerhalb des Plugin-Ordners"), "{}", schlecht[0].1);
+        // Link innerhalb des Plugins ist in Ordnung
+        std::fs::remove_file(o.join("d.toml")).unwrap();
+        std::fs::write(o.join("echt.toml"), "x = 1\n").unwrap();
+        std::os::unix::fs::symlink(o.join("echt.toml"), o.join("d.toml")).unwrap();
+        assert_eq!(alle_in(&basis).0.len(), 1);
+        // auch die Beschreibung selbst
+        std::fs::remove_file(o.join(BESCHREIBUNG)).unwrap();
+        std::fs::write(&draussen, "[plugin]\nname = \"D\"\n").unwrap();
+        std::os::unix::fs::symlink(&draussen, o.join(BESCHREIBUNG)).unwrap();
+        assert!(alle_in(&basis).1[0].1.contains("außerhalb"));
+        let _ = std::fs::remove_file(draussen);
+        let _ = std::fs::remove_dir_all(basis);
     }
 
     #[test]

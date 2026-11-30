@@ -234,6 +234,38 @@ impl Db {
         Ok(())
     }
 
+    /// Hat die Datenbank schon eigene Inhalte (Importe, eigene Texte/Labels,
+    /// Fahrzeugdaten)? Normdaten und reine Einstellungen zählen nicht.
+    pub fn hat_eigene_daten(&self) -> Result<bool> {
+        let mut n: i64 = 0;
+        for t in ["data_source", "manufacturer", "ecu", "did", "dtc", "measurement", "coding_item", "adaptation", "can_message", "text_catalog", "eigener_text", "sollwert", "stellfunktion"] {
+            n += self.con.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0))?;
+        }
+        n += self.con.query_row("SELECT COUNT(*) FROM ablage WHERE pfad NOT IN ('aktives-fahrzeug', 'erkennung-aus', 'lbl-ordner')", [], |r| r.get::<_, i64>(0))?;
+        Ok(n > 0)
+    }
+
+    /// Den ganzen Inhalt durch die Datenbank `quelle` ersetzen — über die
+    /// Sicherungs-Schnittstelle von SQLite, also auch mit anderen offenen
+    /// Verbindungen stimmig. Eine ältere Schema-Version wird vorher (an einer
+    /// Kopie) auf den aktuellen Stand gebracht.
+    pub fn ersetzen_durch(&self, quelle: &Path) -> Result<()> {
+        let tmp = quelle.with_extension(format!("ersetzen-{}.sqlite", std::process::id()));
+        std::fs::copy(quelle, &tmp)?;
+        let r = (|| -> Result<()> {
+            let neu = Db::oeffnen(&tmp)?; // prüft/aktualisiert die Schema-Version
+            neu.festschreiben()?;
+            let mut ziel = Connection::open(self.con.path().context("Datenbank ohne Pfad")?)?;
+            ziel.busy_timeout(std::time::Duration::from_secs(10))?;
+            rusqlite::backup::Backup::new(&neu.con, &mut ziel)?.run_to_completion(256, std::time::Duration::from_millis(5), None)?;
+            Ok(())
+        })();
+        for ende in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ende}", tmp.display()));
+        }
+        r
+    }
+
     /// Stimmige Kopie der Datenbank schreiben (auch im laufenden Betrieb).
     pub fn sichern(&self, ziel: &Path) -> Result<()> {
         if ziel.exists() {
@@ -309,8 +341,15 @@ impl Db {
 
     /// Hersteller zu einer Fahrgestellnummer (über die ersten drei Zeichen).
     pub fn hersteller_zur_vin(&self, vin: &str) -> Result<Option<(i64, String)>> {
+        self.hersteller_zur_vin_gefiltert(vin, None)
+    }
+
+    /// Wie [`Self::hersteller_zur_vin`], nur über Hersteller, die die SQL-Bedingung
+    /// `bedingung` erfüllen (z. B. ohne lokale Quellen für die REST-Schnittstelle).
+    pub fn hersteller_zur_vin_gefiltert(&self, vin: &str, bedingung: Option<&str>) -> Result<Option<(i64, String)>> {
         let Some(wmi) = vin.get(..3) else { return Ok(None) };
-        let mut st = self.con.prepare("SELECT id, name, vin_wmi FROM manufacturer")?;
+        let sql = format!("SELECT id, name, vin_wmi FROM manufacturer WHERE {}", bedingung.unwrap_or("1"));
+        let mut st = self.con.prepare(&sql)?;
         let mut zeilen = st.query([])?;
         while let Some(r) = zeilen.next()? {
             let liste: String = r.get(2)?;

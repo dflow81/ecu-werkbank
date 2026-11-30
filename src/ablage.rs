@@ -21,6 +21,10 @@ pub const ALT_ORDNER: &str = "vor-datenbank";
 /// Diese übernimmt schon [`crate::db::eigen`] (eigene Texte).
 const EIGENE_TEXTE: [&str; 5] = ["fehlertexte.toml", "messwerttexte.toml", "codiertexte.toml", "kennungstexte.toml", "wertetexte.toml"];
 
+/// Unterordner des Datenordners, deren TOML-Dateien in die Ablage gehören
+/// (`historie`/`codierung`: Aufbau vor den Fahrzeugordnern).
+const BEKANNTE_ORDNER: [&str; 4] = ["fahrzeuge", "historie", "codierung", "demo-service"];
+
 /// Einstellungs-Dateien ohne Endung.
 const OHNE_ENDUNG: [&str; 3] = ["aktives-fahrzeug", "erkennung-aus", "lbl-ordner"];
 
@@ -33,6 +37,12 @@ fn schluessel(p: &Path) -> Option<String> {
     // Sprache und eigene Sprachdateien bleiben Dateien: Übersetzungen werden überall
     // gebraucht, auch mitten in einem Datenbankzugriff und bevor es eine Datenbank gibt.
     if teile.first() == Some(&ALT_ORDNER) || teile.first() == Some(&"sprachen") || name == "sprache" {
+        return None;
+    }
+    // nur bekannte Datenpfade: Dateien direkt im Datenordner und die Ordner der
+    // Fahrzeuge. Alles andere (z. B. `plugins/` mit `plugin.toml` und Datenpaketen)
+    // bleibt eine echte Datei am erwarteten Ort.
+    if teile.len() > 1 && !BEKANNTE_ORDNER.contains(&teile[0]) {
         return None;
     }
     let passt = name.ends_with(".toml") && !(teile.len() == 1 && EIGENE_TEXTE.contains(&name)) || (teile.len() == 1 && OHNE_ENDUNG.contains(&name));
@@ -68,15 +78,23 @@ fn uebernehmen(db: &Db) -> anyhow::Result<()> {
     }
     let jetzt = crate::report::now_local();
     let tx = db.con.unchecked_transaction()?;
-    for (p, k) in &dateien {
-        if let Ok(t) = std::fs::read_to_string(p) {
+    let mut gelesen = Vec::new();
+    for (p, k) in dateien {
+        // nicht lesbare Dateien (z. B. kein UTF-8) bleiben, wo sie sind
+        if let Ok(t) = std::fs::read_to_string(&p) {
             tx.execute("INSERT OR IGNORE INTO ablage (pfad, inhalt, geaendert) VALUES (?1, ?2, ?3)", params![k, t, jetzt])?;
+            gelesen.push((p, k, t));
         }
     }
     tx.execute("INSERT INTO uebernahme (datei, zeitpunkt) VALUES (?1, ?2)", params![MARKE, jetzt])?;
     tx.commit()?;
-    // erst nach dem Festschreiben verschieben — so geht nie etwas verloren
-    for (p, k) in dateien {
+    // erst nach dem Festschreiben verschieben, und nur, was nachweislich mit
+    // demselben Inhalt in der Datenbank steht — so geht nie etwas verloren
+    for (p, k, t) in gelesen {
+        let drin: Option<String> = db.con.query_row("SELECT inhalt FROM ablage WHERE pfad = ?1", params![k], |r| r.get(0)).optional()?;
+        if drin.as_deref() != Some(t.as_str()) {
+            continue;
+        }
         let ziel = basis.join(ALT_ORDNER).join(&k);
         if let Some(d) = ziel.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -86,8 +104,62 @@ fn uebernehmen(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Frühere Versionen haben auch Plugin-Dateien (`plugins/**.toml`) in die Ablage
+/// übernommen und nach `vor-datenbank/plugins/` verschoben — dort fand das
+/// Plugin sie nicht mehr. Einmalig zurückholen: fehlt die Datei am erwarteten
+/// Ort, kommt sie aus `vor-datenbank/` (sonst aus der Ablage) zurück; danach
+/// wird der Ablage-Eintrag entfernt. Vorhandene Dateien werden nie überschrieben.
+fn plugins_zurueckholen(db: &Db) -> anyhow::Result<()> {
+    const MARKE: &str = "plugins-zurueck";
+    let schon: i64 = db.con.query_row("SELECT COUNT(*) FROM uebernahme WHERE datei = ?1", params![MARKE], |r| r.get(0))?;
+    if schon > 0 {
+        return Ok(());
+    }
+    let basis = crate::history::data_dir();
+    let eintraege: Vec<(String, String)> = {
+        let mut st = db.con.prepare("SELECT pfad, inhalt FROM ablage WHERE pfad LIKE 'plugins/%'")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        v
+    };
+    // auch Dateien, die nur noch in vor-datenbank/plugins liegen
+    let mut aus_ordner = Vec::new();
+    let mut stapel = vec![basis.join(ALT_ORDNER).join("plugins")];
+    while let Some(d) = stapel.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stapel.push(p);
+            } else if let Ok(rel) = p.strip_prefix(basis.join(ALT_ORDNER)) {
+                aus_ordner.push(rel.iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/"));
+            }
+        }
+    }
+    let mut schluessel: Vec<String> = eintraege.iter().map(|(k, _)| k.clone()).chain(aus_ordner).collect();
+    schluessel.sort();
+    schluessel.dedup();
+    for k in schluessel {
+        let ziel = basis.join(&k);
+        let alt = basis.join(ALT_ORDNER).join(&k);
+        if !ziel.exists() {
+            if let Some(d) = ziel.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            if alt.is_file() {
+                std::fs::copy(&alt, &ziel)?;
+            } else if let Some((_, t)) = eintraege.iter().find(|(e, _)| *e == k) {
+                std::fs::write(&ziel, t)?;
+            }
+        }
+        db.con.execute("DELETE FROM ablage WHERE pfad = ?1", params![k])?;
+    }
+    db.con.execute("INSERT INTO uebernahme (datei, zeitpunkt) VALUES (?1, ?2)", params![MARKE, crate::report::now_local()])?;
+    Ok(())
+}
+
 fn mit_ablage<T>(f: impl FnOnce(&Db) -> anyhow::Result<T>) -> io::Result<T> {
     mit_db(|db| {
+        plugins_zurueckholen(db)?;
         uebernehmen(db)?;
         f(db)
     })
@@ -365,5 +437,46 @@ mod tests {
         assert!(schluessel(&b.join("fehlertexte.toml")).is_none(), "macht db::eigen");
         assert!(schluessel(&b.join("vor-datenbank/fahrzeuge/X/fahrzeug.toml")).is_none());
         assert!(schluessel(Path::new("/irgendwo/datei.toml")).is_none(), "außerhalb: Dateisystem");
+        assert!(schluessel(&b.join("plugins/p/plugin.toml")).is_none(), "Plugins bleiben Dateien");
+        assert!(schluessel(&b.join("plugins/p/daten/x.toml")).is_none());
+        assert!(schluessel(&b.join("unbekannt/x.toml")).is_none(), "nur bekannte Datenpfade");
+        assert_eq!(schluessel(&b.join("demo-service/s.toml")).as_deref(), Some("demo-service/s.toml"));
+    }
+
+    #[test]
+    fn umstieg_laesst_plugins_und_unlesbares_liegen_und_holt_alte_plugins_zurueck() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-ablage-umstieg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        let w = |rel: &str, inhalt: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, inhalt).unwrap();
+        };
+        w("fahrzeuge/X/fahrzeug.toml", b"kennzeichen = \"T\"\n");
+        w("fahrzeuge/X/kaputt.toml", &[0xFF, 0xFE, 0x00]); // kein UTF-8
+        w("plugins/neu/plugin.toml", b"[plugin]\nname = \"N\"\n");
+        // so hatte eine frühere Version ein Plugin verschoben:
+        w("vor-datenbank/plugins/alt/plugin.toml", b"[plugin]\nname = \"A\"\n");
+        w("vor-datenbank/plugins/alt/daten/d.toml", b"x = 1\n");
+        crate::db::eigen::mit_db(|db| {
+            db.con.execute("INSERT INTO ablage (pfad, inhalt, geaendert) VALUES ('plugins/alt/plugin.toml', 'x', '')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(lesen(dir.join("fahrzeuge/X/fahrzeug.toml")).unwrap(), "kennzeichen = \"T\"\n");
+        assert!(!dir.join("fahrzeuge/X/fahrzeug.toml").exists(), "übernommen und verschoben");
+        assert!(dir.join("vor-datenbank/fahrzeuge/X/fahrzeug.toml").exists());
+        assert!(dir.join("fahrzeuge/X/kaputt.toml").exists(), "nicht lesbar: bleibt liegen");
+        assert!(dir.join("plugins/neu/plugin.toml").exists(), "Plugin bleibt Datei");
+        assert_eq!(std::fs::read_to_string(dir.join("plugins/alt/plugin.toml")).unwrap(), "[plugin]\nname = \"A\"\n", "aus vor-datenbank zurückgeholt");
+        assert!(dir.join("plugins/alt/daten/d.toml").exists());
+        let rest: i64 = crate::db::eigen::mit_db(|db| Ok(db.con.query_row("SELECT COUNT(*) FROM ablage WHERE pfad LIKE 'plugins/%'", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(rest, 0);
+        let (gut, schlecht) = crate::plugins::alle_in(&dir.join("plugins"));
+        assert_eq!(gut.len() + schlecht.len(), 2, "beide Plugins wieder an ihrem Ort");
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

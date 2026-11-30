@@ -15,6 +15,16 @@ pub(super) struct SkriptSeite {
     plugins: Option<(Vec<ecu_werkbank::plugins::Plugin>, Vec<(PathBuf, String)>)>,
 }
 
+impl SkriptSeite {
+    /// Laufendes Skript anhalten und sein Ergebnis verwerfen (Fahrzeug/Verbindung gewechselt).
+    pub(super) fn verwerfen(&mut self) -> usize {
+        if let Some(s) = self.stopp.take() {
+            s.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        usize::from(self.lauf.take().is_some())
+    }
+}
+
 impl Default for SkriptSeite {
     fn default() -> Self {
         Self {
@@ -192,7 +202,9 @@ impl App {
             a.push(format!("🧩 {} → {funktion}", p.kopf.name));
         }
         let (be, s2, dir) = (self.backend(), stopp.clone(), self.labels_dir.clone());
+        let Some(sperre) = self.bus_belegen(tr!("Plugin-Funktion")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = Arc::new(LabelDb::load_dir(&dir).unwrap_or_default());
             let r = ecu_werkbank::plugins::ausfuehren(&p, &funktion, be, db, move |s| {
                 if let Ok(mut a) = ausgabe.lock() {
@@ -222,7 +234,9 @@ impl App {
             a.clear();
         }
         let (be, code, s2, dir) = (self.backend(), self.sk.code.clone(), stopp.clone(), self.labels_dir.clone());
+        let Some(sperre) = self.bus_belegen(tr!("Skript")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = Arc::new(LabelDb::load_dir(&dir).unwrap_or_default());
             let r = ecu_werkbank::skript::ausfuehren(be, db, &code, move |s| {
                 if let Ok(mut a) = ausgabe.lock() {

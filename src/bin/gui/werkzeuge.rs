@@ -221,7 +221,9 @@ impl App {
         let be = self.backend();
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Nachrüstung: Stand aufnehmen")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let _ = tx.send(ecu_werkbank::retrofit::aufnehmen(&be, &db, |_| {}).map_err(|e| format!("{e:#}")));
         });
@@ -378,7 +380,9 @@ impl App {
         let veh = self.active_vehicle.as_deref().and_then(ecu_werkbank::vehicle::load);
         let cfg = ecu_werkbank::service::config_fuer(&be, veh.as_ref());
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Steuergeräte-Stand merken")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let mut alle = ecu_werkbank::service::Schnappschuss::new();
             for (a, b) in ecu_werkbank::service::bereiche(&be) {
                 match ecu_werkbank::service::schnappschuss(&be, cfg.tx, cfg.rx, a, b, |d, n| {
@@ -929,7 +933,9 @@ impl App {
                 let be = self.backend();
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Fehlercodes lesen")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let r = ecu_werkbank::fehlergeruest::lesen(&be, &db, |p| {
                         let _ = tx.send(FgMsg::Progress(p.to_string()));
@@ -1069,7 +1075,9 @@ impl App {
                 let be = self.backend();
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Testlauf")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let s = ecu_werkbank::autotest::run(&be, &db, km, |p| {
                         let _ = tx.send(TlMsg::Progress(p.to_string()));
@@ -1144,7 +1152,9 @@ impl App {
         let be = self.backend();
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Steuergeräte-Info")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let _ = tx.send(ecu_werkbank::report::scan(&be, &db, true, |_| {}).map_err(|e| format!("{e:#}")));
         });

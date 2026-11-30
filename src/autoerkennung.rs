@@ -73,6 +73,7 @@ impl Ergebnis {
 
 /// Rundruf-Adressen aller IPv4-Netzwerkkarten (ohne Loopback), dazu immer
 /// 255.255.255.255. Bei Karten ohne Adresse (Kabel ab) gibt es keine.
+#[cfg_attr(not(unix), allow(clippy::vec_init_then_push))]
 pub fn rundruf_adressen() -> Vec<String> {
     let mut v = Vec::new();
     #[cfg(unix)]

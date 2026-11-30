@@ -10,7 +10,9 @@ impl App {
         let be = self.backend();
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Codierungen sichern")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::backup::backup(&be, &db, true, |p| {
                 let _ = tx.send(BackupMsg::Progress(p.to_string()));
@@ -94,7 +96,9 @@ impl App {
                 let labels_dir = self.labels_dir.clone();
                 let aktiv = self.active_vehicle.clone();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Notfall-Sicherung")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let vin = ecu_werkbank::profil::quick_vin(&be);
                     let r = ecu_werkbank::vehicle::resolve(vin.as_deref(), aktiv.as_deref()).and_then(|v| {
@@ -276,6 +280,8 @@ impl App {
                         if self.bk_confirm == Some(i) {
                             ui.horizontal(|ui| {
                                 ui.colored_label(egui::Color32::from_rgb(220, 160, 40), tr!("Wirklich schreiben?"));
+                                ui.checkbox(&mut self.bk_ohne_abgleich, tr!("ohne VIN-/Teilenummer-Abgleich"))
+                                    .on_hover_text(tr!("Nur wenn die Sicherung keine VIN bzw. Teilenummer hat oder sie im Auto nicht lesbar ist. Bei einer Abweichung wird nie geschrieben."));
                                 if ui.button(tr!("Ja")).clicked() {
                                     do_restore = Some(i);
                                 }
@@ -298,8 +304,10 @@ impl App {
             let e = current.entries[i].clone();
             let login = ecu_werkbank::login::fuer(&current.vehicle, e.tx);
             let be = self.backend();
+            let b = current.clone();
+            let ohne = std::mem::take(&mut self.bk_ohne_abgleich);
             self.im_hintergrund(tr!("{a} zurückschreiben", a = e.title()), move || {
-                let t = match backup::restore(&be, &e, login.as_ref()) {
+                let t = match backup::restore(&be, &b, &e, login.as_ref(), ohne) {
                     Ok(before) if before == e.bytes() => tr!("{a}: war bereits so codiert.", a = e.title()),
                     Ok(before) => tr!("{a}: zurückgeschrieben ({b} zu {c}) und kontrolliert.", a = e.title(), b = backup::hex(&before), c = e.data_hex),
                     Err(err) => format!("{}: {err:#}", e.title()),

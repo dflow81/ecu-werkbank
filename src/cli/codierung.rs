@@ -65,7 +65,7 @@ pub(super) fn coding_compare(old: Option<&std::path::Path>, new: Option<&std::pa
     Ok(())
 }
 
-pub(super) fn coding_restore(be: &Backend, file: &std::path::Path, tx: u16, ja: bool) -> Result<()> {
+pub(super) fn coding_restore(be: &Backend, file: &std::path::Path, tx: u16, ja: bool, ohne_abgleich: bool) -> Result<()> {
     use ecu_werkbank::backup;
     let b = backup::load(file)?;
     let e = b
@@ -94,7 +94,7 @@ pub(super) fn coding_restore(be: &Backend, file: &std::path::Path, tx: u16, ja: 
         return Ok(());
     }
     let login = ecu_werkbank::login::fuer(&b.vehicle, e.tx);
-    backup::restore(be, e, login.as_ref())?;
+    backup::restore(be, &b, e, login.as_ref(), ohne_abgleich)?;
     println!("{}", tr!("\nZurückgeschrieben und kontrolliert ✓"));
     Ok(())
 }

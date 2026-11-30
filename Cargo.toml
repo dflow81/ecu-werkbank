@@ -16,7 +16,7 @@ serial2 = "0.2"
 eframe = "0.28"
 egui_plot = "0.28"
 rfd = "0.15"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "backup"] }
 serde_json = "1.0.154"
 roxmltree = "0.21.2"
 miniz_oxide = "0.8"

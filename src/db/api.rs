@@ -73,7 +73,17 @@ type Antwort = std::result::Result<Value, Fehler>;
 
 /// Bedingung: Zeile stammt nicht aus selbst gekauften Herstellerdaten (ODX/PDX) —
 /// die verlassen die Datenbank nie, auch nicht über diese Schnittstelle.
-const TEILBAR: &str = "source_id NOT IN (SELECT id FROM data_source WHERE source_type IN ('ODX', 'PDX') OR local_only = 1)";
+/// Lokale Quellen (gekaufte ODX/PDX, als „bleibt lokal“ markierte Importe):
+/// erscheinen in **keiner** Antwort der Schnittstelle, auch nicht als Anzahl.
+const LOKALE_QUELLEN: &str = "SELECT id FROM data_source WHERE source_type IN ('ODX', 'PDX') OR local_only = 1";
+
+/// Bedingung „Zeile stammt nicht aus einer lokalen Quelle“ für die Spalte `spalte`.
+fn teilbar(spalte: &str) -> String {
+    format!("({spalte} IS NULL OR {spalte} NOT IN ({LOKALE_QUELLEN}))")
+}
+
+/// Für Tabellen mit der Spalte `source_id` ohne Alias.
+const TEILBAR: &str = "(source_id IS NULL OR source_id NOT IN (SELECT id FROM data_source WHERE source_type IN ('ODX', 'PDX') OR local_only = 1))";
 
 fn zahl(s: &str) -> std::result::Result<i64, Fehler> {
     s.parse().map_err(|_| Fehler::Anfrage(format!("„{s}“ ist keine Nummer")))
@@ -86,11 +96,11 @@ fn status(db: &Db) -> Antwort {
     for (k, _) in db.statistik()? {
         let sql = match k {
             "text_catalog" => continue,
-            "data_source" => "SELECT COUNT(*) FROM data_source WHERE source_type NOT IN ('ODX', 'PDX') AND local_only = 0".to_string(),
-            "manufacturer" => format!("SELECT COUNT(*) FROM manufacturer WHERE source_id IS NULL OR {TEILBAR}"),
+            "data_source" => format!("SELECT COUNT(*) FROM data_source WHERE {}", teilbar("id")),
+            "manufacturer" => format!("SELECT COUNT(*) FROM manufacturer WHERE {TEILBAR}"),
             "can_signal" => format!("SELECT COUNT(*) FROM can_signal WHERE can_message_id IN (SELECT id FROM can_message WHERE {TEILBAR})"),
             "uds_service" | "diagnostic_session" => format!("SELECT COUNT(*) FROM {k}"),
-            _ => format!("SELECT COUNT(*) FROM {k} WHERE source_id IS NULL OR {TEILBAR}"),
+            _ => format!("SELECT COUNT(*) FROM {k} WHERE {TEILBAR}"),
         };
         let n: i64 = db.con.query_row(&sql, [], |r| r.get(0))?;
         t.insert(k.to_string(), json!(n));
@@ -102,14 +112,14 @@ fn quellen(db: &Db) -> Antwort {
     Ok(Value::Array(
         db.quellen()?
             .into_iter()
-            .filter(|q| !q.nur_lokal)
+            .filter(|q| !q.nur_lokal && !matches!(q.art, crate::db::QuellArt::Odx | crate::db::QuellArt::Pdx))
             .map(|q| json!({ "id": q.id, "art": q.art.text(), "name": q.name, "version": q.version, "lizenz": q.lizenz, "herkunft": q.herkunft, "importiert": q.importiert, "eintraege": q.zeilen }))
             .collect(),
     ))
 }
 
 fn hersteller(db: &Db) -> Antwort {
-    let mut st = db.con.prepare(&format!("SELECT id, name, vin_wmi, country FROM manufacturer WHERE source_id IS NULL OR {TEILBAR} ORDER BY name"))?;
+    let mut st = db.con.prepare(&format!("SELECT id, name, vin_wmi, country FROM manufacturer WHERE {TEILBAR} ORDER BY name"))?;
     let v = st
         .query_map([], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "wmi": r.get::<_, String>(2)?, "land": r.get::<_, String>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -142,19 +152,19 @@ fn steuergeraet(db: &Db, id: i64) -> Antwort {
         let v = st.query_map(params![id], f)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Value::Array(v))
     };
-    e["fehler"] = liste("SELECT dtc_code, title FROM dtc WHERE ecu_id = ?1 ORDER BY dtc_code", |r| Ok(json!({ "code": r.get::<_, String>(0)?, "text": r.get::<_, String>(1)? })))?;
-    e["dids"] = liste("SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 ORDER BY did", |r| {
+    e["fehler"] = liste(&format!("SELECT dtc_code, title FROM dtc WHERE ecu_id = ?1 AND {TEILBAR} ORDER BY dtc_code"), |r| Ok(json!({ "code": r.get::<_, String>(0)?, "text": r.get::<_, String>(1)? })))?;
+    e["dids"] = liste(&format!("SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 AND {TEILBAR} ORDER BY did"), |r| {
         Ok(json!({ "did": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "einheit": r.get::<_, String>(2)?, "faktor": r.get::<_, f64>(3)?, "offset": r.get::<_, f64>(4)? }))
     })?;
-    e["codierung"] = liste("SELECT byte_index, bit_index, label, requires, excludes FROM coding_item WHERE ecu_id = ?1 ORDER BY byte_index, bit_index", |r| {
+    e["codierung"] = liste(&format!("SELECT byte_index, bit_index, label, requires, excludes FROM coding_item WHERE ecu_id = ?1 AND {TEILBAR} ORDER BY byte_index, bit_index"), |r| {
         Ok(json!({ "byte": r.get::<_, i64>(0)?, "bit": r.get::<_, Option<i64>>(1)?, "name": r.get::<_, String>(2)?, "benoetigt": r.get::<_, String>(3)?, "schliesst_aus": r.get::<_, String>(4)? }))
     })?;
-    e["anpassung"] = liste("SELECT channel, name FROM adaptation WHERE ecu_id = ?1 ORDER BY channel", |r| Ok(json!({ "kanal": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?;
+    e["anpassung"] = liste(&format!("SELECT channel, name FROM adaptation WHERE ecu_id = ?1 AND {TEILBAR} ORDER BY channel"), |r| Ok(json!({ "kanal": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?;
     Ok(e)
 }
 
 fn fehler(db: &Db, code: &str) -> Antwort {
-    let mut st = db.con.prepare("SELECT d.dtc_code, d.title, d.ecu_id, d.source_id, s.source_name FROM dtc d JOIN data_source s ON s.id = d.source_id WHERE d.dtc_code = ?1 AND s.source_type NOT IN ('ODX', 'PDX') AND s.local_only = 0 ORDER BY d.source_id DESC")?;
+    let mut st = db.con.prepare(&format!("SELECT d.dtc_code, d.title, d.ecu_id, d.source_id, s.source_name FROM dtc d JOIN data_source s ON s.id = d.source_id WHERE d.dtc_code = ?1 AND {} ORDER BY d.source_id DESC", teilbar("d.source_id")))?;
     let v = st
         .query_map(params![code.trim().to_ascii_uppercase()], |r| {
             Ok(json!({ "code": r.get::<_, String>(0)?, "text": r.get::<_, String>(1)?, "steuergeraet": r.get::<_, Option<i64>>(2)?, "quelle": r.get::<_, i64>(3)?, "quelle_name": r.get::<_, String>(4)? }))
@@ -167,10 +177,11 @@ fn fehler(db: &Db, code: &str) -> Antwort {
 }
 
 fn signale(db: &Db, can_id: u32) -> Antwort {
-    let mut st = db.con.prepare(
+    let mut st = db.con.prepare(&format!(
         "SELECT m.name, s.signal_name, s.start_bit, s.bit_length, s.little_endian, s.is_signed, s.factor, s.\"offset\", s.unit, m.manufacturer_id
-         FROM can_signal s JOIN can_message m ON m.id = s.can_message_id WHERE m.can_id = ?1 ORDER BY m.id, s.id",
-    )?;
+         FROM can_signal s JOIN can_message m ON m.id = s.can_message_id WHERE m.can_id = ?1 AND {} ORDER BY m.id, s.id",
+        teilbar("m.source_id")
+    ))?;
     let v = st
         .query_map(params![can_id], |r| {
             Ok(json!({
@@ -188,7 +199,7 @@ fn signale(db: &Db, can_id: u32) -> Antwort {
 
 fn fahrzeug(db: &Db, abfrage: &str) -> Antwort {
     let vin = abfrage.split('&').find_map(|p| p.strip_prefix("vin=")).ok_or_else(|| Fehler::Anfrage("?vin=… fehlt".into()))?;
-    match db.hersteller_zur_vin(vin)? {
+    match db.hersteller_zur_vin_gefiltert(vin, Some(&teilbar("source_id")))? {
         Some((id, name)) => Ok(json!({ "hersteller_id": id, "hersteller": name })),
         None => Err(Fehler::NichtGefunden),
     }
@@ -307,6 +318,53 @@ mod tests {
         assert_eq!(live_obd(&crate::transport::Backend::Demo, "pids=zz").0, 400);
         let (c, v) = live_obd(&crate::transport::Backend::Demo, "");
         assert_eq!((c, v["werte"].as_array().unwrap().len()), (200, 4));
+    }
+
+    /// Eine community-Quelle und dazu eine **lokale** (ODX) mit denselben Arten
+    /// von Daten an einem gemeinsamen Steuergerät — die lokalen dürfen nirgends auftauchen.
+    fn db_mit_lokaler_quelle() -> (Db, i64) {
+        let db = Db::im_speicher().unwrap();
+        let c = |sql: &str, p: &[&dyn rusqlite::ToSql]| db.con.execute(sql, p).unwrap();
+        let offen = db.quelle_anlegen(crate::db::QuellArt::Community, "Offen", "1", "CC0", "Test").unwrap();
+        let lokal = db.quelle_anlegen(crate::db::QuellArt::Odx, "Gekauft", "1", "", "Test").unwrap();
+        let jetzt = "2026-01-01";
+        c("INSERT INTO manufacturer (id, name, vin_wmi, created_at, updated_at, source_id) VALUES (1, 'Offen AG', 'AAA', ?1, ?1, ?2)", &[&jetzt, &offen]);
+        c("INSERT INTO manufacturer (id, name, vin_wmi, created_at, updated_at, source_id) VALUES (2, 'Geheim GmbH', 'ZZZ', ?1, ?1, ?2)", &[&jetzt, &lokal]);
+        c("INSERT INTO ecu (id, ecu_name, manufacturer_id, source_id) VALUES (10, 'Motor', 1, ?1)", &[&offen]);
+        for (q, n) in [(offen, "offen"), (lokal, "geheim")] {
+            c("INSERT INTO dtc (ecu_id, dtc_code, title, source_id) VALUES (10, 'P0001', ?1, ?2)", &[&n, &q]);
+            c("INSERT INTO did (ecu_id, did, name, source_id) VALUES (10, 1, ?1, ?2)", &[&n, &q]);
+            c("INSERT INTO coding_item (ecu_id, byte_index, label, source_id) VALUES (10, 0, ?1, ?2)", &[&n, &q]);
+            c("INSERT INTO adaptation (ecu_id, channel, name, source_id) VALUES (10, 1, ?1, ?2)", &[&n, &q]);
+        }
+        c("INSERT INTO can_message (id, can_id, name, source_id) VALUES (5, 640, 'geheim', ?1)", &[&lokal]);
+        c("INSERT INTO can_signal (can_message_id, signal_name, start_bit, bit_length) VALUES (5, 'geheim', 0, 8)", &[]);
+        (db, lokal)
+    }
+
+    #[test]
+    fn lokale_quellen_erscheinen_nirgends() {
+        let (db, lokal) = db_mit_lokaler_quelle();
+        let alles = |p: &str| {
+            let (code, v) = antworten(&db, "GET", p);
+            (code, v.to_string())
+        };
+        let (_, t) = alles("/api/v1/steuergeraete/10");
+        assert!(t.contains("offen") && !t.contains("geheim"), "{t}");
+        let (_, t) = alles("/api/v1/fehler/P0001");
+        assert!(t.contains("offen") && !t.contains("geheim"), "{t}");
+        assert_eq!(alles("/api/v1/can/280/signale").0, 404, "Botschaft nur aus lokaler Quelle");
+        assert_eq!(alles("/api/v1/fahrzeug?vin=ZZZ00000000000000").0, 404, "Hersteller nur aus lokaler Quelle");
+        assert!(alles("/api/v1/fahrzeug?vin=AAA00000000000000").1.contains("Offen AG"));
+        let (_, t) = alles("/api/v1/hersteller");
+        assert!(!t.contains("Geheim"), "{t}");
+        let (_, t) = alles("/api/v1/quellen");
+        assert!(!t.contains("Gekauft") && !t.contains(&format!("\"id\":{lokal}")), "{t}");
+        let (_, t) = alles("/api/v1/status");
+        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["tabellen"]["dtc"], 1);
+        assert_eq!(v["tabellen"]["can_message"], 0);
+        assert_eq!(v["tabellen"]["data_source"], 1);
     }
 
     fn db() -> Db {

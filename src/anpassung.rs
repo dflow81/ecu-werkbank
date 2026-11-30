@@ -331,6 +331,34 @@ pub struct Geschrieben {
     pub did: u16,
     pub vorher: Vec<u8>,
     pub ergebnis: Result<(), String>,
+    /// Das Steuergerät hat das Schreiben angenommen, aber das Kontroll-Lesen
+    /// schlug fehl — ob der neue Wert steht, ist **unklar** (nicht „abgelehnt“).
+    pub unklar: bool,
+}
+
+impl Geschrieben {
+    fn fehler(did: u16, vorher: Vec<u8>, t: String) -> Self {
+        Self { did, vorher, ergebnis: Err(t), unklar: false }
+    }
+
+    /// Kurztext für die Ausgabe (Terminal und Oberfläche).
+    pub fn text(&self) -> String {
+        match (&self.ergebnis, self.unklar) {
+            (Ok(()), _) => tr!("geschrieben und kontrolliert ✓"),
+            (Err(t), true) => tr!("⚠ Ergebnis unklar — geschrieben, aber nicht kontrollierbar: {t}. Den Wert noch einmal lesen.", t = t),
+            (Err(t), false) => tr!("nicht geschrieben: {t}", t = t),
+        }
+    }
+}
+
+/// Warum ein Schreibversuch nicht bestätigt ist.
+enum Schreibfehler {
+    /// Das Steuergerät hat das Schreiben abgelehnt (negative Antwort, Zeitüberschreitung beim Schreiben).
+    Abgelehnt(String),
+    /// Geschrieben, aber zur Kontrolle etwas anderes gelesen.
+    Kontrolle(String),
+    /// Geschrieben, aber das Kontroll-Lesen schlug fehl.
+    Unklar(String),
 }
 
 /// Kilometerstand-Kennungen: nie schreiben.
@@ -349,17 +377,11 @@ fn einstufen(g: &Geraet, did: u16, gesichert: &[u8], jetzt: Option<&[u8]>, vehic
     }
 }
 
-/// Passt die Sicherung zum angeschlossenen Auto? (Fahrgestellnummer, falls lesbar)
+/// Passt die Sicherung zum angeschlossenen Auto? Für das **Vergleichen** (nur
+/// lesen): Abbruch nur bei einer abweichenden VIN; fehlt eine Seite, geht es
+/// weiter. Das Schreiben prüft strenger (siehe [`zurueckschreiben`]).
 pub fn fahrzeug_pruefen(be: &Backend, s: &Sicherung) -> Result<()> {
-    if s.vehicle.len() != 17 {
-        return Ok(());
-    }
-    if let Some(vin) = crate::profil::quick_vin(be) {
-        if vin != s.vehicle {
-            anyhow::bail!(tr!("Die Sicherung gehört zu {a}, angeschlossen ist {b} — nichts geschrieben.", a = s.vehicle, b = vin));
-        }
-    }
-    Ok(())
+    crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(None, &s.vehicle).as_deref(), true)
 }
 
 /// Alle gesicherten Kennungen eines Steuergeräts mit dem Auto vergleichen (nur lesen).
@@ -395,81 +417,109 @@ pub fn pruefen(be: &Backend, g: &Geraet, vehicle: &str, mut fortschritt: impl Fn
 }
 
 /// Einen Wert schreiben und zur Kontrolle neu lesen. Fehlertext als String.
-fn schreiben_und_pruefen(v: &mut Verbindung, did: u16, gesichert: &[u8]) -> Result<(), String> {
-    v.schreiben(did, gesichert).map_err(|e| format!("{e:#}"))?;
+fn schreiben_und_pruefen(v: &mut Verbindung, did: u16, gesichert: &[u8]) -> Result<(), Schreibfehler> {
+    v.schreiben(did, gesichert).map_err(|e| Schreibfehler::Abgelehnt(format!("{e:#}")))?;
     match v.lesen(did) {
         Ok(d) if d == gesichert => Ok(()),
-        Ok(d) => Err(tr!("Kontrolle fehlgeschlagen: gelesen {a} statt {b}", a = crate::backup::hex(&d), b = crate::backup::hex(gesichert))),
-        Err(e) => Err(tr!("Kontroll-Lesen: {e}", e = format!("{e:#}"))),
+        Ok(d) => Err(Schreibfehler::Kontrolle(tr!("Kontrolle fehlgeschlagen: gelesen {a} statt {b}", a = crate::backup::hex(&d), b = crate::backup::hex(gesichert)))),
+        Err(e) => Err(Schreibfehler::Unklar(tr!("Kontroll-Lesen: {e}", e = format!("{e:#}")))),
     }
 }
 
-/// Die Kennungen `dids` aus der Sicherung ins Steuergerät schreiben.
-/// Jede wird vorher neu gelesen und geprüft (siehe Moduldoku), danach zur
-/// Kontrolle gelesen. Kennungen, die die Prüfung nicht bestehen, werden
-/// übersprungen (mit Grund im Ergebnis). Gibt `Err` nur zurück, wenn das
-/// Steuergerät gar nicht erreichbar ist.
-pub fn zurueckschreiben(be: &Backend, g: &Geraet, vehicle: &str, dids: &[u16]) -> Result<Vec<Geschrieben>> {
+/// Ergebnis von [`zurueckschreiben`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zurueckgeschrieben {
+    pub ergebnisse: Vec<Geschrieben>,
+    /// Sicherung der Werte, die vor dem Schreiben im Auto standen (zum Rückgängigmachen).
+    /// Wird **vor** dem ersten Schreiben angelegt; `None`, wenn nichts zu schreiben war.
+    pub sicherung: Option<PathBuf>,
+}
+
+/// Die Kennungen `dids` aus der Sicherung `s` ins Steuergerät `g` schreiben.
+///
+/// Ablauf: VIN abgleichen ([`crate::bindung`], `ohne_abgleich` nur für eine
+/// fehlende Seite) → Bordspannung → alle Kennungen lesen und einstufen →
+/// **die bisherigen Werte dauerhaft sichern** (schlägt das fehl: Abbruch, nichts
+/// geschrieben) → schreiben und zur Kontrolle lesen. Kennungen, die die Prüfung
+/// nicht bestehen, werden übersprungen (mit Grund im Ergebnis).
+pub fn zurueckschreiben(be: &Backend, s: &Sicherung, g: &Geraet, dids: &[u16], ohne_abgleich: bool) -> Result<Zurueckgeschrieben> {
+    let vehicle = s.vehicle.as_str();
+    crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(None, vehicle).as_deref(), ohne_abgleich)?;
     // Spannung am Anfang und — bei vielen Kennungen — zwischendurch prüfen
     let mut waechter = crate::spannung::Waechter::starten(be, crate::spannung::ist_motor(g.tp20, g.tx))?;
     let soll = g.schnappschuss();
     let login = crate::login::fuer(vehicle, login_id(g));
     let mut v = Verbindung::oeffnen(be, g)?;
-    let mut out = Vec::new();
-    let mut sitzung = false;
-    // Ergebnis des Logins: None = nicht versucht, Some(Ok) = angemeldet, Some(Err) = fehlgeschlagen
-    let mut anmeldung: Option<Result<(), String>> = None;
+    // 1. lesen und einstufen (noch nichts geschrieben)
+    let mut out: Vec<Geschrieben> = Vec::new();
+    let mut zu_schreiben: Vec<usize> = Vec::new();
     for &did in dids {
         let Some(gesichert) = soll.get(&did) else {
-            out.push(Geschrieben { did, vorher: Vec::new(), ergebnis: Err(tr!("nicht in der Sicherung")) });
+            out.push(Geschrieben::fehler(did, Vec::new(), tr!("nicht in der Sicherung")));
             continue;
         };
         let vorher = match v.lesen(did) {
             Ok(d) => d,
             Err(e) => {
-                out.push(Geschrieben { did, vorher: Vec::new(), ergebnis: Err(tr!("Lesen: {e}", e = format!("{e:#}"))) });
+                out.push(Geschrieben::fehler(did, Vec::new(), tr!("Lesen: {e}", e = format!("{e:#}"))));
                 continue;
             }
         };
-        let zustand = einstufen(g, did, gesichert, Some(&vorher), vehicle);
-        if zustand == Zustand::Gleich {
-            out.push(Geschrieben { did, vorher, ergebnis: Ok(()) });
-            continue;
-        }
-        if zustand != Zustand::Anders {
-            out.push(Geschrieben { did, vorher, ergebnis: Err(zustand.text()) });
-            continue;
-        }
-        if !sitzung {
-            if let Err(e) = v.schreibsitzung() {
-                out.push(Geschrieben { did, vorher, ergebnis: Err(format!("{e:#}")) });
-                break;
+        match einstufen(g, did, gesichert, Some(&vorher), vehicle) {
+            Zustand::Gleich => out.push(Geschrieben { did, vorher, ergebnis: Ok(()), unklar: false }),
+            Zustand::Anders => {
+                zu_schreiben.push(out.len());
+                out.push(Geschrieben { did, vorher, ergebnis: Err(tr!("nicht geschrieben")), unklar: false });
             }
-            sitzung = true;
-            // falls ein Login hinterlegt ist: einmal anmelden (die erweiterte Sitzung steht)
-            if let Some(m) = &login {
-                anmeldung = Some(v.anmelden(m).map_err(|e| format!("{e:#}")));
-            }
+            z => out.push(Geschrieben::fehler(did, vorher, z.text())),
         }
+    }
+    if zu_schreiben.is_empty() {
+        return Ok(Zurueckgeschrieben { ergebnisse: out, sicherung: None });
+    }
+    // 2. bisherige Werte dauerhaft sichern — ohne Sicherung kein Schreiben
+    let werte: Vec<(u16, Vec<u8>)> = zu_schreiben.iter().map(|&i| (out[i].did, out[i].vorher.clone())).collect();
+    let sicherung = vorher_sichern(vehicle, g, &werte).context(tr!("Die bisherigen Werte ließen sich nicht sichern — nichts geschrieben"))?;
+    // 3. schreiben
+    if let Err(e) = v.schreibsitzung() {
+        for &i in &zu_schreiben {
+            out[i].ergebnis = Err(format!("{e:#}"));
+        }
+        return Ok(Zurueckgeschrieben { ergebnisse: out, sicherung: Some(sicherung) });
+    }
+    // falls ein Login hinterlegt ist: einmal anmelden (die erweiterte Sitzung steht)
+    let anmeldung: Option<Result<(), String>> = login.as_ref().map(|m| v.anmelden(m).map_err(|e| format!("{e:#}")));
+    for (n, &i) in zu_schreiben.iter().enumerate() {
         if let Err(e) = waechter.vor_naechstem() {
-            out.push(Geschrieben { did, vorher, ergebnis: Err(format!("{e:#}")) });
+            for &k in &zu_schreiben[n..] {
+                out[k].ergebnis = Err(format!("{e:#}"));
+            }
             break;
         }
-        // erst schreiben; bei „Zugriff verweigert" ohne Login einen klaren Hinweis geben
-        let mut erg = schreiben_und_pruefen(&mut v, did, gesichert);
-        if erg.is_err() {
-            let t = erg.as_ref().err().cloned().unwrap_or_default();
-            if crate::login::ist_zugriff_verweigert(&t) {
-                erg = Err(match &anmeldung {
-                    None => tr!("abgelehnt — Login nötig; keiner hinterlegt (ecu-werkbank login …)"),
-                    Some(Err(le)) => tr!("abgelehnt — Login fehlgeschlagen: {le}", le = le),
-                    Some(Ok(())) => tr!("abgelehnt trotz Login — Level/Bytecode passen evtl. nicht ({t})", t = t),
-                });
-            }
-        }
-        out.push(Geschrieben { did, vorher, ergebnis: erg });
+        let did = out[i].did;
+        let (ergebnis, unklar) = schreiben_mit_hinweis(&mut v, did, &soll[&did], &anmeldung);
+        out[i].ergebnis = ergebnis;
+        out[i].unklar = unklar;
     }
-    Ok(out)
+    Ok(Zurueckgeschrieben { ergebnisse: out, sicherung: Some(sicherung) })
+}
+
+/// Schreiben, kontrollieren und bei „Zugriff verweigert“ einen klaren Hinweis zum Login geben.
+fn schreiben_mit_hinweis(v: &mut Verbindung, did: u16, wert: &[u8], anmeldung: &Option<Result<(), String>>) -> (Result<(), String>, bool) {
+    match schreiben_und_pruefen(v, did, wert) {
+        Ok(()) => (Ok(()), false),
+        Err(Schreibfehler::Unklar(t)) => (Err(t), true),
+        Err(Schreibfehler::Kontrolle(t)) => (Err(t), false),
+        Err(Schreibfehler::Abgelehnt(t)) if crate::login::ist_zugriff_verweigert(&t) => (
+            Err(match anmeldung {
+                None => tr!("abgelehnt — Login nötig; keiner hinterlegt (ecu-werkbank login …)"),
+                Some(Err(le)) => tr!("abgelehnt — Login fehlgeschlagen: {le}", le = le),
+                Some(Ok(())) => tr!("abgelehnt trotz Login — Level/Bytecode passen evtl. nicht ({t})", t = t),
+            }),
+            false,
+        ),
+        Err(Schreibfehler::Abgelehnt(t)) => (Err(tr!("vom Steuergerät abgelehnt: {t}", t = t)), false),
+    }
 }
 
 /// Unter welcher Kennung der Login gespeichert ist: TP-2.0-Adresse bzw. UDS-Anfrage-ID.
@@ -479,47 +529,42 @@ fn login_id(g: &Geraet) -> u16 {
 
 /// Sicherer Schreibtest: eine Kennung lesen und **mit genau diesem Inhalt**
 /// wieder schreiben (ändert faktisch nichts) — prüft, ob der Schreibweg
-/// funktioniert bzw. ob ein Login nötig ist. Schreibt nur, wenn `wirklich`.
-pub fn schreibtest(be: &Backend, g: &Geraet, vehicle: &str, did: u16, wirklich: bool) -> Result<Geschrieben> {
+/// funktioniert bzw. ob ein Login nötig ist. Schreibt nur, wenn `wirklich`,
+/// und dann mit denselben Schutzprüfungen wie [`zurueckschreiben`]: VIN-Abgleich,
+/// gesperrte Kennungen (Kilometerstand), Bordspannung, Sicherung des Werts.
+pub fn schreibtest(be: &Backend, s: &Sicherung, g: &Geraet, did: u16, wirklich: bool, ohne_abgleich: bool) -> Result<Geschrieben> {
+    let vehicle = s.vehicle.as_str();
+    if wirklich {
+        if gesperrt(g, did, vehicle) {
+            anyhow::bail!(tr!("Kennung {a} ist gesperrt (Kilometerstand) — nichts geschrieben.", a = format!("{did:#06X}")));
+        }
+        crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(None, vehicle).as_deref(), ohne_abgleich)?;
+        // vor dem Öffnen messen (Golf 6: OBD sperrt kurz den TP-2.0-Kanal des Motors)
+        crate::spannung::vor_dem_schreiben(be)?;
+    }
     let login = crate::login::fuer(vehicle, login_id(g));
     let mut v = Verbindung::oeffnen(be, g)?;
     let jetzt = v.lesen(did).map_err(|e| anyhow::anyhow!(tr!("Lesen: {e}", e = format!("{e:#}"))))?;
     if !wirklich {
-        return Ok(Geschrieben { did, vorher: jetzt, ergebnis: Ok(()) });
+        return Ok(Geschrieben { did, vorher: jetzt, ergebnis: Ok(()), unklar: false });
     }
+    vorher_sichern(vehicle, g, &[(did, jetzt.clone())]).context(tr!("Der bisherige Wert ließ sich nicht sichern — nichts geschrieben"))?;
     if let Err(e) = v.schreibsitzung() {
-        return Ok(Geschrieben { did, vorher: jetzt, ergebnis: Err(format!("{e:#}")) });
+        return Ok(Geschrieben::fehler(did, jetzt, format!("{e:#}")));
     }
-    let mut anmeldung: Option<Result<(), String>> = None;
-    if let Some(m) = &login {
-        anmeldung = Some(v.anmelden(m).map_err(|e| format!("{e:#}")));
-    }
-    let mut erg = schreiben_und_pruefen(&mut v, did, &jetzt);
-    if erg.is_err() {
-        let t = erg.as_ref().err().cloned().unwrap_or_default();
-        if crate::login::ist_zugriff_verweigert(&t) {
-            erg = Err(match &anmeldung {
-                None => tr!("abgelehnt — Login nötig; keiner hinterlegt (ecu-werkbank login …)"),
-                Some(Err(le)) => tr!("abgelehnt — Login fehlgeschlagen: {le}", le = le),
-                Some(Ok(())) => tr!("abgelehnt trotz Login — Level/Bytecode passen evtl. nicht ({t})", t = t),
-            });
-        }
-    }
-    Ok(Geschrieben { did, vorher: jetzt, ergebnis: erg })
+    let anmeldung = login.as_ref().map(|m| v.anmelden(m).map_err(|e| format!("{e:#}")));
+    let (ergebnis, unklar) = schreiben_mit_hinweis(&mut v, did, &jetzt, &anmeldung);
+    Ok(Geschrieben { did, vorher: jetzt, ergebnis, unklar })
 }
 
-/// Die Werte vor dem Zurückschreiben als eigene Sicherung ablegen
-/// (damit lässt sich das Zurückschreiben selbst rückgängig machen).
-pub fn vorher_sichern(vehicle: &str, g: &Geraet, ergebnis: &[Geschrieben]) -> Result<Option<PathBuf>> {
-    let kennungen: BTreeMap<String, String> = ergebnis
-        .iter()
-        .filter(|e| e.ergebnis.is_ok() && !e.vorher.is_empty() && g.kennungen.get(&format!("{:04X}", e.did)) != Some(&crate::backup::hex(&e.vorher)))
-        .map(|e| (format!("{:04X}", e.did), crate::backup::hex(&e.vorher)))
-        .collect();
+/// Die Werte vor dem Schreiben als eigene Sicherung ablegen (damit lässt sich
+/// das Schreiben rückgängig machen). Wird **vor** dem Senden aufgerufen.
+fn vorher_sichern(vehicle: &str, g: &Geraet, werte: &[(u16, Vec<u8>)]) -> Result<PathBuf> {
+    let kennungen: BTreeMap<String, String> = werte.iter().filter(|(_, w)| !w.is_empty()).map(|(d, w)| (format!("{d:04X}"), crate::backup::hex(w))).collect();
     if kennungen.is_empty() {
-        return Ok(None);
+        anyhow::bail!(tr!("keine lesbaren Werte zum Sichern"));
     }
-    let s = Sicherung {
+    let mut s = Sicherung {
         created: crate::report::now_local(),
         timestamp: crate::report::unix_now(),
         vehicle: vehicle.to_string(),
@@ -527,11 +572,13 @@ pub fn vorher_sichern(vehicle: &str, g: &Geraet, ergebnis: &[Geschrieben]) -> Re
         notiz: tr!("Werte vor dem Zurückschreiben ({a})", a = g.titel()),
     };
     // nicht über eine andere Sicherung derselben Sekunde schreiben
-    let mut s = s;
     while crate::ablage::existiert(ordner(vehicle).join(format!("{}.toml", s.timestamp))) {
         s.timestamp += 1;
     }
-    speichern(&s).map(Some)
+    let p = speichern(&s)?;
+    // wirklich da? (sonst gilt die Sicherung als fehlgeschlagen)
+    laden(&p).context(tr!("Sicherung kontrollieren"))?;
+    Ok(p)
 }
 
 /// Steuergerät in einer Sicherung finden: TP-2.0-Adresse (< 0x100) oder UDS-Request-ID.
@@ -546,6 +593,14 @@ pub fn geraet_finden(s: &Sicherung, id: u16) -> Option<&Geraet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sich(vehicle: &str, g: &Geraet) -> Sicherung {
+        Sicherung { created: String::new(), timestamp: 0, vehicle: vehicle.into(), geraete: vec![g.clone()], notiz: String::new() }
+    }
+
+    fn erg(z: Result<Zurueckgeschrieben>) -> Vec<Geschrieben> {
+        z.unwrap().ergebnisse
+    }
 
     #[test]
     fn demo_sichern_und_vergleichen() {
@@ -596,20 +651,21 @@ mod tests {
         let mut kennungen = BTreeMap::new();
         kennungen.insert(k.clone(), "ABCD".to_string()); // Auto steht auf 0000
         let g = Geraet { name: "Motor".into(), tx: 0x7E0, rx: 0x7E8, kennungen, tp20: None };
+        let s = sich("TEST", &g);
         // ohne Login: wird abgelehnt (Zugriff verweigert)
-        let r = zurueckschreiben(&be, &g, "TEST", &[did]).unwrap();
+        let r = erg(zurueckschreiben(&be, &s, &g, &[did], true));
         assert!(r[0].ergebnis.as_ref().err().unwrap().contains("Login"), "{r:?}");
         // mit hinterlegtem SA2-Login: klappt
         let bytecode = crate::backup::hex(&crate::sim::DEMO_SA2);
         crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode }).unwrap();
-        let r = zurueckschreiben(&be, &g, "TEST", &[did]).unwrap();
+        let r = erg(zurueckschreiben(&be, &s, &g, &[did], true));
         assert_eq!(r[0].ergebnis, Ok(()), "{r:?}");
         let p = pruefen(&be, &g, "TEST", |_, _| {}).unwrap();
         assert_eq!(p[0].zustand, Zustand::Gleich);
         // falscher Bytecode: Login scheitert, Schreiben wird abgelehnt
         crate::sim::reset();
         crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode: "68 02 4C".into() }).unwrap();
-        let r = zurueckschreiben(&be, &g, "TEST", &[did]).unwrap();
+        let r = erg(zurueckschreiben(&be, &s, &g, &[did], true));
         assert!(r[0].ergebnis.is_err(), "{r:?}");
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&dir);
@@ -629,16 +685,18 @@ mod tests {
         kennungen.insert(k.clone(), "1234".to_string()); // gesichert: 0x1234
         kennungen.insert("2203".into(), "5ED0".into()); // km — gesperrt
         let g = Geraet { name: "Motor".into(), tx: 0x7E0, rx: 0x7E8, kennungen, tp20: None };
+        let s = sich("TEST", &g);
         let p = pruefen(&be, &g, "TEST", |_, _| {}).unwrap();
         assert_eq!(p.iter().find(|x| x.did == did).unwrap().zustand, Zustand::Anders);
         assert_eq!(p.iter().find(|x| x.did == 0x2203).unwrap().zustand, Zustand::Gesperrt);
-        let r = zurueckschreiben(&be, &g, "TEST", &[did, 0x2203]).unwrap();
+        let z = zurueckschreiben(&be, &s, &g, &[did, 0x2203], true).unwrap();
+        let r = z.ergebnisse.clone();
         assert_eq!(r[0].ergebnis, Ok(()), "{r:?}");
         assert!(r[1].ergebnis.is_err());
         // Kontrolle und Sicherung des alten Werts
         let p = pruefen(&be, &g, "TEST", |_, _| {}).unwrap();
         assert_eq!(p.iter().find(|x| x.did == did).unwrap().zustand, Zustand::Gleich);
-        let vorher = vorher_sichern("TEST", &g, &r).unwrap().expect("alter Wert gesichert");
+        let vorher = z.sicherung.expect("alter Wert vor dem Schreiben gesichert");
         let alt = laden(&vorher).unwrap();
         assert!(!alt.vollstaendig());
         assert_eq!(alt.geraete[0].kennungen.len(), 1);
@@ -646,7 +704,7 @@ mod tests {
         // falsche Länge wird nicht geschrieben
         let mut g2 = g.clone();
         g2.kennungen.insert(k.clone(), "123456".into());
-        let r = zurueckschreiben(&be, &g2, "TEST", &[did]).unwrap();
+        let r = erg(zurueckschreiben(&be, &sich("TEST", &g2), &g2, &[did], true));
         assert!(r[0].ergebnis.is_err());
         // TP 2.0: Codierung (0x0600) zurückschreiben
         crate::sim::set_modell(crate::sim::Modell::Golf6);
@@ -658,13 +716,64 @@ mod tests {
         let mut b = crate::backup::parse_hex(&orig).unwrap();
         b[0] ^= 0x01;
         t2.kennungen.insert("0600".into(), crate::backup::hex(&b));
-        let r = zurueckschreiben(&be, &t2, "TEST", &[0x0600]);
-        let r2 = zurueckschreiben(&be, &t, "TEST", &[0x0600]); // wieder zurück
+        let r = zurueckschreiben(&be, &sich("TEST", &t2), &t2, &[0x0600], true);
+        let r2 = zurueckschreiben(&be, &sich("TEST", &t), &t, &[0x0600], true); // wieder zurück
         crate::sim::set_modell(crate::sim::Modell::Demo);
-        assert_eq!(r.unwrap()[0].ergebnis, Ok(()));
-        assert_eq!(r2.unwrap()[0].ergebnis, Ok(()));
+        assert_eq!(r.unwrap().ergebnisse[0].ergebnis, Ok(()));
+        assert_eq!(r2.unwrap().ergebnisse[0].ergebnis, Ok(()));
         crate::sim::reset();
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abgelehnt_heisst_nichts_gesendet() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-anp-sperre-{}", std::process::id()));
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        crate::sim::reset();
+        let be = Backend::Demo;
+        let did = crate::sim::DEMO_SERVICE_DID;
+        let mut kennungen = BTreeMap::new();
+        kennungen.insert(format!("{did:04X}"), "1234".to_string());
+        kennungen.insert("2203".into(), "5ED0".into());
+        let g = Geraet { name: "Motor".into(), tx: 0x7E0, rx: 0x7E8, kennungen, tp20: None };
+        let n0 = crate::sim::schreibanfragen();
+        // Schreibtest auf den Kilometerstand: gesperrt
+        let e = schreibtest(&be, &sich("TEST", &g), &g, 0x2203, true, true).unwrap_err();
+        assert!(e.to_string().contains("gesperrt"), "{e:#}");
+        // Sicherung ohne VIN, ohne Bestätigung: nicht prüfbar → nichts
+        let e = schreibtest(&be, &sich("TEST", &g), &g, did, true, false).unwrap_err();
+        assert!(crate::bindung::ist_nicht_pruefbar(&e), "{e:#}");
+        let e = zurueckschreiben(&be, &sich("TEST", &g), &g, &[did], false).unwrap_err();
+        assert!(crate::bindung::ist_nicht_pruefbar(&e), "{e:#}");
+        // falsches Auto (Sicherung einer anderen VIN): nie
+        let fremd = "WVWZZZ1KZAW999999";
+        assert!(zurueckschreiben(&be, &sich(fremd, &g), &g, &[did], true).is_err());
+        assert!(schreibtest(&be, &sich(fremd, &g), &g, did, true, true).is_err());
+        // Bordspannung zu niedrig
+        crate::sim::set_muster(crate::sim::Param::Spannung, Some(crate::control::Muster::Halten(11.2)));
+        let e = schreibtest(&be, &sich("TEST", &g), &g, did, true, true).unwrap_err();
+        assert!(e.to_string().contains("11.20"), "{e:#}");
+        assert!(zurueckschreiben(&be, &sich("TEST", &g), &g, &[did], true).is_err());
+        crate::sim::set_muster(crate::sim::Param::Spannung, None);
+        assert_eq!(crate::sim::schreibanfragen(), n0, "keine Schreibanfrage gesendet");
+        // mit passender VIN und genug Spannung: Schreibtest schreibt genau einmal und sichert vorher
+        let ok = schreibtest(&be, &sich(crate::sim::vin(), &g), &g, did, true, false).unwrap();
+        assert_eq!(ok.ergebnis, Ok(()), "{ok:?}");
+        assert_eq!(crate::sim::schreibanfragen(), n0 + 1);
+        assert!(liste(crate::sim::vin()).iter().any(|(_, s)| !s.vollstaendig()), "Wert vorher gesichert");
+        crate::sim::reset();
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ausgabe_unterscheidet_abgelehnt_und_unklar() {
+        let a = Geschrieben { did: 1, vorher: vec![], ergebnis: Err("NRC 0x22".into()), unklar: false };
+        let u = Geschrieben { did: 1, vorher: vec![], ergebnis: Err("Timeout".into()), unklar: true };
+        assert!(a.text().contains("nicht geschrieben"));
+        assert!(u.text().contains("unklar") && !u.text().contains("nicht geschrieben"));
     }
 }

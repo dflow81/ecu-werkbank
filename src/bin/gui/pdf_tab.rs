@@ -16,7 +16,9 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let voll = self.voll_scan;
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Diagnosebericht")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::report::scan_opts(&be, &db, true, voll, |p| {
                 let _ = tx.send(PdfMsg::Progress(p.to_string()));

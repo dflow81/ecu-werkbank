@@ -29,7 +29,7 @@ enum AnpMsg {
     Text(String),
     Fertig(Result<PathBuf, String>),
     Geprueft(Result<Vec<anpassung::Punkt>, String>),
-    Geschrieben(Result<(Vec<anpassung::Geschrieben>, Option<PathBuf>), String>),
+    Geschrieben(Result<anpassung::Zurueckgeschrieben, String>),
 }
 
 pub struct State {
@@ -69,12 +69,27 @@ pub struct State {
     anp_punkte: Option<Vec<anpassung::Punkt>>,
     anp_haken: std::collections::BTreeSet<u16>,
     anp_ok: bool,
+    /// ausdrücklich: auch schreiben, wenn die VIN nicht abgeglichen werden kann
+    anp_ohne_abgleich: bool,
     /// Namen der Kennungen: Eingaben, „nur ohne Namen“
     anp_namen: std::collections::BTreeMap<String, String>,
     anp_nur_leer: bool,
     anp_erg: Vec<String>,
     anp_login_bc: String,
     anp_login_level: String,
+}
+
+impl State {
+    /// Laufende Abfragen verwerfen (Fahrzeug/Verbindung gewechselt); Rekorder anhalten.
+    /// Gibt die Anzahl verworfener Abfragen zurück.
+    pub(super) fn verwerfen(&mut self) -> usize {
+        let mut n = usize::from(self.job.take().is_some()) + usize::from(self.anp_job.take().is_some());
+        if self.rk_job.take().is_some() {
+            self.rk_stop.store(true, Ordering::Relaxed);
+            n += 1;
+        }
+        n
+    }
 }
 
 impl Default for State {
@@ -113,6 +128,7 @@ impl Default for State {
             anp_punkte: None,
             anp_haken: Default::default(),
             anp_ok: false,
+            anp_ohne_abgleich: false,
             anp_namen: Default::default(),
             anp_nur_leer: false,
             anp_erg: Vec::new(),
@@ -204,7 +220,11 @@ impl App {
     fn mc_start(&mut self, text: String, f: impl FnOnce(ecu_werkbank::transport::Backend, mpsc::Sender<Msg>) + Send + 'static) {
         let be = self.backend();
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || f(be, tx));
+        let Some(sperre) = self.bus_belegen(text.clone()) else { return };
+        std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
+            f(be, tx)
+        });
         self.motor.job = Some(rx);
         self.motor.job_text = text.clone();
         self.status = text;
@@ -444,7 +464,9 @@ impl App {
                     let g = grenzen.clone().unwrap_or_default();
                     let be = self.backend();
                     let (tx, rx) = mpsc::channel();
+                    let Some(sperre) = self.bus_belegen(tr!("Ereignis-Rekorder")) else { return };
                     std::thread::spawn(move || {
+                        let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                         let t2 = tx.clone();
                         let r = rekorder::laufen(&be, &bloecke, &g, vor, nach, &ordner, &stop, &merken, |m| {
                             let _ = t2.send(RkMsg::M(m));
@@ -509,19 +531,20 @@ impl App {
                         self.motor.anp_punkte = None;
                         self.motor.anp_haken.clear();
                         self.motor.anp_ok = false;
+                        self.motor.anp_ohne_abgleich = false;
                         self.motor.anp_liste = None;
                         match r {
-                            Ok((erg, vorher)) => {
+                            Ok(z) => {
+                                let erg = &z.ergebnisse;
                                 let ok = erg.iter().filter(|e| e.ergebnis.is_ok()).count();
-                                self.status = tr!("Anpassungen: {a} von {b} zurückgeschrieben", a = ok, b = erg.len());
-                                self.motor.anp_erg = erg
-                                    .iter()
-                                    .map(|e| match &e.ergebnis {
-                                        Ok(()) => tr!("{a}  geschrieben und kontrolliert ✓", a = format!("{:#06X}", e.did)),
-                                        Err(t) => tr!("{a}  nicht geschrieben: {b}", a = format!("{:#06X}", e.did), b = t),
-                                    })
-                                    .collect();
-                                if let Some(p) = vorher {
+                                let unklar = erg.iter().filter(|e| e.unklar).count();
+                                self.status = if unklar > 0 {
+                                    tr!("Anpassungen: {a} von {b} zurückgeschrieben, {c} unklar — bitte neu vergleichen", a = ok, b = erg.len(), c = unklar)
+                                } else {
+                                    tr!("Anpassungen: {a} von {b} zurückgeschrieben", a = ok, b = erg.len())
+                                };
+                                self.motor.anp_erg = erg.iter().map(|e| format!("{:#06X}  {}", e.did, e.text())).collect();
+                                if let Some(p) = &z.sicherung {
                                     self.motor.anp_erg.push(tr!("Die Werte davor sind gesichert (zum Rückgängigmachen oben als Sicherung wählbar): {a}", a = p.display()));
                                 }
                             }
@@ -556,7 +579,9 @@ impl App {
                 let labels_dir = self.labels_dir.clone();
                 let aktiv = self.active_vehicle.clone();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Anpassungen sichern")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = ecu_werkbank::labels::LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     // Fahrzeug: gewähltes, sonst über die VIN
                     let vin = if aktiv.is_none() { ecu_werkbank::profil::quick_vin(&be) } else { None };
@@ -764,7 +789,15 @@ impl App {
         if ui.add_enabled(!busy, egui::Button::new(tr!("🔍 Mit dem Auto vergleichen (nur lesen)"))).clicked() {
             let (tx, rx) = mpsc::channel();
             let s = s.clone();
+            let sperre = match ecu_werkbank::bussperre::belegen(&be, &tr!("Anpassungen vergleichen")) {
+                Ok(x) => x,
+                Err(e) => {
+                    m.anp_erg = vec![format!("{e:#}")];
+                    return;
+                }
+            };
             std::thread::spawn(move || {
+                let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                 let t2 = tx.clone();
                 let r = anpassung::fahrzeug_pruefen(&be, &s)
                     .and_then(|_| anpassung::pruefen(&be, &g, &s.vehicle, |i, n| {
@@ -803,16 +836,23 @@ impl App {
             m.anp_haken = punkte.iter().filter(|p| p.zustand == anpassung::Zustand::Anders).map(|p| p.did).collect();
         }
         ui.checkbox(&mut m.anp_ok, tr!("Ich will die angehakten Werte wirklich ins Steuergerät schreiben."));
+        ui.checkbox(&mut m.anp_ohne_abgleich, tr!("Auch ohne VIN-Abgleich schreiben (nur wenn die Sicherung keine VIN hat oder die VIN nicht lesbar ist — bei einer anderen VIN wird nie geschrieben)"));
         let n = m.anp_haken.len();
         if ui.add_enabled(!busy && m.anp_ok && n > 0, egui::Button::new(tr!("✍ {n} Wert(e) zurückschreiben", n = n))).clicked() {
             let (tx, rx) = mpsc::channel();
             let s = s.clone();
             let dids: Vec<u16> = m.anp_haken.iter().copied().collect();
+            let ohne = m.anp_ohne_abgleich;
+            let sperre = match ecu_werkbank::bussperre::belegen(&be, &tr!("Anpassungen zurückschreiben")) {
+                Ok(x) => x,
+                Err(e) => {
+                    m.anp_erg = vec![format!("{e:#}")];
+                    return;
+                }
+            };
             std::thread::spawn(move || {
-                let r = anpassung::fahrzeug_pruefen(&be, &s)
-                    .and_then(|_| anpassung::zurueckschreiben(&be, &g, &s.vehicle, &dids))
-                    .and_then(|erg| anpassung::vorher_sichern(&s.vehicle, &g, &erg).map(|p| (erg, p)))
-                    .map_err(|e| format!("{e:#}"));
+                let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
+                let r = anpassung::zurueckschreiben(&be, &s, &g, &dids, ohne).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(AnpMsg::Geschrieben(r));
             });
             m.anp_job = Some(rx);

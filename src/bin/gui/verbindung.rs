@@ -55,7 +55,9 @@ impl App {
         let be = self.backend();
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Kaufcheck")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::usedcar::run(&be, &db, |p| {
                 let _ = tx.send(KcMsg::Progress(p.to_string()));
@@ -149,7 +151,9 @@ impl App {
                 let be = self.backend();
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Andere Marken: Steuergeräte suchen")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let res = ecu_werkbank::fremd::scan(&be, &db, |p| {
                         let _ = tx.send(FmMsg::Progress(p.to_string()));
@@ -330,7 +334,9 @@ impl App {
         let be = self.backend();
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
+        let Some(sperre) = self.bus_belegen(tr!("Reparatur-Scan")) else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let r = ecu_werkbank::report::scan(&be, &db, true, |_| {}).map(|r| {
                 // nach der Reparatur: welche Abgas-Tests sind noch offen? (für den Bericht)

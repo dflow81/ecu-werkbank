@@ -59,20 +59,28 @@ pub fn local_ip() -> String {
         .unwrap_or_else(|_| "127.0.0.1".into())
 }
 
-fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+/// Titel der Handy-Seite: standardmäßig neutral. Kennzeichen/VIN nur, wenn
+/// der Nutzer es ausdrücklich eingeschaltet hat (die Seite ist im WLAN erreichbar).
+pub fn titel(fahrzeug: Option<&crate::vehicle::Vehicle>, fahrzeug_zeigen: bool) -> String {
+    match fahrzeug {
+        Some(v) if fahrzeug_zeigen => v.label(),
+        _ => "ECUWerkbank".into(),
+    }
 }
 
+/// Daten als JSON (sauber maskiert, auch Zeilenumbrüche und Steuerzeichen).
 fn json(d: &LiveData) -> String {
-    let tiles: Vec<String> = d
+    let tiles: Vec<serde_json::Value> = d
         .tiles
         .iter()
         .map(|t| {
-            let v = t.value.map(|v| format!("{v:.1}")).unwrap_or_else(|| "null".into());
-            format!("{{\"name\":\"{}\",\"unit\":\"{}\",\"value\":{v},\"state\":\"{}\"}}", esc(&t.name), esc(&t.unit), esc(&t.state))
+            // nur bekannte Zustände (werden im Browser zur CSS-Klasse)
+            let state = if matches!(t.state.as_str(), "gut" | "hinweis" | "warnung") { t.state.as_str() } else { "" };
+            let value = t.value.filter(|v| v.is_finite()).map(|v| (v * 10.0).round() / 10.0);
+            serde_json::json!({ "name": t.name, "unit": t.unit, "value": value, "state": state })
         })
         .collect();
-    format!("{{\"title\":\"{}\",\"alarm\":\"{}\",\"tiles\":[{}]}}", esc(&d.title), esc(&d.alarm), tiles.join(","))
+    serde_json::json!({ "title": d.title, "alarm": d.alarm, "tiles": tiles }).to_string()
 }
 
 const PAGE: &str = r#"<!doctype html><html lang="@LANG@"><head><meta charset="utf-8">
@@ -91,7 +99,9 @@ h1{font-size:16px;font-weight:600;margin:12px 16px;color:#9cf}
 async function tick(){try{const r=await fetch('api',{cache:'no-store'});const d=await r.json();
 document.getElementById('h').textContent=d.title||'ecu-werkbank';
 const a=document.getElementById('alarm');a.style.display=d.alarm?'block':'none';a.textContent=d.alarm;
-document.getElementById('g').innerHTML=d.tiles.map(t=>`<div class="t ${t.state}"><div class="n">${t.name}</div><div class="v">${t.value===null?'—':t.value.toLocaleString('@LOCALE@')}<span class="u">${t.unit}</span></div></div>`).join('');
+const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+document.getElementById('g').replaceChildren(...d.tiles.map(t=>{const k=el('div','t');if(['gut','hinweis','warnung'].includes(t.state))k.classList.add(t.state);
+k.append(el('div','n',t.name));const v=el('div','v',t.value===null?'—':t.value.toLocaleString('@LOCALE@'));v.append(el('span','u',t.unit));k.append(v);return k;}));
 document.getElementById('s').textContent='@AKTUALISIERT@ '+new Date().toLocaleTimeString('@LOCALE@');}catch(e){document.getElementById('s').textContent='@KEINE@';}}
 setInterval(tick,500);tick();
 </script></body></html>"#;
@@ -196,5 +206,27 @@ mod tests {
         let j = get(&format!("/{schluessel}/api"));
         assert!(j.contains("\"value\":812.5") && j.contains("\"title\":\"B XY 123\""), "{j}");
         srv.stop();
+    }
+
+    #[test]
+    fn namen_kommen_als_text_an() {
+        let d = LiveData {
+            title: "ECUWerkbank".into(),
+            tiles: vec![Tile { name: "<img src=x onerror=alert(1)> \"Druck\"\nzwei".into(), unit: "</span>".into(), value: Some(f64::NAN), state: "x onclick".into() }],
+            alarm: "a\tb".into(),
+        };
+        let j: serde_json::Value = serde_json::from_str(&json(&d)).expect("gültiges JSON");
+        assert_eq!(j["tiles"][0]["name"], "<img src=x onerror=alert(1)> \"Druck\"\nzwei");
+        assert_eq!(j["tiles"][0]["state"], "", "unbekannter Zustand wird keine CSS-Klasse");
+        assert!(j["tiles"][0]["value"].is_null());
+        assert!(!PAGE.contains("innerHTML"), "Werte nie als HTML einsetzen");
+    }
+
+    #[test]
+    fn titel_ist_neutral_ausser_freigegeben() {
+        let v = crate::vehicle::Vehicle { kennzeichen: "T-ST 1".into(), ..Default::default() };
+        assert_eq!(titel(Some(&v), false), "ECUWerkbank");
+        assert_eq!(titel(None, true), "ECUWerkbank");
+        assert!(titel(Some(&v), true).contains("T-ST 1"));
     }
 }

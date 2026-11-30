@@ -529,7 +529,7 @@ impl App {
         if self.web_server.is_none() {
             return;
         }
-        let title = self.active_vehicle.as_deref().and_then(ecu_werkbank::vehicle::load).map(|v| v.label()).unwrap_or_else(|| "ECUWerkbank".into());
+        let title = ecu_werkbank::web::titel(self.active_vehicle.as_deref().and_then(ecu_werkbank::vehicle::load).as_ref(), self.web_fahrzeug_zeigen);
         let tiles = self
             .scope_series
             .iter()
@@ -688,6 +688,13 @@ impl App {
                 if ui.small_button(tr!("▦ QR-Code")).on_hover_text(tr!("Adresse als QR-Code zum Scannen mit dem Handy")).clicked() {
                     self.web_qr = !self.web_qr;
                 }
+                if ui
+                    .checkbox(&mut self.web_fahrzeug_zeigen, tr!("Kennzeichen/VIN zeigen"))
+                    .on_hover_text(tr!("Zeigt Kennzeichen bzw. VIN im Titel der Handy-Seite. Aus: neutraler Titel „ECUWerkbank“ — die Seite ist im ganzen WLAN erreichbar (mit Schlüssel in der Adresse)."))
+                    .changed()
+                {
+                    self.web_update();
+                }
             }
             if let (true, Some(srv)) = (self.web_qr, &self.web_server) {
                 let url = srv.url.clone();
@@ -782,7 +789,14 @@ impl App {
                 ui.label(tr!("Block"));
                 ui.add_sized([34.0, 20.0], egui::TextEdit::singleline(&mut self.scope_add_kwp_block));
                 // bekannte Blöcke dieses Steuergeräts (eigene Texte, Fahrzeug-Datenbank über die Teilenummer)
-                egui::ComboBox::from_id_source("scope_kwp_block").selected_text("▾").width(24.0).show_ui(ui, |ui| {
+                // eigene Aufklappliste statt ComboBox: die schließt bei jedem Klick, auch ins Suchfeld
+                let knopf = ui.button("▾").on_hover_text(tr!("Bekannte Messwertblöcke mit Namen"));
+                let popup_id = ui.make_persistent_id("scope_kwp_block");
+                if knopf.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                }
+                let frisch = knopf.clicked();
+                egui::popup::popup_below_widget(ui, popup_id, &knopf, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                     ui.set_min_width(320.0);
                     let Some(a) = akt else {
                         ui.weak(tr!("Erst ein Steuergerät wählen."));
@@ -807,7 +821,10 @@ impl App {
                     if liste.is_empty() {
                         ui.weak(tr!("Zu diesem Steuergerät sind keine Blocktexte bekannt — Block von Hand eintragen. Eigene Texte: im TP-2.0-Reiter mit ✏."));
                     } else {
-                        ui.add(egui::TextEdit::singleline(&mut self.scope_block_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                        let feld = ui.add(egui::TextEdit::singleline(&mut self.scope_block_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                        if frisch {
+                            feld.request_focus();
+                        }
                     }
                     let suche = self.scope_block_suche.trim().to_lowercase();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -818,12 +835,11 @@ impl App {
                             }
                             if ui.selectable_label(self.scope_add_kwp_block.trim() == b.to_string(), zeile).clicked() {
                                 self.scope_add_kwp_block = b.to_string();
+                                ui.memory_mut(|m| m.close_popup());
                             }
                         }
                     });
-                })
-                .response
-                .on_hover_text(tr!("Bekannte Messwertblöcke mit Namen"));
+                });
                 if ui.button(tr!("hinzufügen")).clicked() {
                     self.scope_add_kwp_block_series();
                 }
@@ -834,7 +850,14 @@ impl App {
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_rx));
                 // bekannte DIDs dieses Steuergeräts (eigene Namen, Labels, Fahrzeug-Datenbank)
-                egui::ComboBox::from_id_source("scope_did_liste").selected_text("▾").width(24.0).show_ui(ui, |ui| {
+                // eigene Aufklappliste statt ComboBox: die schließt bei jedem Klick, auch ins Suchfeld
+                let knopf = ui.button("▾").on_hover_text(tr!("Bekannte Kennungen (DIDs) mit Namen"));
+                let popup_id = ui.make_persistent_id("scope_did_liste");
+                if knopf.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                }
+                let frisch = knopf.clicked();
+                egui::popup::popup_below_widget(ui, popup_id, &knopf, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                     ui.set_min_width(320.0);
                     let Some(tx) = parse_hex(&self.scope_tx) else {
                         ui.weak(tr!("Erst die Anfrage-ID (TX) eintragen, z. B. 0x7E0."));
@@ -844,7 +867,10 @@ impl App {
                     if liste.is_empty() {
                         ui.weak(tr!("Zu {a} sind keine Kennungen mit Namen bekannt — DID von Hand eintragen. Eigene Namen: Fahrzeug-Datenbank → Eigene Texte → Kennungs-Namen.", a = format!("{tx:#05x}")));
                     } else {
-                        ui.add(egui::TextEdit::singleline(&mut self.scope_did_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                        let feld = ui.add(egui::TextEdit::singleline(&mut self.scope_did_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
+                        if frisch {
+                            feld.request_focus();
+                        }
                     }
                     let suche = self.scope_did_suche.trim().to_lowercase();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -855,15 +881,14 @@ impl App {
                             }
                             if ui.selectable_label(parse_hex(&self.scope_did) == Some(did), zeile).clicked() {
                                 self.scope_did = format!("{did:#06x}");
+                                ui.memory_mut(|m| m.close_popup());
                                 if parse_hex(&self.scope_rx).is_none() {
                                     self.scope_rx = format!("{:#05x}", ecu_werkbank::uds::antwort_id(tx));
                                 }
                             }
                         }
                     });
-                })
-                .response
-                .on_hover_text(tr!("Bekannte Kennungen (DIDs) mit Namen"));
+                });
                 if ui.button(tr!("hinzufügen")).clicked() {
                     match (parse_hex(&self.scope_did), parse_hex(&self.scope_tx), parse_hex(&self.scope_rx)) {
                         (Some(did), Some(tx), Some(rx)) => {

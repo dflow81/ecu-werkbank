@@ -2,6 +2,44 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Sicherer schreiben
+- **Codierung zurückschreiben** (Terminal und GUI) prüft vorher VIN und Teilenummer gegen die
+  Sicherung. Bei einer Abweichung wird nie geschrieben. Fehlt eine Seite (Sicherung ohne VIN,
+  VIN nicht lesbar), geht es nur ausdrücklich: `--ohne-abgleich` bzw. Haken in der GUI.
+  Dieselbe Regel gilt für `anpassung-zurueck` und `anpassung-schreibtest`.
+- **Anpassungen:** Die bisherigen Werte werden jetzt **vor** dem ersten Schreiben dauerhaft
+  gesichert. Klappt das nicht, wird nichts geschrieben. Die Ausgabe unterscheidet „vom
+  Steuergerät abgelehnt“ und „Ergebnis unklar“ (geschrieben, aber Kontroll-Lesen fehlgeschlagen).
+- **Schreibtest** (`anpassung-schreibtest`) mit denselben Schutzprüfungen wie das
+  Zurückschreiben: gesperrte Kennungen (Kilometerstand), Bordspannung, VIN, Sicherung vorher.
+- **Ein Auftrag je Adapter:** Laufen zwei Abfragen auf demselben Adapter (z. B. Suchlauf und
+  Messwertblöcke, oder die automatische Erkennung), bekommt die zweite eine klare Meldung,
+  statt dazwischenzufunken. Nach einem Wechsel von Fahrzeug oder Verbindung werden alte
+  Ergebnisse verworfen.
+
+### Datensicherung
+- Das ZIP enthält jetzt eine stimmige Kopie der ganzen Fahrzeug-Datenbank, also auch
+  **importierte Diagnosequellen** (ODX/PDX, Textkataloge, DBC). Enthält sie lokale Quellen,
+  steht im ZIP ein Hinweis „nicht weitergeben“. Ältere Sicherungen lassen sich weiter einspielen.
+- Vor dem Einspielen wird das ZIP ganz geprüft (Inhaltsverzeichnis, Größen, Prüfsummen).
+  Eine beschädigte Sicherung bricht mit einer verständlichen Meldung ab, ohne etwas zu übernehmen.
+
+### Behoben
+- Plugins im Datenordner wurden beim Umstieg auf die Ablage verschoben und dann nicht mehr
+  gefunden. Die Ablage übernimmt jetzt nur bekannte Datenpfade. Schon verschobene Plugins werden
+  einmalig aus `vor-datenbank/` zurückgeholt. Nicht lesbare Dateien bleiben liegen.
+- Plugins: Dateien, die per symbolischem Link aus dem Plugin-Ordner hinauszeigen, werden abgelehnt.
+- Handy-Anzeige: neutraler Titel statt Kennzeichen/VIN (einschaltbar). Namen und Einheiten
+  erscheinen nur als Text.
+- REST-Schnittstelle: Lokale Quellen erscheinen in keiner Abfrage mehr. Das gilt auch für
+  CAN-Signale, die Listen eines Steuergeräts und den Hersteller zur VIN.
+
+### Entwicklung
+- CI prüft jetzt auch Windows: clippy für das Windows-Ziel (inkl. J2534) und alle Tests auf
+  einem Windows-Rechner.
+
 ## 1.3.0 — 29.11.2026
 
 ### Neu

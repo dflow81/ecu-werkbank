@@ -132,6 +132,8 @@ fn seriell() -> Vec<Adapter> {
 
 /// IPv4-Adressen je Netzwerkkarte.
 fn ipv4_adressen() -> Vec<(String, std::net::Ipv4Addr)> {
+    // ohne Unix (Windows): keine Abfrage der Netzwerkkarten, die Liste bleibt leer
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut v = Vec::new();
     #[cfg(unix)]
     // SAFETY: wie in autoerkennung::rundruf_adressen — Liste bis freeifaddrs gültig.

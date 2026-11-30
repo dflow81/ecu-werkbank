@@ -511,6 +511,11 @@ struct App {
     web_server: Option<ecu_werkbank::web::Server>,
     /// QR-Code der Handy-Adresse anzeigen
     web_qr: bool,
+    /// Handy-Anzeige: Kennzeichen/VIN im Titel zeigen (ausdrücklich, Standard: aus)
+    web_fahrzeug_zeigen: bool,
+    /// Stand „Verbindung + Fahrzeug“ (siehe hintergrund.rs: verbindung_nr)
+    verbindung_nr: u64,
+    verbindung_fp: String,
     web_data: ecu_werkbank::web::Shared,
 
     // (3) Service: Routine / Stellglied
@@ -704,6 +709,8 @@ struct App {
     bk_sel: Option<usize>,
     bk_cmp: Option<usize>,
     bk_confirm: Option<usize>,
+    /// Zurückschreiben ausdrücklich ohne VIN-/Teilenummer-Abgleich (nur wenn eine Seite fehlt)
+    bk_ohne_abgleich: bool,
 
     // Label-Editor
     /// Offener Eintrag im Label-Editor: None = keiner, Some(None) = neu, Some(Some(id)) = gespeichert
@@ -997,6 +1004,7 @@ impl eframe::App for App {
             egui::Visuals::light()
         });
 
+        let stand_vorher = (self.backend().describe(), self.active_vehicle.clone());
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -1184,6 +1192,10 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
+        // Verbindung oder Fahrzeug vom Nutzer umgestellt: laufende Abfragen gehören zum alten Stand
+        if (self.backend().describe(), self.active_vehicle.clone()) != stand_vorher {
+            self.auftraege_verwerfen();
+        }
 
         // (b) Modul-Seitenleiste — nur dort, wo Steuergeräte gewählt werden
         if matches!(self.tab, Tab::Codierung) {

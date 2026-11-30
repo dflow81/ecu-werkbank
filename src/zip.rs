@@ -146,53 +146,109 @@ fn ziel_sicher(dest: &Path, name: &str) -> Option<std::path::PathBuf> {
     (p.starts_with(dest)).then_some(p)
 }
 
-/// Ein (mit [`zip_dir`]) erzeugtes ZIP nach `dest` entpacken. Unterstützt nur
-/// „stored“ (ohne Kompression) — genau das, was dieses Modul schreibt.
-/// Gibt die geschriebenen relativen Pfade zurück. `ueberschreiben=false`
-/// bricht ab, wenn eine Zieldatei schon existiert.
-pub fn unzip_to(zip: &Path, dest: &Path, ueberschreiben: bool) -> Result<Vec<String>> {
-    let data = std::fs::read(zip).with_context(|| format!("Lesen: {}", zip.display()))?;
-    let mut i = 0usize;
-    let mut geschrieben = Vec::new();
-    let rd_u16 = |d: &[u8], o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
-    let rd_u32 = |d: &[u8], o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
-    while i + 4 <= data.len() {
-        let sig = rd_u32(&data, i);
-        if sig != 0x0403_4b50 {
-            break; // ab hier kommt das Central Directory
+/// Ein geprüfter Eintrag eines ZIP (Name und Lage der Daten in der Datei).
+struct Eintrag {
+    name: String,
+    start: usize,
+    laenge: usize,
+}
+
+/// ZIP vollständig prüfen, **bevor** etwas entpackt wird: Inhaltsverzeichnis
+/// am Ende vorhanden und stimmig, jeder Eintrag mit passendem Kopf, Größe und
+/// Prüfsumme (CRC-32), keine doppelten Namen. Nur „stored“ (ohne Kompression).
+fn pruefen(data: &[u8]) -> Result<Vec<Eintrag>> {
+    let kaputt = |was: String| anyhow::anyhow!(tr!("ZIP beschädigt: {a}", a = was));
+    let u16_at = |o: usize| -> Result<u16> { data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into())) };
+    let u32_at = |o: usize| -> Result<u32> { data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into())) };
+    // Ende des Inhaltsverzeichnisses (EOCD): von hinten suchen (Kommentar ≤ 64 KB)
+    let min = data.len().saturating_sub(22 + 0xFFFF);
+    let eocd = (min..=data.len().saturating_sub(22)).rev().find(|&o| data.len() >= 22 && u32_at(o).ok() == Some(0x0605_4b50));
+    let Some(eocd) = eocd else {
+        return Err(kaputt(tr!("das Inhaltsverzeichnis am Ende fehlt — ist die Datei abgeschnitten oder unvollständig kopiert?")));
+    };
+    let anzahl = u16_at(eocd + 10)? as usize;
+    let cd_groesse = u32_at(eocd + 12)? as usize;
+    let cd_start = u32_at(eocd + 16)? as usize;
+    if cd_start.checked_add(cd_groesse).is_none_or(|e| e > eocd) {
+        return Err(kaputt(tr!("Inhaltsverzeichnis liegt außerhalb der Datei")));
+    }
+    let mut out = Vec::with_capacity(anzahl);
+    let mut namen = std::collections::BTreeSet::new();
+    let mut o = cd_start;
+    for _ in 0..anzahl {
+        if u32_at(o)? != 0x0201_4b50 {
+            return Err(kaputt(tr!("Eintrag im Inhaltsverzeichnis fehlt oder ist zerstört")));
         }
-        if i + 30 > data.len() {
-            anyhow::bail!(tr!("ZIP beschädigt (Kopf abgeschnitten)"));
-        }
-        let flags = rd_u16(&data, i + 6);
-        let method = rd_u16(&data, i + 8);
-        let csize = rd_u32(&data, i + 18) as usize;
-        let name_len = rd_u16(&data, i + 26) as usize;
-        let extra_len = rd_u16(&data, i + 28) as usize;
-        let name_start = i + 30;
-        let data_start = name_start + name_len + extra_len;
-        if data_start + csize > data.len() {
-            anyhow::bail!(tr!("ZIP beschädigt (Daten abgeschnitten)"));
-        }
-        if method != 0 {
+        let methode = u16_at(o + 10)?;
+        let crc = u32_at(o + 16)?;
+        let gepackt = u32_at(o + 20)? as usize;
+        let groesse = u32_at(o + 24)? as usize;
+        let (nl, xl, kl) = (u16_at(o + 28)? as usize, u16_at(o + 30)? as usize, u16_at(o + 32)? as usize);
+        let kopf = u32_at(o + 42)? as usize;
+        let name_b = data.get(o + 46..o + 46 + nl).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into()))?;
+        let name = String::from_utf8_lossy(name_b).into_owned();
+        o += 46 + nl + xl + kl;
+        if methode != 0 {
             anyhow::bail!(tr!("ZIP mit Kompression wird nicht unterstützt — bitte „stored“ (z. B. aus akte-zip)."));
         }
-        if flags & 0x0008 != 0 {
-            anyhow::bail!(tr!("ZIP mit nachgestellter Größe wird nicht unterstützt."));
+        if gepackt != groesse {
+            return Err(kaputt(tr!("{a}: Größen passen nicht zusammen", a = name)));
         }
-        let name = String::from_utf8_lossy(&data[name_start..name_start + name_len]).into_owned();
-        let inhalt = &data[data_start..data_start + csize];
-        if let Some(ziel) = ziel_sicher(dest, &name) {
-            if ziel.exists() && !ueberschreiben {
+        if !namen.insert(name.clone()) {
+            return Err(kaputt(tr!("{a} steht doppelt darin", a = name)));
+        }
+        // lokaler Kopf muss zum Inhaltsverzeichnis passen
+        if u32_at(kopf)? != 0x0403_4b50 {
+            return Err(kaputt(tr!("{a}: Dateikopf fehlt", a = name)));
+        }
+        let (lnl, lxl) = (u16_at(kopf + 26)? as usize, u16_at(kopf + 28)? as usize);
+        if data.get(kopf + 30..kopf + 30 + lnl) != Some(name_b) {
+            return Err(kaputt(tr!("{a}: Name im Dateikopf weicht ab", a = name)));
+        }
+        let start = kopf + 30 + lnl + lxl;
+        let inhalt = start.checked_add(groesse).and_then(|e| data.get(start..e)).filter(|_| start + groesse <= cd_start);
+        let Some(inhalt) = inhalt else {
+            return Err(kaputt(tr!("{a}: Daten abgeschnitten", a = name)));
+        };
+        if crc32(inhalt) != crc {
+            return Err(kaputt(tr!("{a}: Prüfsumme stimmt nicht — Inhalt verändert oder beschädigt", a = name)));
+        }
+        out.push(Eintrag { name, start, laenge: groesse });
+    }
+    if o != cd_start + cd_groesse {
+        return Err(kaputt(tr!("Größe des Inhaltsverzeichnisses stimmt nicht")));
+    }
+    Ok(out)
+}
+
+/// Ein (mit [`zip_dir`]) erzeugtes ZIP nach `dest` entpacken. Unterstützt nur
+/// „stored“ (ohne Kompression) — genau das, was dieses Modul schreibt.
+/// Die Datei wird zuerst ganz geprüft ([`pruefen`]); ist sie beschädigt, wird
+/// **nichts** geschrieben. Gibt die geschriebenen relativen Pfade zurück.
+/// `ueberschreiben=false` bricht ab, wenn eine Zieldatei schon existiert.
+pub fn unzip_to(zip: &Path, dest: &Path, ueberschreiben: bool) -> Result<Vec<String>> {
+    let data = std::fs::read(zip).with_context(|| format!("Lesen: {}", zip.display()))?;
+    let eintraege = pruefen(&data)?;
+    // vorab: nichts Vorhandenes überschreiben (sonst bliebe ein halber Stand)
+    if !ueberschreiben {
+        for e in &eintraege {
+            if let Some(ziel) = ziel_sicher(dest, &e.name).filter(|z| z.exists() && !e.name.ends_with('/')) {
                 anyhow::bail!(tr!("Gibt es schon: {a} (mit --ueberschreiben erzwingen)", a = ziel.display()));
             }
+        }
+    }
+    let mut geschrieben = Vec::new();
+    for e in eintraege {
+        if e.name.ends_with('/') {
+            continue; // Ordner-Eintrag
+        }
+        if let Some(ziel) = ziel_sicher(dest, &e.name) {
             if let Some(p) = ziel.parent() {
                 std::fs::create_dir_all(p).with_context(|| crate::tr!("Ordner anlegen: {a}", a = p.display()))?;
             }
-            std::fs::write(&ziel, inhalt).with_context(|| format!("Schreiben: {}", ziel.display()))?;
-            geschrieben.push(name);
+            std::fs::write(&ziel, &data[e.start..e.start + e.laenge]).with_context(|| format!("Schreiben: {}", ziel.display()))?;
+            geschrieben.push(e.name);
         }
-        i = data_start + csize;
     }
     Ok(geschrieben)
 }
@@ -215,11 +271,17 @@ mod tests {
         std::fs::write(src.join("berichte/fehler.txt"), "Größe ü").unwrap();
         let out = base.join("a.zip");
         assert_eq!(zip_dir(&src, &out, "WVW").unwrap(), 2);
-        // Gegenprobe mit python3 (falls vorhanden)
-        if let Ok(o) = std::process::Command::new("python3")
-            .args(["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(sorted(z.namelist()))", out.to_str().unwrap()])
-            .output()
-        {
+        // Gegenprobe mit python3 (falls vorhanden; unter Windows ist „python3“
+        // oft nur ein Platzhalter, der mit Fehler endet — dort überspringen)
+        let probe = if cfg!(unix) {
+            std::process::Command::new("python3")
+                .args(["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(sorted(z.namelist()))", out.to_str().unwrap()])
+                .output()
+                .ok()
+        } else {
+            None
+        };
+        if let Some(o) = probe {
             let txt = String::from_utf8_lossy(&o.stdout);
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             assert!(txt.contains("WVW/berichte/fehler.txt"), "{txt}");
@@ -233,6 +295,50 @@ mod tests {
         // ohne --ueberschreiben: zweiter Lauf bricht ab
         assert!(unzip_to(&out, &dest, false).is_err());
         assert!(unzip_to(&out, &dest, true).is_ok());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn beschaedigtes_zip_wird_vor_dem_entpacken_abgelehnt() {
+        let base = std::env::temp_dir().join(format!("vag-zip-kaputt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.toml"), "a = 1\n").unwrap();
+        std::fs::write(src.join("b.toml"), "b = 2\n").unwrap();
+        let gut = base.join("gut.zip");
+        zip_dir(&src, &gut, "X").unwrap();
+        let roh = std::fs::read(&gut).unwrap();
+        let fall = |name: &str, d: Vec<u8>, erwartet: &str| {
+            let p = base.join(name);
+            std::fs::write(&p, d).unwrap();
+            let dest = base.join(format!("aus-{name}"));
+            let e = unzip_to(&p, &dest, false).unwrap_err().to_string();
+            assert!(e.contains("beschädigt") && e.contains(erwartet), "{name}: {e}");
+            assert!(!dest.exists(), "{name}: nichts entpackt");
+        };
+        // ein Byte im Inhalt der zweiten Datei verändert → Prüfsumme
+        let mut d = roh.clone();
+        let pos = roh.windows(5).position(|w| w == b"b = 2").unwrap();
+        d[pos + 4] = b'3';
+        fall("crc.zip", d, "Prüfsumme");
+        // abgeschnitten (z. B. Stick zu früh abgezogen) → Inhaltsverzeichnis fehlt
+        fall("kurz.zip", roh[..roh.len() - 30].to_vec(), "Inhaltsverzeichnis");
+        // Größe im Inhaltsverzeichnis verändert
+        let mut d = roh.clone();
+        let cd = roh.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+        d[cd + 24] ^= 0x01;
+        fall("groesse.zip", d, "Größen");
+        // ein fremdes, mit python erzeugtes ZIP („stored“) geht weiter
+        if cfg!(unix)
+            && std::process::Command::new("python3")
+            .args(["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_STORED); z.writestr('P/x.txt','hallo'); z.close()", base.join("py.zip").to_str().unwrap()])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            let n = unzip_to(&base.join("py.zip"), &base.join("py"), false).unwrap();
+            assert_eq!(n, vec!["P/x.txt".to_string()]);
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 

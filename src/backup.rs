@@ -267,16 +267,23 @@ pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<Codi
 
 /// Codierung eines Steuergeräts zurückschreiben und zur Kontrolle neu lesen.
 /// Gibt die vorher gelesene Codierung zurück.
-pub fn restore(be: &Backend, e: &CodingEntry, login: Option<&crate::login::Methode>) -> Result<Vec<u8>> {
+/// Einen Eintrag der Sicherung `b` zurückschreiben. Vorher: VIN des Autos und
+/// Teilenummer des Steuergeräts mit der Sicherung abgleichen ([`crate::bindung`]);
+/// `ohne_abgleich` erlaubt das Schreiben nur, wenn eine Seite fehlt — nie bei
+/// einer Abweichung.
+pub fn restore(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&crate::login::Methode>, ohne_abgleich: bool) -> Result<Vec<u8>> {
     if !e.can_restore() {
         bail!(tr!("{a}: Zurückschreiben ist für diesen Eintrag nicht möglich", a = e.title()));
     }
     let did = e.did.expect("geprüft");
     crate::km::schreiben_erlaubt(did, e.tx)?;
     let want = e.bytes();
+    crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(b.vin.as_deref(), &b.vehicle).as_deref(), ohne_abgleich)?;
     let tp = be.open(e.tx, e.rx)?;
     let uds = Uds::new(&*tp);
     uds.diagnostic_session(crate::uds::SESSION_DEFAULT)?;
+    let teil = uds.read_data_by_id(0xF187).ok().map(|d| ascii(&d)).filter(|t| !t.is_empty());
+    crate::bindung::teil_regel(&e.part, teil.as_deref(), ohne_abgleich)?;
     let before = uds.read_data_by_id(did).context(crate::trs!("aktuelle Codierung lesen"))?;
     if before == want {
         return Ok(before);
@@ -318,7 +325,7 @@ mod tests {
         let mut bytes = changed.bytes();
         bytes[0] ^= 0b0000_0100;
         changed.data_hex = hex(&bytes);
-        restore(&be, &changed, None).unwrap();
+        restore(&be, &a, &changed, None, false).unwrap();
         let b = backup(&be, &db, false, |_| {}).unwrap();
         let diff = compare(&a, &b, &db);
         assert_eq!(diff.len(), 1);
@@ -326,9 +333,43 @@ mod tests {
         assert_eq!((diff[0].bits[0].0, diff[0].bits[0].1), (0, 2));
 
         // Original wiederherstellen
-        restore(&be, &motor, None).unwrap();
+        restore(&be, &a, &motor, None, false).unwrap();
         let c = backup(&be, &db, false, |_| {}).unwrap();
         assert!(compare(&a, &c, &db).is_empty());
+    }
+
+    #[test]
+    fn restore_nur_ans_richtige_auto_und_steuergeraet() {
+        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::sim::reset();
+        let be = Backend::Demo;
+        let db = LabelDb::default();
+        let a = backup(&be, &db, false, |_| {}).unwrap();
+        let mut motor = a.entries.iter().find(|e| e.tx == 0x7E0).unwrap().clone();
+        assert!(!motor.part.is_empty(), "Simulation liefert eine Teilenummer");
+        let mut bytes = motor.bytes();
+        bytes[0] ^= 0x04;
+        motor.data_hex = hex(&bytes);
+        let vorher = crate::sim::schreibanfragen();
+        // anderes Auto: Abbruch, auch mit „ohne Abgleich“
+        let mut fremd = a.clone();
+        fremd.vin = Some("WVWZZZ1KZAW999999".into());
+        let e = restore(&be, &fremd, &motor, None, true).unwrap_err();
+        assert!(!crate::bindung::ist_nicht_pruefbar(&e), "{e:#}");
+        // anderes Steuergerät (Teilenummer): Abbruch
+        let mut anders = motor.clone();
+        anders.part = "1K0907115XX".into();
+        assert!(restore(&be, &a, &anders, None, true).is_err());
+        // Sicherung ohne VIN: nur mit ausdrücklicher Bestätigung
+        let mut ohne = a.clone();
+        ohne.vin = None;
+        ohne.vehicle = "kein-vin-ordner".into();
+        let e = restore(&be, &ohne, &motor, None, false).unwrap_err();
+        assert!(crate::bindung::ist_nicht_pruefbar(&e), "{e:#}");
+        assert_eq!(crate::sim::schreibanfragen(), vorher, "abgelehnt heißt: nichts gesendet");
+        restore(&be, &ohne, &motor, None, true).unwrap();
+        assert_eq!(crate::sim::schreibanfragen(), vorher + 1);
+        crate::sim::reset();
     }
 
     #[test]
@@ -349,10 +390,11 @@ mod tests {
             note: String::new(),
         };
         // ohne Login: abgelehnt
-        assert!(restore(&be, &e, None).is_err());
+        let b = CodingBackup { created: String::new(), timestamp: 0, vin: None, transport: String::new(), vehicle: String::new(), entries: vec![] };
+        assert!(restore(&be, &b, &e, None, true).is_err());
         // mit SA2-Login: klappt
         let m = crate::login::Methode::Sa2 { level: 3, bytecode: hex(&crate::sim::DEMO_SA2) };
-        let before = restore(&be, &e, Some(&m)).unwrap();
+        let before = restore(&be, &b, &e, Some(&m), true).unwrap();
         assert_eq!(before, vec![0x00, 0x00]);
         crate::sim::reset();
     }

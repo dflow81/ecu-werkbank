@@ -47,7 +47,16 @@ impl App {
         // Bei SocketCAN und DoIP sucht die Erkennung auf beiden Wegen und stellt selbst um.
         let selbst_umstellen = matches!(self.transport.as_str(), "socketcan" | "doip") && ecu_werkbank::can::VERFUEGBAR;
         let iface = (self.transport == "socketcan").then(|| self.iface.clone());
+        // nie mitten in einen anderen Auftrag: Adapter belegt → diese Runde still auslassen.
+        // Mit Umstellen sucht sie auf allen Schnittstellen und belegt darum alle.
+        let sperre = if selbst_umstellen {
+            ecu_werkbank::bussperre::alle_belegen(&super::hintergrund::erkennung_name())
+        } else {
+            ecu_werkbank::bussperre::belegen(&be, &super::hintergrund::erkennung_name())
+        };
+        let Ok(sperre) = sperre else { return };
         std::thread::spawn(move || {
+            let _sperre = sperre;
             use ecu_werkbank::autoerkennung as a;
             use ecu_werkbank::erkennung as e;
             let m = match weg {
@@ -332,9 +341,9 @@ impl App {
                     }
                     if let Some(z) = dlg.pick_file() {
                         self.status = match ds::zurueckspielen(&z, false) {
-                            Ok((ein, ueber)) => {
+                            Ok(e) => {
                                 self.reload_labels();
-                                tr!("Eingespielt: {a} Datei(en), {b} schon vorhanden (unverändert).", a = ein, b = ueber)
+                                e.text()
                             }
                             Err(e) => format!("{e:#}"),
                         };
@@ -807,7 +816,9 @@ impl App {
             if ui.add_enabled(self.km_job.is_none(), egui::Button::new(knopf)).on_hover_text(hilfe).clicked() {
                 let be = self.backend();
                 let (tx, rx) = mpsc::channel();
+                let Some(sperre) = self.bus_belegen(tr!("Kilometerstand lesen")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let _ = tx.send(ecu_werkbank::km::ermitteln(&be, tacho, |_, _| {}).map_err(|e| format!("{e:#}")));
                 });
                 self.km_job = Some(rx);

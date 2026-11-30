@@ -213,6 +213,9 @@ impl App {
             trip_low_since: None,
             web_server: None,
             web_qr: false,
+            web_fahrzeug_zeigen: false,
+            verbindung_nr: 0,
+            verbindung_fp: String::new(),
             web_data: Default::default(),
             svc_tx: "0x7E0".into(),
             svc_rx: "0x7E8".into(),
@@ -354,6 +357,7 @@ impl App {
             bk_sel: None,
             bk_cmp: None,
             bk_confirm: None,
+            bk_ohne_abgleich: false,
             tp_last_read: std::time::Instant::now(),
             tp_lines: Vec::new(),
             tp_block_values: Vec::new(),
@@ -1028,7 +1032,9 @@ impl App {
             {
                 let (tx, rx) = mpsc::channel();
                 let be = self.backend();
+                let Some(sperre) = self.bus_belegen(tr!("Gateway-Verbauliste lesen")) else { return };
                 std::thread::spawn(move || {
+                    let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let _ = tx.send(ecu_werkbank::kwp::gateway_verbauliste(&be).map_err(|e| format!("{e:#}")));
                 });
                 self.gw_vb_job = Some(rx);

@@ -216,6 +216,8 @@ struct Car {
     unlocked: bool,
     /// Demo-Anpassungswert, der nur nach Login geschrieben werden darf
     demo_login_val: u16,
+    /// Anzahl empfangener Schreibanfragen (UDS 0x2E/0x2F/0x31, KWP 0x2E/0x3B) — für Tests
+    schreibanfragen: usize,
 }
 
 /// Demo-Service-Anzeige im Ausgangszustand (Inspektion 350 km überfällig).
@@ -337,6 +339,7 @@ impl Car {
             nur_setup,
             uds,
             kwp,
+            schreibanfragen: 0,
             muster: Vec::new(),
             fehlerbild: Fehlerbild::Keins,
             manipuliert: false,
@@ -425,6 +428,12 @@ fn car() -> &'static Mutex<Car> {
 fn car() -> &'static Mutex<Car> {
     thread_local!(static CAR: &'static Mutex<Car> = Box::leak(Box::new(Mutex::new(Car::new()))));
     CAR.with(|c| *c)
+}
+
+/// Wie viele Schreibanfragen (UDS 0x2E, KWP 0x2E/0x3B) das Demo-Fahrzeug in
+/// diesem Thread bekommen hat — für Tests „abgelehnt heißt: nichts gesendet“.
+pub fn schreibanfragen() -> usize {
+    car().lock().unwrap().schreibanfragen
 }
 
 /// Demo-Fahrzeug in den Ausgangszustand (Fehlerspeicher, Codierung, Muster).
@@ -709,6 +718,9 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     let mut c = car().lock().unwrap();
     let l = live_now(&mut c);
     let sid = *req.first()?;
+    if sid == 0x2E {
+        c.schreibanfragen += 1;
+    }
     if tx == 0x7E0 && sid <= 0x0A && modell() == Modell::Golf6 {
         c.obd_zuletzt = Some(Instant::now());
     }
@@ -1005,6 +1017,9 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
     let l = live_now(&mut c);
     let manip = c.manipuliert;
     let golf = modell() == Modell::Golf6;
+    if matches!(req.first(), Some(0x2E | 0x3B)) {
+        c.schreibanfragen += 1;
+    }
     // Gateway: Verbauliste (0x9F) und Codierung (0x9A)
     if addr == 0x1F && req.first() == Some(&0x1A) && c.kwp.iter().any(|m| m.addr == 0x1F) {
         match req.get(1) {

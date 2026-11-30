@@ -1,5 +1,8 @@
-# Prüft bei jedem Hochladen (Push) und jedem Pull-Request auf Linux:
-# Tests, clippy ohne Warnungen und bekannte Sicherheitslücken in Abhängigkeiten.
+# Prüft bei jedem Hochladen (Push) und jedem Pull-Request:
+# - Linux: Tests, clippy ohne Warnungen, bekannte Sicherheitslücken in Abhängigkeiten
+# - Windows: der Windows-Code (u. a. J2534) wird quer übersetzt und mit clippy
+#   geprüft (wie für die Pakete), dazu laufen die Tests auf einem Windows-Rechner.
+#   Alle Tests kommen ohne Hardware aus (Simulation, temporäre Daten).
 # Baut KEINE fertigen Programme zum Herunterladen und lädt nichts hoch.
 name: Prüfen
 
@@ -45,6 +48,57 @@ jobs:
 
       - name: Tests
         run: cargo test
+
+  windows-quer:
+    name: Windows-Code quer übersetzen (wie die Pakete) und clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust und MinGW vorbereiten
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup default 1.99.1
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Zwischenspeicher (schnellere Läufe)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-quer-${{ hashFiles('Cargo.lock') }}
+
+      - name: clippy für Windows (Warnungen gelten als Fehler)
+        run: cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+
+  windows-tests:
+    name: Tests unter Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust vorbereiten
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+
+      - name: Zwischenspeicher (schnellere Läufe)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+
+      # J2534-Treiber und Adapter gibt es hier nicht: der J2534-Code wird
+      # übersetzt, die Tests laufen gegen die Simulation.
+      - name: Tests
+        run: cargo test --all-targets
 
   audit:
     name: Abhängigkeiten auf Sicherheitslücken prüfen

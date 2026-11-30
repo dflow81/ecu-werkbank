@@ -8,6 +8,8 @@ pub mod can;
 pub mod anpassung;
 pub mod autoerkennung;
 pub mod autotest;
+pub mod bindung;
+pub mod bussperre;
 pub mod backup;
 pub mod blick;
 pub mod battery;

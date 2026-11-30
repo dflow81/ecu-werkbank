@@ -377,7 +377,8 @@ pub(super) fn codier_bit(be: &Backend, tx: u16, rx: u16, did: u16, byte: usize, 
     let p = backup::save(&b)?;
     println!("{}", tr!("Sicherung: {a}", a = p.display()));
     let login = ecu_werkbank::login::fuer(&b.vehicle, tx);
-    backup::restore(be, &mk(&new), login.as_ref())?;
+    // eben gelesen, dasselbe Steuergerät — kein Abgleich mit einer älteren Sicherung nötig
+    backup::restore(be, &b, &mk(&new), login.as_ref(), true)?;
     println!("{}", tr!("Geschrieben und kontrolliert ✓  (Rückgängig: coding-restore --file {a} --tx {tx} --ja)", a = p.display(), tx = format!("{:#05x}", tx)));
     Ok(())
 }

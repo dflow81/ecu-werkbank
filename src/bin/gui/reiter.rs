@@ -513,7 +513,7 @@ impl App {
                             let eintrag = mk(&new);
                             let new = new.clone();
                             self.im_hintergrund(tr!("Codierung schreiben"), move || {
-                                let r = ecu_werkbank::backup::save(&b).and_then(|_| ecu_werkbank::backup::restore(&be, &eintrag, login.as_ref()));
+                                let r = ecu_werkbank::backup::save(&b).and_then(|_| ecu_werkbank::backup::restore(&be, &b, &eintrag, login.as_ref(), true));
                                 Box::new(move |app: &mut App| {
                                     app.status = match r {
                                         Ok(_) => {

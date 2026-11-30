@@ -484,6 +484,9 @@ enum Command {
         /// Wirklich schreiben (ohne: nur anzeigen, was passieren würde)
         #[arg(long)]
         ja: bool,
+        /// Auch schreiben, wenn VIN bzw. Teilenummer nicht abgeglichen werden können (fehlt in der Sicherung oder nicht lesbar). Bei einer Abweichung wird nie geschrieben.
+        #[arg(long, requires = "ja")]
+        ohne_abgleich: bool,
     },
     /// K-Leitung (KW1281, Autos bis ~2004) mit KKL-Kabel an --port: Identifikation, Fehler, Messwertgruppe (nur lesen)
     Kline {
@@ -553,6 +556,9 @@ enum Command {
         /// Wirklich schreiben (ohne: nur lesen, was getestet würde)
         #[arg(long)]
         ja: bool,
+        /// Auch schreiben, wenn VIN bzw. Teilenummer nicht abgeglichen werden können (fehlt in der Sicherung oder nicht lesbar). Bei einer Abweichung wird nie geschrieben.
+        #[arg(long, requires = "ja")]
+        ohne_abgleich: bool,
     },
     /// Grundeinstellungen-Katalog (Referenz): übliche Werkstattfunktionen je System — was es gibt, wozu, worauf achten (kein Eingriff)
     Grundeinstellung {
@@ -852,6 +858,9 @@ enum Command {
         /// Wirklich schreiben (ohne: nur anzeigen, was passieren würde)
         #[arg(long)]
         ja: bool,
+        /// Auch schreiben, wenn VIN bzw. Teilenummer nicht abgeglichen werden können (fehlt in der Sicherung oder nicht lesbar). Bei einer Abweichung wird nie geschrieben.
+        #[arg(long, requires = "ja")]
+        ohne_abgleich: bool,
     },
     /// Schnell-Check: alle Fehler, Readiness, Spannung, Wartung — mit Ampel und PDF
     Check,
@@ -1537,7 +1546,7 @@ fn main() -> Result<()> {
         Command::Rekorder { bloecke, grenze, vorlauf, nachlauf } => rekorder(&be, &bloecke, &grenze, vorlauf, nachlauf, cli.fahrzeug.as_deref()),
         Command::AnpassungSichern => anpassung_sichern(&be, &db, cli.fahrzeug.as_deref()),
         Command::AnpassungVergleich { alt, neu } => anpassung_vergleich(alt.as_deref(), neu.as_deref(), cli.fahrzeug.as_deref()),
-        Command::AnpassungZurueck { datei, geraet, kennung, alle, ja } => anpassung_zurueck(&be, datei.as_deref(), geraet, &kennung, alle, ja, cli.fahrzeug.as_deref()),
+        Command::AnpassungZurueck { datei, geraet, kennung, alle, ja, ohne_abgleich } => anpassung_zurueck(&be, datei.as_deref(), geraet, &kennung, alle, ja, ohne_abgleich, cli.fahrzeug.as_deref()),
         Command::Ident { geraet, rx } => ident_cmd(&be, geraet, rx),
         Command::Ktunnel { adresse, ziel, kwp_ziel, gruppe } => {
             use ecu_werkbank::ktunnel::{self, KTunnel, KwpK};
@@ -1656,7 +1665,7 @@ fn main() -> Result<()> {
             println!("{}", tr!("Gespeichert: {a} (Beschreibung: {b})", a = out.display(), b = meta.display()));
             Ok(())
         }
-        Command::AnpassungSchreibtest { geraet, kennung, ja } => anpassung_schreibtest(&be, geraet, kennung, ja, cli.fahrzeug.as_deref()),
+        Command::AnpassungSchreibtest { geraet, kennung, ja, ohne_abgleich } => anpassung_schreibtest(&be, geraet, kennung, ja, ohne_abgleich, cli.fahrzeug.as_deref()),
         Command::Grundeinstellung { system, suche } => grundeinstellung_cmd(system.as_deref(), suche.as_deref()),
         Command::Login { geraet, sa2, key, kwp, index, level, test, loeschen } => login_cmd(&be, geraet, sa2, key, kwp, index, level, test, loeschen, cli.fahrzeug.as_deref()),
         Command::KwpBlockscan { address, von, bis } => kwp_blockscan(&be, address as u8, von, bis),
@@ -2270,8 +2279,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::DatensicherungZurueck { datei, ueberschreiben } => {
-            let (ein, ueber) = ecu_werkbank::datensicherung::zurueckspielen(&datei, ueberschreiben)?;
-            println!("{}", tr!("Eingespielt: {a} Datei(en), {b} schon vorhanden (unverändert).", a = ein, b = ueber));
+            println!("{}", ecu_werkbank::datensicherung::zurueckspielen(&datei, ueberschreiben)?.text());
             Ok(())
         }
         Command::FahrzeugImport { datei, ueberschreiben } => {
@@ -2483,7 +2491,7 @@ fn main() -> Result<()> {
         Command::CodingBackup { no_tp20 } => coding_backup(&be, &db, !no_tp20, cli.fahrzeug.as_deref()),
         Command::CodingList => coding_list(),
         Command::CodingCompare { old, new } => coding_compare(old.as_deref(), new.as_deref(), &db),
-        Command::CodingRestore { file, tx, ja } => coding_restore(&be, &file, tx, ja),
+        Command::CodingRestore { file, tx, ja, ohne_abgleich } => coding_restore(&be, &file, tx, ja, ohne_abgleich),
         Command::Compare { old, new } => compare(cli.fahrzeug.as_deref(), old.as_deref(), new.as_deref()),
         Command::Coding { tx, rx, did, ecu } => coding_read(&be, tx, rx, did, ecu, &db),
         Command::DecodeCoding { ecu, tx, bytes } => {

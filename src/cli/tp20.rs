@@ -358,7 +358,7 @@ pub(super) fn ident_cmd(be: &Backend, geraet: u16, rx: Option<u16>) -> Result<()
     Ok(())
 }
 
-pub(super) fn anpassung_schreibtest(be: &Backend, geraet: u16, kennung: Option<u16>, ja: bool, fahrzeug: Option<&str>) -> Result<()> {
+pub(super) fn anpassung_schreibtest(be: &Backend, geraet: u16, kennung: Option<u16>, ja: bool, ohne_abgleich: bool, fahrzeug: Option<&str>) -> Result<()> {
     use ecu_werkbank::anpassung;
     let l = match active_vehicle(fahrzeug)? {
         Some(k) => anpassung::liste(&k),
@@ -372,16 +372,16 @@ pub(super) fn anpassung_schreibtest(be: &Backend, geraet: u16, kennung: Option<u
     };
     println!("{}", tr!("Schreibtest an {a}, Kennung {b} — es wird der jetzige Inhalt unverändert zurückgeschrieben.", a = g.titel(), b = format!("{did:#06X}")));
     if !ja {
-        let r = anpassung::schreibtest(be, g, &s.vehicle, did, false)?;
+        let r = anpassung::schreibtest(be, &s, g, did, false, false)?;
         println!("{}", tr!("Jetziger Inhalt: {a}", a = ecu_werkbank::backup::hex(&r.vorher)));
         println!("{}", tr!("Nichts geschrieben. Zum echten Test denselben Befehl mit --ja ausführen (Zündung an)."));
         return Ok(());
     }
-    let r = anpassung::schreibtest(be, g, &s.vehicle, did, true)?;
+    let r = anpassung::schreibtest(be, &s, g, did, true, ohne_abgleich)?;
     println!("{}", tr!("Jetziger Inhalt: {a}", a = ecu_werkbank::backup::hex(&r.vorher)));
     match &r.ergebnis {
         Ok(()) => println!("{}", tr!("Schreiben und Kontroll-Lesen erfolgreich ✓ — der Schreibweg funktioniert (nichts verändert).")),
-        Err(t) => println!("{}", tr!("Nicht geschrieben: {a}", a = t)),
+        Err(_) => println!("{}", r.text()),
     }
     Ok(())
 }
@@ -443,7 +443,8 @@ pub(super) fn login_cmd(be: &Backend, geraet: Option<u16>, sa2: Option<String>, 
     Ok(())
 }
 
-pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, geraet: Option<u16>, kennung: &[u16], alle: bool, ja: bool, fahrzeug: Option<&str>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, geraet: Option<u16>, kennung: &[u16], alle: bool, ja: bool, ohne_abgleich: bool, fahrzeug: Option<&str>) -> Result<()> {
     use ecu_werkbank::anpassung::{self, Zustand};
     let s = match datei {
         Some(p) => anpassung::laden(p)?,
@@ -493,14 +494,11 @@ pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, g
         println!("{}", tr!("Nichts geschrieben. Zum Schreiben denselben Befehl mit --ja ausführen (Zündung an, Motor aus, Ladegerät empfohlen)."));
         return Ok(());
     }
-    let r = anpassung::zurueckschreiben(be, g, &s.vehicle, &ziel)?;
-    for e in &r {
-        match &e.ergebnis {
-            Ok(()) => println!("{}", tr!("  {a}  geschrieben und kontrolliert ✓", a = format!("{:#06X}", e.did))),
-            Err(t) => println!("{}", tr!("  {a}  nicht geschrieben: {b}", a = format!("{:#06X}", e.did), b = t)),
-        }
+    let r = anpassung::zurueckschreiben(be, &s, g, &ziel, ohne_abgleich)?;
+    for e in &r.ergebnisse {
+        println!("  {:#06X}  {}", e.did, e.text());
     }
-    if let Some(p) = anpassung::vorher_sichern(&s.vehicle, g, &r)? {
+    if let Some(p) = &r.sicherung {
         println!("{}", tr!("Die Werte davor sind gesichert: {a}\n(Rückgängig: anpassung-zurueck --datei {a} --geraet {b} --alle --ja)", a = p.display(), b = format!("{id:x}")));
     }
     Ok(())
