@@ -49,7 +49,7 @@ AUSGABE = HIER / ("ecu-werkbank-Manual.pdf" if EN else "ecu-werkbank-Handbuch.pd
 STAND = "29.11.2026"
 # Ausschnitt (oben, unten in Pixeln) aus dem Bild grundeinstellung.png: Abschnitt „Grundeinstellung“
 GRUND_AUSSCHNITT = (306, 462)
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 FONTS = Path("/usr/share/fonts/truetype/dejavu")
 pdfmetrics.registerFont(TTFont("DV", str(FONTS / "DejaVuSans.ttf")))

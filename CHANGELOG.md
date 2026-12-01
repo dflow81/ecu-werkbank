@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.3.1 — 01.12.2026
 
 ### Sicherer schreiben
 - **Codierung zurückschreiben** (Terminal und GUI) prüft vorher VIN und Teilenummer gegen die
