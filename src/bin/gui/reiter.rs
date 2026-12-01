@@ -84,7 +84,7 @@ impl App {
                     self.clr_confirm = false;
                     let be = self.backend();
                     let dir = self.labels_dir.clone();
-                    self.im_hintergrund(tr!("Alle Fehler löschen"), move || {
+                    self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
                         let db = LabelDb::load_dir(&dir).unwrap_or_default();
                         let r = ecu_werkbank::report::scan(&be, &db, true, |_| {}).map(|r| {
                             let res = ecu_werkbank::repair::clear_all(&be, &r);
@@ -372,7 +372,7 @@ impl App {
                     let neu = neu.expect("geprüft");
                     self.code_kurz_ok = false;
                     let be = self.backend();
-                    self.im_hintergrund(tr!("Kurzcodierung schreiben"), move || {
+                    self.im_hintergrund_schreiben(tr!("Kurzcodierung schreiben"), move || {
                         let r = kwp::kurzcodierung_schreiben(&be, addr, neu);
                         Box::new(move |app: &mut App| match r {
                             Ok((vorher, danach, v)) if danach == neu => {
@@ -472,7 +472,7 @@ impl App {
                             };
                             let be = self.backend();
                             let new = new.clone();
-                            self.im_hintergrund(tr!("Codierung schreiben"), move || {
+                            self.im_hintergrund_schreiben(tr!("Codierung schreiben"), move || {
                                 let sichern = kwp::darf_senden(&be, kwp::LANGCODIERUNG_GEPRUEFT || kwp::GATEWAY_CODIERUNG_GEPRUEFT);
                                 let geschrieben = match if sichern { ecu_werkbank::backup::save(&sicherung).map(|_| ()) } else { Ok(()) } {
                                     Ok(_) => kwp::langcodierung_schreiben(&be, addr, &new),
@@ -491,6 +491,7 @@ impl App {
                                             app.code_quelle = Some((tr!("Stand im Steuergerät"), danach));
                                             t
                                         }
+                                        Err(e) if ecu_werkbank::uds::ist_unklar(&e) => format!("{e:#}"),
                                         Err(e) => tr!("Schreiben fehlgeschlagen: {e}", e = format!("{:#}", e)),
                                     };
                                 })
@@ -512,7 +513,7 @@ impl App {
                             let be = self.backend();
                             let eintrag = mk(&new);
                             let new = new.clone();
-                            self.im_hintergrund(tr!("Codierung schreiben"), move || {
+                            self.im_hintergrund_schreiben(tr!("Codierung schreiben"), move || {
                                 let r = ecu_werkbank::backup::save(&b).and_then(|_| ecu_werkbank::backup::restore(&be, &b, &eintrag, login.as_ref(), true));
                                 Box::new(move |app: &mut App| {
                                     app.status = match r {
@@ -521,6 +522,7 @@ impl App {
                                             app.code_quelle = Some((tr!("Stand im Steuergerät"), new));
                                             tr!("Codierung geschrieben und kontrolliert (alter Stand in Codier-Sicherung).")
                                         }
+                                        Err(e) if ecu_werkbank::uds::ist_unklar(&e) => format!("{e:#}"),
                                         Err(e) => tr!("Schreiben fehlgeschlagen: {e}", e = format!("{:#}", e)),
                                     };
                                 })

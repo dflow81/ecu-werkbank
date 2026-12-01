@@ -103,7 +103,8 @@ impl<'a> Kwp<'a> {
                     self.link.send(&req)?;
                     continue;
                 }
-                bail!(tr!("Negative Antwort auf SID {sid}: NRC {a} ({b})", sid = format!("{:#04x}", sid), a = nrc.map(|n| format!("{n:#04x}")).unwrap_or_else(|| "?".into()), b = nrc.map(nrc_name).unwrap_or("unbekannt")));
+                let text = tr!("Negative Antwort auf SID {sid}: NRC {a} ({b})", sid = format!("{:#04x}", sid), a = nrc.map(|n| format!("{n:#04x}")).unwrap_or_else(|| "?".into()), b = nrc.map(nrc_name).unwrap_or("unbekannt"));
+                return Err(crate::uds::Abgelehnt { sid, nrc, text }.into());
             }
             if resp[0] != sid.wrapping_add(0x40) {
                 bail!(tr!("unerwartete Antwort-SID {a} (erwartet {b})", a = format!("{:#04x}", resp[0]), b = format!("{:#04x}", sid + 0x40)));
@@ -583,10 +584,15 @@ pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu:
         _ => bail!(tr!("Steuergerät {a} hat keine Kurzcodierung (Aufbau 03 xx xx xx).", a = format!("{adresse:02X}"))),
     };
     let daten = kurzcodierung_daten(&raw, neu).ok_or_else(|| anyhow::anyhow!(tr!("Codierung {a} passt nicht (höchstens 7 Stellen).", a = neu)))?;
-    k.request(0x3B, &daten)?;
-    let danach = match kurzcodierung_9b(&k.read_ecu_id(ECU_ID_VAG)?) {
+    if let Err(e) = k.request(0x3B, &daten) {
+        if crate::uds::ist_abgelehnt(&e) {
+            return Err(e); // ausdrücklich abgelehnt: nichts geändert
+        }
+        return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde gesendet, aber das Steuergerät hat nicht gültig geantwortet ({a}). Bitte die Codierung neu lesen.", a = format!("{e:#}"))).into());
+    }
+    let danach = match k.read_ecu_id(ECU_ID_VAG).ok().as_deref().and_then(kurzcodierung_9b) {
         Some(TpCodierung::Kurz { wert, .. }) => wert,
-        _ => bail!(tr!("Kontrolle: Codierung danach nicht lesbar.")),
+        _ => return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde angenommen, ist danach aber nicht lesbar. Bitte neu lesen.")).into()),
     };
     Ok((alt, danach, spannung))
 }
@@ -699,9 +705,15 @@ pub fn langcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu:
         if ["NRC 0x22", "NRC 0x33", "NRC 0x31"].iter().any(|n| t.contains(n)) {
             bail!(tr!("Steuergerät lehnt das Schreiben ab ({a}). Manche Steuergeräte verlangen vorher einen Werkstattcode oder eine Anmeldung — nichts geändert.", a = t));
         }
-        return Err(e);
+        if crate::uds::ist_abgelehnt(&e) {
+            return Err(e);
+        }
+        // gesendet, aber keine gültige Antwort: kann geschrieben sein
+        return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde gesendet, aber das Steuergerät hat nicht gültig geantwortet ({a}). Bitte die Codierung neu lesen.", a = t)).into());
     }
-    let danach = langcodierung_lesen(&mut k).map(|(_, c)| c).ok_or_else(|| anyhow::anyhow!(tr!("Kontrolle: Codierung danach nicht lesbar.")))?;
+    let danach = langcodierung_lesen(&mut k)
+        .map(|(_, c)| c)
+        .ok_or_else(|| crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde angenommen, ist danach aber nicht lesbar. Bitte neu lesen.")))?;
     Ok(Schreiben::Geschrieben { alt, danach })
 }
 
@@ -1038,7 +1050,12 @@ pub fn ident_zeilen(k: &mut Kwp) -> Vec<String> {
 /// Teilenummer eines TP-2.0-Steuergeräts aus seiner Kennung lesen (nur lesen).
 pub fn teilenummer_lesen(be: &crate::transport::Backend, adresse: u8) -> Option<String> {
     let mut ch = open_session(be, adresse).ok()?;
-    let z = ident_zeilen(&mut Kwp::new(&mut ch));
+    teilenummer_kanal(&mut Kwp::new(&mut ch))
+}
+
+/// Teilenummer über einen schon offenen Kanal (z. B. vor dem Schreiben).
+pub fn teilenummer_kanal(k: &mut Kwp) -> Option<String> {
+    let z = ident_zeilen(k);
     Some(crate::verbauliste::teilenummer(&z)).filter(|t| !t.is_empty())
 }
 
@@ -1173,6 +1190,8 @@ pub fn anpassung_schreiben(be: &crate::transport::Backend, adresse: u8, kanal: u
         let mut ch = open_session(be, adresse)?;
         let mut k = Kwp::new(&mut ch);
         let [hi, lo] = wert.to_be_bytes();
+        // ab dem Speicher-Befehl kann der Wert übernommen sein
+        let mut gespeichert_gesendet = false;
         let r = (|| -> Result<()> {
             k.request(0x31, &[0xB8, 0x01, 0x03])?;
             let _ = k.request(0x31, &[0xBA, 0x01, 0x03]);
@@ -1184,6 +1203,7 @@ pub fn anpassung_schreiben(be: &crate::transport::Backend, adresse: u8, kanal: u
                 Some((w, _)) => bail!(tr!("Steuergerät nimmt den Wert {a} nicht an (zeigt {b}) — nichts gespeichert.", a = wert, b = w)),
                 None => bail!(tr!("Steuergerät nimmt den Wert {a} nicht an — nichts gespeichert.", a = wert)),
             }
+            gespeichert_gesendet = true;
             k.request(anfrage[0], &anfrage[1..])?;
             let e = anpass_warten(&mut k)?;
             // gespeichert: BA 01 03 05 03 <hi lo> FF
@@ -1197,14 +1217,16 @@ pub fn anpassung_schreiben(be: &crate::transport::Backend, adresse: u8, kanal: u
             let t = format!("{e:#}");
             if ["NRC 0x22", "NRC 0x33", "NRC 0x31"].iter().any(|n| t.contains(n)) && t.contains("0xBB") {
                 anyhow::anyhow!(tr!("Steuergerät lehnt das Speichern ab ({a}). Werkstattcode prüfen (Fahrzeuge → Firmenkopf); manche Steuergeräte verlangen zusätzlich einen Login.", a = t))
+            } else if gespeichert_gesendet && !crate::uds::ist_abgelehnt(&e) {
+                crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — der Speicher-Befehl wurde gesendet, aber nicht bestätigt ({a}). Bitte den Kanal neu lesen.", a = t)).into()
             } else {
                 e
             }
         })?;
     }
-    let danach = match anpassung_lesen(be, adresse, &[kanal])?.pop() {
+    let danach = match anpassung_lesen(be, adresse, &[kanal]).ok().and_then(|mut v| v.pop()) {
         Some(Ok(a)) => a.wert,
-        _ => bail!(tr!("Kontrolle: Kanal {a} danach nicht lesbar.", a = kanal)),
+        _ => return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — gespeichert, aber Kanal {a} ist danach nicht lesbar. Bitte neu lesen.", a = kanal)).into()),
     };
     Ok(Schreiben::Geschrieben { alt: alt.to_be_bytes().to_vec(), danach: danach.to_be_bytes().to_vec() })
 }

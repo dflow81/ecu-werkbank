@@ -379,9 +379,9 @@ pub(super) fn anpassung_schreibtest(be: &Backend, geraet: u16, kennung: Option<u
     }
     let r = anpassung::schreibtest(be, &s, g, did, true, ohne_abgleich)?;
     println!("{}", tr!("Jetziger Inhalt: {a}", a = ecu_werkbank::backup::hex(&r.vorher)));
-    match &r.ergebnis {
-        Ok(()) => println!("{}", tr!("Schreiben und Kontroll-Lesen erfolgreich ✓ — der Schreibweg funktioniert (nichts verändert).")),
-        Err(_) => println!("{}", r.text()),
+    match &r.ausgang {
+        anpassung::Ausgang::Bestaetigt => println!("{}", tr!("Schreiben und Kontroll-Lesen erfolgreich ✓ — der Schreibweg funktioniert (nichts verändert).")),
+        _ => println!("{}", r.text()),
     }
     Ok(())
 }
@@ -498,6 +498,7 @@ pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, g
     for e in &r.ergebnisse {
         println!("  {:#06X}  {}", e.did, e.text());
     }
+    println!("{}", r.zusammenfassung());
     if let Some(p) = &r.sicherung {
         println!("{}", tr!("Die Werte davor sind gesichert: {a}\n(Rückgängig: anpassung-zurueck --datei {a} --geraet {b} --alle --ja)", a = p.display(), b = format!("{id:x}")));
     }

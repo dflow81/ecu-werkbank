@@ -69,8 +69,11 @@ pub struct State {
     anp_punkte: Option<Vec<anpassung::Punkt>>,
     anp_haken: std::collections::BTreeSet<u16>,
     anp_ok: bool,
-    /// ausdrücklich: auch schreiben, wenn die VIN nicht abgeglichen werden kann
+    /// ausdrücklich: auch schreiben, wenn VIN bzw. Teilenummer nicht abgeglichen
+    /// werden können — gilt für **einen** Schreibversuch (siehe `ausnahme_weg`)
     anp_ohne_abgleich: bool,
+    /// das laufende `anp_job` schreibt ins Steuergerät (Ergebnis nie verwerfen)
+    anp_schreibt: bool,
     /// Namen der Kennungen: Eingaben, „nur ohne Namen“
     anp_namen: std::collections::BTreeMap<String, String>,
     anp_nur_leer: bool,
@@ -82,13 +85,28 @@ pub struct State {
 impl State {
     /// Laufende Abfragen verwerfen (Fahrzeug/Verbindung gewechselt); Rekorder anhalten.
     /// Gibt die Anzahl verworfener Abfragen zurück.
+    /// Ein begonnenes Zurückschreiben läuft weiter und meldet sein Ergebnis.
     pub(super) fn verwerfen(&mut self) -> usize {
-        let mut n = usize::from(self.job.take().is_some()) + usize::from(self.anp_job.take().is_some());
+        let mut n = usize::from(self.job.take().is_some());
+        if !self.anp_schreibt {
+            n += usize::from(self.anp_job.take().is_some());
+        }
         if self.rk_job.take().is_some() {
             self.rk_stop.store(true, Ordering::Relaxed);
             n += 1;
         }
+        // der Vergleich gehörte zum alten Auto
+        self.anp_punkte = None;
+        self.anp_haken.clear();
+        self.ausnahme_weg();
         n
+    }
+
+    /// Bestätigung und Ausnahme „ohne Abgleich“ zurücknehmen: bei Auswahlwechsel,
+    /// neuem Vergleich, Abbruch, Fahrzeug-/Adapterwechsel und nach dem Schreiben.
+    pub(super) fn ausnahme_weg(&mut self) {
+        self.anp_ok = false;
+        self.anp_ohne_abgleich = false;
     }
 }
 
@@ -129,6 +147,7 @@ impl Default for State {
             anp_haken: Default::default(),
             anp_ok: false,
             anp_ohne_abgleich: false,
+            anp_schreibt: false,
             anp_namen: Default::default(),
             anp_nur_leer: false,
             anp_erg: Vec::new(),
@@ -518,6 +537,7 @@ impl App {
                     AnpMsg::Fertig(r) => fertig = Some(r),
                     AnpMsg::Geprueft(r) => {
                         self.motor.anp_job = None;
+                        self.motor.ausnahme_weg();
                         self.motor.anp_haken.clear();
                         self.motor.anp_erg.clear();
                         match r {
@@ -528,21 +548,15 @@ impl App {
                     }
                     AnpMsg::Geschrieben(r) => {
                         self.motor.anp_job = None;
+                        self.motor.anp_schreibt = false;
                         self.motor.anp_punkte = None;
                         self.motor.anp_haken.clear();
-                        self.motor.anp_ok = false;
-                        self.motor.anp_ohne_abgleich = false;
+                        self.motor.ausnahme_weg();
                         self.motor.anp_liste = None;
                         match r {
                             Ok(z) => {
                                 let erg = &z.ergebnisse;
-                                let ok = erg.iter().filter(|e| e.ergebnis.is_ok()).count();
-                                let unklar = erg.iter().filter(|e| e.unklar).count();
-                                self.status = if unklar > 0 {
-                                    tr!("Anpassungen: {a} von {b} zurückgeschrieben, {c} unklar — bitte neu vergleichen", a = ok, b = erg.len(), c = unklar)
-                                } else {
-                                    tr!("Anpassungen: {a} von {b} zurückgeschrieben", a = ok, b = erg.len())
-                                };
+                                self.status = tr!("Anpassungen: {a}", a = z.zusammenfassung());
                                 self.motor.anp_erg = erg.iter().map(|e| format!("{:#06X}  {}", e.did, e.text())).collect();
                                 if let Some(p) = &z.sicherung {
                                     self.motor.anp_erg.push(tr!("Die Werte davor sind gesichert (zum Rückgängigmachen oben als Sicherung wählbar): {a}", a = p.display()));
@@ -741,6 +755,7 @@ impl App {
             m.anp_punkte = None;
             m.anp_haken.clear();
             m.anp_erg.clear();
+            m.ausnahme_weg();
         }
         let g = s.geraete[m.anp_geraet].clone();
         if g.tp20.is_none() {
@@ -787,6 +802,7 @@ impl App {
             });
         }
         if ui.add_enabled(!busy, egui::Button::new(tr!("🔍 Mit dem Auto vergleichen (nur lesen)"))).clicked() {
+            m.ausnahme_weg();
             let (tx, rx) = mpsc::channel();
             let s = s.clone();
             let sperre = match ecu_werkbank::bussperre::belegen(&be, &tr!("Anpassungen vergleichen")) {
@@ -835,14 +851,19 @@ impl App {
         if ui.small_button(tr!("alle anhaken")).clicked() {
             m.anp_haken = punkte.iter().filter(|p| p.zustand == anpassung::Zustand::Anders).map(|p| p.did).collect();
         }
-        ui.checkbox(&mut m.anp_ok, tr!("Ich will die angehakten Werte wirklich ins Steuergerät schreiben."));
-        ui.checkbox(&mut m.anp_ohne_abgleich, tr!("Auch ohne VIN-Abgleich schreiben (nur wenn die Sicherung keine VIN hat oder die VIN nicht lesbar ist — bei einer anderen VIN wird nie geschrieben)"));
+        if ui.checkbox(&mut m.anp_ok, tr!("Ich will die angehakten Werte wirklich ins Steuergerät schreiben.")).changed() && !m.anp_ok {
+            m.ausnahme_weg(); // Abbruch
+        }
+        // die Ausnahme gilt nur zusammen mit der Bestätigung und nur für diesen einen Versuch
+        ui.add_enabled(m.anp_ok, egui::Checkbox::new(&mut m.anp_ohne_abgleich, tr!("Auch ohne VIN-/Teilenummer-Abgleich schreiben (nur wenn die Sicherung keine VIN bzw. Teilenummer hat oder sie im Auto nicht lesbar ist — bei einer Abweichung wird nie geschrieben; gilt nur für diesen Schreibversuch)")));
         let n = m.anp_haken.len();
         if ui.add_enabled(!busy && m.anp_ok && n > 0, egui::Button::new(tr!("✍ {n} Wert(e) zurückschreiben", n = n))).clicked() {
             let (tx, rx) = mpsc::channel();
             let s = s.clone();
             let dids: Vec<u16> = m.anp_haken.iter().copied().collect();
+            // Bestätigung und Ausnahme werden hier verbraucht
             let ohne = m.anp_ohne_abgleich;
+            m.ausnahme_weg();
             let sperre = match ecu_werkbank::bussperre::belegen(&be, &tr!("Anpassungen zurückschreiben")) {
                 Ok(x) => x,
                 Err(e) => {
@@ -856,6 +877,7 @@ impl App {
                 let _ = tx.send(AnpMsg::Geschrieben(r));
             });
             m.anp_job = Some(rx);
+            m.anp_schreibt = true;
             m.anp_text = tr!("schreibe …");
         }
     }

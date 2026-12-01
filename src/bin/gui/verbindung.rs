@@ -248,7 +248,7 @@ impl App {
             self.fm_confirm = None;
             let be = self.backend();
             let dir = self.labels_dir.clone();
-            self.im_hintergrund(tr!("Fehler löschen"), move || {
+            self.im_hintergrund_schreiben(tr!("Fehler löschen"), move || {
                 let r = ecu_werkbank::fremd::loeschen(&be, tx, rx, &prot).map(|()| {
                     // nachlesen
                     let db = LabelDb::load_dir(&dir).unwrap_or_default();
@@ -537,7 +537,7 @@ impl App {
                     if ui.button(tr!("Ja, löschen")).clicked() {
                         if let Some(b) = self.rp_before.clone() {
                             let be = self.backend();
-                            self.im_hintergrund(tr!("Alle Fehler löschen"), move || {
+                            self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
                                 let r = ecu_werkbank::repair::clear_all(&be, &b);
                                 Box::new(move |app: &mut App| {
                                     app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());

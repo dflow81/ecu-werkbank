@@ -140,8 +140,16 @@ impl App {
         };
         self.bk_sel = (!self.bk_list.is_empty()).then_some(0);
         self.bk_cmp = self.bk_list.get(1).map(|_| 1);
-        self.bk_confirm = None;
+        self.bk_abbrechen();
         self.bk_fuer = Some(key);
+    }
+
+    /// Bestätigung „Wirklich schreiben?“ und die Ausnahme „ohne Abgleich“
+    /// zurücknehmen — bei Abbruch, Auswahlwechsel, Neuladen und Fahrzeug- oder
+    /// Adapterwechsel. Die Ausnahme gilt immer nur für einen Schreibversuch.
+    pub(super) fn bk_abbrechen(&mut self) {
+        self.bk_confirm = None;
+        self.bk_ohne_abgleich = false;
     }
 
     pub(super) fn ui_sicherung(&mut self, ui: &mut egui::Ui) {
@@ -221,6 +229,7 @@ impl App {
         }
         ui.weak(tr!("Sicherungen von {a}", a = name));
         ui.add_space(4.0);
+        let sel_vorher = self.bk_sel;
         ui.horizontal(|ui| {
             let name = |i: Option<usize>, l: &[(PathBuf, backup::CodingBackup)]| {
                 i.and_then(|i| l.get(i)).map(|(_, b)| backup_label(b)).unwrap_or_else(|| "—".into())
@@ -241,6 +250,9 @@ impl App {
                 }
             });
         });
+        if self.bk_sel != sel_vorher {
+            self.bk_abbrechen(); // andere Sicherung gewählt
+        }
         let Some(sel) = self.bk_sel.filter(|i| *i < self.bk_list.len()) else { return };
         let current = self.bk_list[sel].1.clone();
 
@@ -286,10 +298,12 @@ impl App {
                                     do_restore = Some(i);
                                 }
                                 if ui.button(tr!("Nein")).clicked() {
-                                    self.bk_confirm = None;
+                                    self.bk_abbrechen();
                                 }
                             });
                         } else if ui.button(tr!("↩ zurückschreiben")).clicked() {
+                            // neue Bestätigung (auch für eine andere Zeile): Ausnahme beginnt aus
+                            self.bk_abbrechen();
                             self.bk_confirm = Some(i);
                         }
                     } else {
@@ -300,13 +314,14 @@ impl App {
             });
         });
         if let Some(i) = do_restore {
-            self.bk_confirm = None;
             let e = current.entries[i].clone();
             let login = ecu_werkbank::login::fuer(&current.vehicle, e.tx);
             let be = self.backend();
             let b = current.clone();
-            let ohne = std::mem::take(&mut self.bk_ohne_abgleich);
-            self.im_hintergrund(tr!("{a} zurückschreiben", a = e.title()), move || {
+            // die Ausnahme wird mit der Bestätigung verbraucht
+            let ohne = self.bk_ohne_abgleich;
+            self.bk_abbrechen();
+            self.im_hintergrund_schreiben(tr!("{a} zurückschreiben", a = e.title()), move || {
                 let t = match backup::restore(&be, &b, &e, login.as_ref(), ohne) {
                     Ok(before) if before == e.bytes() => tr!("{a}: war bereits so codiert.", a = e.title()),
                     Ok(before) => tr!("{a}: zurückgeschrieben ({b} zu {c}) und kontrolliert.", a = e.title(), b = backup::hex(&before), c = e.data_hex),

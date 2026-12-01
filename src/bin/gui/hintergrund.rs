@@ -4,9 +4,18 @@
 //! Die Aufträge werden der Reihe nach erledigt — nie zwei gleichzeitig auf
 //! dem Bus. Eigene Diagnose-Threads (Suchlauf, Messwertblöcke, Notfall …)
 //! belegen den Adapter mit `bus_belegen`; der Arbeiter belegt ihn je Auftrag
-//! ebenso ([`ecu_werkbank::bussperre`]). Ergebnisse, die nach einem Wechsel
-//! von Fahrzeug oder Verbindung ankommen, werden verworfen (`verbindung_nr`). Der Zeichen-Thread bleibt frei: das Fenster friert nicht ein,
-//! wenn ein Steuergerät langsam oder gar nicht antwortet.
+//! ebenso ([`ecu_werkbank::bussperre`]). Der Zeichen-Thread bleibt frei: das
+//! Fenster friert nicht ein, wenn ein Steuergerät langsam oder gar nicht antwortet.
+//!
+//! Wechsel von Fahrzeug oder Verbindung (`verbindung_nr`, je Bild geprüft):
+//! - wartende Aufträge prüfen den Stand **unmittelbar vor** dem ersten
+//!   Buszugriff (auch nach dem Warten auf die Adapter-Sperre) und starten
+//!   dann gar nicht — es wird nichts gesendet ([`bewacht`]);
+//! - schon laufende Leseaufträge: Ergebnis wird verworfen;
+//! - schon begonnene Schreibvorgänge laufen zu Ende, ihr Ergebnis wird mit
+//!   Hinweis gemeldet (nie still verschluckt);
+//! - eigene Diagnose-Threads werden verworfen, offene Live-Kanäle (TP 2.0)
+//!   geschlossen und Live-Abfragen angehalten.
 //!
 //! Ein Auftrag besteht aus zwei Teilen:
 //! 1. `arbeit` läuft im Hintergrund (Bus, kein Zugriff auf die App),
@@ -24,6 +33,7 @@
 //! ```
 
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 /// Was nach der Bus-Arbeit im Zeichen-Thread an der App geändert wird.
 pub(super) type Ergebnis<T = App> = Box<dyn FnOnce(&mut T) + Send>;
@@ -128,6 +138,52 @@ enum Belegung {
     Alle,
 }
 
+/// Art eines Auftrags des Arbeiters.
+#[derive(Clone, Copy, PartialEq)]
+enum Art {
+    /// liest; meldet in der Statuszeile
+    Lesen,
+    /// liest; Statuszeile bleibt (Live-Takte)
+    Still,
+    /// schreibt ins Steuergerät: ein begonnener Vorgang meldet sein Ergebnis immer
+    Schreiben,
+}
+
+/// Wie ein Auftrag ausgegangen ist (siehe [`bewacht`]).
+enum Ausgang<R> {
+    /// Adapter belegt — nicht gestartet, nichts gesendet
+    Belegt(anyhow::Error),
+    /// Fahrzeug oder Verbindung inzwischen gewechselt — nicht gestartet, nichts gesendet
+    Veraltet,
+    /// gelaufen
+    Gelaufen(R),
+}
+
+/// Adapter belegen und `arbeit` nur ausführen, wenn der Stand (`stand`) noch
+/// derselbe ist wie beim Einreihen (`nr`) — geprüft vor dem Warten auf die
+/// Sperre **und** danach, unmittelbar vor dem ersten Buszugriff.
+fn bewacht<R>(be: &Backend, belegung: Belegung, name: &str, nr: u64, stand: &AtomicU64, arbeit: impl FnOnce() -> R) -> Ausgang<R> {
+    use ecu_werkbank::bussperre as bs;
+    if stand.load(AtomicOrdering::SeqCst) != nr {
+        return Ausgang::Veraltet;
+    }
+    // kurz warten: eine laufende automatische Erkennung ist gleich fertig
+    let sperre = match belegung {
+        Belegung::Adapter => bs::belegen_warten(be, name, std::time::Duration::from_secs(3)),
+        Belegung::Alle => bs::alle_belegen(name),
+    };
+    let sperre = match sperre {
+        Ok(s) => s,
+        Err(e) => return Ausgang::Belegt(e),
+    };
+    if stand.load(AtomicOrdering::SeqCst) != nr {
+        return Ausgang::Veraltet; // während des Wartens gewechselt
+    }
+    let r = arbeit();
+    drop(sperre);
+    Ausgang::Gelaufen(r)
+}
+
 /// Name der regelmäßigen automatischen Fahrzeugerkennung (kurz; darauf wird gewartet).
 pub(super) fn erkennung_name() -> String {
     tr!("automatische Fahrzeugerkennung")
@@ -135,12 +191,19 @@ pub(super) fn erkennung_name() -> String {
 
 impl App {
     /// Nummer des Stands „Verbindung + Fahrzeug“. Ändert sich einer davon, steigt
-    /// sie — Ergebnisse von Aufträgen mit einer älteren Nummer sind veraltet.
+    /// sie — Aufträge mit einer älteren Nummer sind veraltet. Wird je Bild
+    /// aufgerufen (`hintergrund_tick`) und nach dem oberen Bereich; bei einem
+    /// Wechsel wird alles zum alten Stand verworfen ([`App::bei_wechsel`]).
     pub(super) fn verbindung_nr(&mut self) -> u64 {
         let fp = format!("{}|{}", self.backend().describe(), self.active_vehicle.as_deref().unwrap_or(""));
         if fp != self.verbindung_fp {
+            let wechsel = !self.verbindung_fp.is_empty(); // nicht beim Programmstart
             self.verbindung_fp = fp;
             self.verbindung_nr += 1;
+            self.stand.store(self.verbindung_nr, AtomicOrdering::SeqCst);
+            if wechsel {
+                self.bei_wechsel();
+            }
         }
         self.verbindung_nr
     }
@@ -165,11 +228,12 @@ impl App {
         }
     }
 
-    /// Fahrzeug oder Verbindung wurde vom Nutzer gewechselt: Ergebnisse laufender
-    /// eigener Diagnose-Threads verwerfen und Dauer-Abfragen anhalten. (Die
-    /// Threads geben den Adapter frei, sobald sie fertig sind; der Arbeiter
-    /// verwirft seine veralteten Ergebnisse selbst, siehe `verbindung_nr`.)
-    pub(super) fn auftraege_verwerfen(&mut self) {
+    /// Fahrzeug oder Verbindung wurde gewechselt: Ergebnisse laufender eigener
+    /// Diagnose-Threads verwerfen, Dauer-Abfragen anhalten und offene
+    /// Live-Kanäle schließen. (Die Threads geben den Adapter frei, sobald sie
+    /// fertig sind; wartende Aufträge des Arbeiters starten gar nicht mehr,
+    /// siehe [`bewacht`].) Begonnene Schreibvorgänge melden sich weiter.
+    fn bei_wechsel(&mut self) {
         use std::sync::atomic::Ordering;
         let mut n = 0;
         let mut weg = |b: bool| n += usize::from(b);
@@ -197,49 +261,68 @@ impl App {
             weg(true);
         }
         n += self.motor.verwerfen() + self.sk.verwerfen();
-        let nr = self.verbindung_nr();
-        if n > 0 {
-            self.status = tr!("Fahrzeug bzw. Verbindung gewechselt — {n} laufende Abfrage(n) verworfen (Nr. {a}).", n = n, a = nr);
+        // eine offene Schreib-Bestätigung samt Ausnahme gehört zum alten Stand
+        self.bk_abbrechen();
+        self.code_confirm = false;
+        // offene Live-Kanäle (TP 2.0) gehören zum alten Auto/Adapter: schließen
+        let kanaele = self.scope_kwp_ch.len() + usize::from(self.tp_channel.is_some());
+        self.scope_kwp_ch.clear();
+        self.tp_channel = None;
+        let mut live = usize::from(self.tp_live) + usize::from(self.obd_live) + usize::from(self.obd_ready_live);
+        (self.tp_live, self.obd_live, self.obd_ready_live) = (false, false, false);
+        if self.scope_running {
+            self.scope_start_stop(); // stoppt und speichert die CSV
+            live += 1;
+        }
+        if n + kanaele + live > 0 {
+            self.status = tr!(
+                "Fahrzeug bzw. Verbindung gewechselt — {n} laufende Abfrage(n) verworfen, {k} Live-Kanal/Kanäle geschlossen, {l} Live-Anzeige(n) angehalten (Nr. {a}).",
+                n = n,
+                k = kanaele,
+                l = live,
+                a = self.verbindung_nr
+            );
         }
     }
 
-    /// Auftrag für den Arbeiter verpacken: Adapter belegen, arbeiten, freigeben;
-    /// das Ergebnis nur übernehmen, wenn Verbindung und Fahrzeug noch dieselben sind.
-    fn gesperrt(&mut self, text: &str, belegung: Belegung, still: bool, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) -> Arbeit<App> {
-        use ecu_werkbank::bussperre as bs;
+    /// Auftrag für den Arbeiter verpacken: Stand prüfen, Adapter belegen, Stand
+    /// noch einmal prüfen, arbeiten, freigeben (siehe [`bewacht`]); ein
+    /// Leseergebnis nur übernehmen, wenn Verbindung und Fahrzeug noch dieselben sind.
+    fn gesperrt(&mut self, text: &str, belegung: Belegung, art: Art, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) -> Arbeit<App> {
         let be = self.backend();
         let nr = self.verbindung_nr();
+        let stand = self.stand.clone();
         let name = text.to_string();
         Box::new(move || -> Ergebnis {
-            // kurz warten: eine laufende automatische Erkennung ist gleich fertig
-            let sperre = match belegung {
-                Belegung::Adapter => bs::belegen_warten(&be, &name, std::time::Duration::from_secs(3)),
-                Belegung::Alle => bs::alle_belegen(&name),
-            };
-            let sperre = match sperre {
-                Ok(s) => s,
-                Err(e) => {
-                    return Box::new(move |app: &mut App| {
-                        if !still {
-                            app.status = format!("{e:#}");
-                        }
-                    })
-                }
-            };
-            let ergebnis = arbeit();
-            drop(sperre);
-            Box::new(move |app: &mut App| {
-                if app.verbindung_nr() == nr {
-                    ergebnis(app);
-                } else if !still {
-                    app.status = tr!("„{a}“: Ergebnis verworfen — Fahrzeug oder Verbindung wurde inzwischen gewechselt.", a = name);
-                }
-            })
+            let still = art == Art::Still;
+            match bewacht(&be, belegung, &name, nr, &stand, arbeit) {
+                Ausgang::Belegt(e) => Box::new(move |app: &mut App| {
+                    if !still {
+                        app.status = format!("{e:#}");
+                    }
+                }),
+                Ausgang::Veraltet => Box::new(move |app: &mut App| {
+                    if !still {
+                        app.status = tr!("„{a}“ nicht gestartet: Fahrzeug oder Verbindung wurde inzwischen gewechselt — nichts gesendet.", a = name);
+                    }
+                }),
+                Ausgang::Gelaufen(ergebnis) => Box::new(move |app: &mut App| {
+                    if app.verbindung_nr() == nr {
+                        ergebnis(app);
+                    } else if art == Art::Schreiben {
+                        // der Schreibvorgang hatte schon begonnen: Ergebnis nie verschlucken
+                        ergebnis(app);
+                        app.status = tr!("⚠ „{a}“ hatte schon begonnen, als Fahrzeug oder Verbindung gewechselt wurde — Ergebnis für den vorherigen Stand: {b}", a = name, b = app.status);
+                    } else if !still {
+                        app.status = tr!("„{a}“: Ergebnis verworfen — Fahrzeug oder Verbindung wurde inzwischen gewechselt.", a = name);
+                    }
+                }),
+            }
         })
     }
 
-    fn einreihen_meldung(&mut self, text: String, belegung: Belegung, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) {
-        let a = self.gesperrt(&text, belegung, false, arbeit);
+    fn einreihen_meldung(&mut self, text: String, belegung: Belegung, art: Art, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) {
+        let a = self.gesperrt(&text, belegung, art, arbeit);
         self.status = match self.bus.einreihen(text.clone(), a, interner_fehler) {
             Eingereiht::Ja => tr!("{a} …", a = text),
             Eingereiht::LaeuftSchon => tr!("„{a}“ läuft schon — bitte warten.", a = text),
@@ -250,13 +333,20 @@ impl App {
     /// Bus-Arbeit in die Warteschlange stellen (siehe Modul-Beschreibung).
     /// Belegt den eingestellten Adapter für die Dauer des Auftrags.
     pub(super) fn im_hintergrund(&mut self, text: impl Into<String>, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) {
-        self.einreihen_meldung(text.into(), Belegung::Adapter, arbeit);
+        self.einreihen_meldung(text.into(), Belegung::Adapter, Art::Lesen, arbeit);
+    }
+
+    /// Wie `im_hintergrund`, für Aufträge, die ins Steuergerät schreiben: nach
+    /// einem Wechsel startet ein wartender gar nicht; ein begonnener meldet sein
+    /// Ergebnis mit Hinweis statt es zu verwerfen.
+    pub(super) fn im_hintergrund_schreiben(&mut self, text: impl Into<String>, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) {
+        self.einreihen_meldung(text.into(), Belegung::Adapter, Art::Schreiben, arbeit);
     }
 
     /// Wie `im_hintergrund`, ändert aber die Statuszeile nicht (für Live-Takte).
     pub(super) fn im_hintergrund_still(&mut self, text: impl Into<String>, arbeit: impl FnOnce() -> Ergebnis + Send + 'static) {
         let text = text.into();
-        let a = self.gesperrt(&text, Belegung::Adapter, true, arbeit);
+        let a = self.gesperrt(&text, Belegung::Adapter, Art::Still, arbeit);
         if self.bus.einreihen(text, a, interner_fehler) == Eingereiht::ArbeiterTot {
             self.status = tr!("Hintergrund-Arbeiter läuft nicht mehr — Programm neu starten.");
         }
@@ -277,7 +367,7 @@ impl App {
     /// CAN oder DoIP automatisch erkennen und den Transport umstellen.
     pub(super) fn zugang_erkennen(&mut self) {
         // sucht auf allen Schnittstellen: belegt alle Adapter
-        self.einreihen_meldung(tr!("Auto suchen (CAN und DoIP)"), Belegung::Alle, move || {
+        self.einreihen_meldung(tr!("Auto suchen (CAN und DoIP)"), Belegung::Alle, Art::Lesen, move || {
             let e = ecu_werkbank::autoerkennung::erkennen();
             Box::new(move |app: &mut App| {
                 use ecu_werkbank::autoerkennung::Zugang;
@@ -327,6 +417,8 @@ impl App {
 
     /// Fertige Aufträge übernehmen. Einmal je Bild aufrufen.
     pub(super) fn hintergrund_tick(&mut self, ctx: &egui::Context) {
+        // Wechsel von Fahrzeug/Verbindung (auch durch Erkennung oder Ergebnisse) sofort bemerken
+        self.verbindung_nr();
         let fertig = self.bus.abholen();
         // neue Ergebnisse auch zeigen, ohne dass erst die Maus bewegt wird
         if !fertig.is_empty() {
@@ -372,6 +464,52 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("Auftrag nicht fertig geworden");
+    }
+
+    /// Schreibt über den Simulator einen Wert (zählt als Schreibanfrage).
+    fn sim_schreiben(be: &Backend) -> anyhow::Result<()> {
+        let tp = be.open(0x7E0, 0x7E8)?;
+        let u = Uds::new(&*tp);
+        let _ = u.diagnostic_session(0x03);
+        u.write_data_by_id(ecu_werkbank::sim::DEMO_SERVICE_DID, &[0x12, 0x34])
+    }
+
+    #[test]
+    fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
+        use ecu_werkbank::{bussperre as bs, sim};
+        sim::reset();
+        let be = Backend::Demo;
+        let stand = std::sync::Arc::new(AtomicU64::new(1));
+        // Gegenprobe: gleicher Stand → läuft und sendet
+        let n0 = sim::schreibanfragen();
+        assert!(matches!(bewacht(&be, Belegung::Adapter, "schreiben", 1, &stand, || sim_schreiben(&be)), Ausgang::Gelaufen(_)));
+        assert_eq!(sim::schreibanfragen(), n0 + 1);
+
+        // Auftrag wartet auf den belegten Adapter, währenddessen wird gewechselt
+        let sperre = bs::belegen(&be, "Suchlauf").unwrap();
+        let (be2, st2) = (be.clone(), stand.clone());
+        let lief = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let l2 = lief.clone();
+        let t = std::thread::spawn(move || {
+            matches!(
+                bewacht(&be2, Belegung::Adapter, "Codierung schreiben", 1, &st2, || {
+                    l2.store(true, AtomicOrdering::SeqCst);
+                    sim_schreiben(&be2)
+                }),
+                Ausgang::Veraltet
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stand.store(2, AtomicOrdering::SeqCst); // Fahrzeug/Verbindung gewechselt
+        drop(sperre);
+        assert!(t.join().unwrap(), "nach dem Warten als veraltet erkannt");
+        assert!(!lief.load(AtomicOrdering::SeqCst), "Arbeit nicht gestartet");
+        assert_eq!(sim::schreibanfragen(), n0 + 1, "keine Schreibanfrage gesendet");
+        assert!(bs::belegt_von(&be).is_none(), "Adapter wieder frei");
+
+        // schon beim Start veraltet: belegt nicht einmal den Adapter
+        assert!(matches!(bewacht(&be, Belegung::Adapter, "schreiben", 1, &stand, || sim_schreiben(&be)), Ausgang::Veraltet));
+        assert_eq!(sim::schreibanfragen(), n0 + 1);
     }
 
     #[test]

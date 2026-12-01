@@ -69,6 +69,50 @@ pub fn routine_sub_text(sub: u8) -> &'static str {
 }
 
 const NEGATIVE_RESPONSE: u8 = 0x7F;
+/// Das Steuergerät hat eine Anfrage **ausdrücklich abgelehnt** (negative
+/// Antwort, UDS oder KWP2000) — ausgeführt wurde sie nicht. Der Text bleibt
+/// wie bisher („… NRC 0x22 …“); erkennen mit [`ist_abgelehnt`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Abgelehnt {
+    pub sid: u8,
+    pub nrc: Option<u8>,
+    pub text: String,
+}
+
+impl std::fmt::Display for Abgelehnt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Abgelehnt {}
+
+/// War der Fehler eine ausdrückliche Ablehnung (negative Antwort)?
+/// Alles andere nach dem Senden (keine Antwort, Zeitüberschreitung, fremde
+/// Antwort) heißt: **Ausgang unklar** — die Anfrage kann angekommen sein.
+pub fn ist_abgelehnt(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<Abgelehnt>().is_some())
+}
+
+/// Eine Schreibanfrage wurde gesendet, aber ob sie ausgeführt wurde, ist
+/// unklar (keine gültige Antwort oder das Kontroll-Lesen schlug fehl).
+/// Nie als „nicht geschrieben“ melden — der Wert muss neu gelesen werden.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AusgangUnklar(pub String);
+
+impl std::fmt::Display for AusgangUnklar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AusgangUnklar {}
+
+/// Ist der Ausgang eines Schreibversuchs unklar (siehe [`AusgangUnklar`])?
+pub fn ist_unklar(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<AusgangUnklar>().is_some())
+}
+
 const NRC_RESPONSE_PENDING: u8 = 0x78;
 const NRC_BUSY_REPEAT: u8 = 0x21;
 
@@ -123,7 +167,8 @@ impl<'a> Uds<'a> {
                     self.tp.send(&req)?;
                     continue;
                 }
-                bail!(tr!("Negative Response auf SID {a}: NRC {b} ({c})", a = format!("{:#04x}", req_sid.unwrap_or(0)), b = nrc.map(|n| format!("{n:#04x}")).unwrap_or_else(|| "?".into()), c = nrc.map(nrc_name).unwrap_or("unbekannt")));
+                let text = tr!("Negative Response auf SID {a}: NRC {b} ({c})", a = format!("{:#04x}", req_sid.unwrap_or(0)), b = nrc.map(|n| format!("{n:#04x}")).unwrap_or_else(|| "?".into()), c = nrc.map(nrc_name).unwrap_or("unbekannt"));
+                return Err(Abgelehnt { sid, nrc, text }.into());
             }
             // verspätete Antwort auf eine frühere Anfrage (Golf 6: RNS 310 nach
             // dem Anlassen): überspringen und auf die eigene warten

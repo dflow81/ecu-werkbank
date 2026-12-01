@@ -31,6 +31,11 @@ const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("sch
 /// Aktuelle Schema-Version dieses Programms.
 pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
 
+/// Ablage-Einträge, die nur Einstellungen dieses Rechners sind (keine Nutzerdaten):
+/// aktives Fahrzeug, Erkennung aus, Label-Ordner, Ansichten, Datensicherung.
+/// Firmenkopf, Wissen und Favoriten sind dagegen eigene Daten.
+pub const EINSTELLUNGEN: [&str; 5] = ["aktives-fahrzeug", "erkennung-aus", "lbl-ordner", "ansichten.toml", "datensicherung.toml"];
+
 /// Art einer Datenquelle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuellArt {
@@ -235,14 +240,38 @@ impl Db {
     }
 
     /// Hat die Datenbank schon eigene Inhalte (Importe, eigene Texte/Labels,
-    /// Fahrzeugdaten)? Normdaten und reine Einstellungen zählen nicht.
+    /// Fahrzeugdaten)? Normdaten, Quellen ohne Einträge (z. B. die leere
+    /// Standardquelle „Eigene Labels“) und reine Einstellungen
+    /// ([`EINSTELLUNGEN`]) zählen nicht.
     pub fn hat_eigene_daten(&self) -> Result<bool> {
         let mut n: i64 = 0;
-        for t in ["data_source", "manufacturer", "ecu", "did", "dtc", "measurement", "coding_item", "adaptation", "can_message", "text_catalog", "eigener_text", "sollwert", "stellfunktion"] {
+        // Inhalte gehören immer zu einer Quelle — die Quellen-Tabelle selbst zählt nicht
+        for t in ["manufacturer", "ecu", "did", "dtc", "measurement", "coding_item", "adaptation", "can_message", "text_catalog", "eigener_text", "sollwert", "stellfunktion"] {
             n += self.con.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0))?;
         }
-        n += self.con.query_row("SELECT COUNT(*) FROM ablage WHERE pfad NOT IN ('aktives-fahrzeug', 'erkennung-aus', 'lbl-ordner')", [], |r| r.get::<_, i64>(0))?;
+        let (sql, werte) = Self::einstellungen_sql("SELECT COUNT(*) FROM ablage WHERE pfad NOT IN");
+        n += self.con.query_row(&sql, rusqlite::params_from_iter(werte), |r| r.get::<_, i64>(0))?;
         Ok(n > 0)
+    }
+
+    fn einstellungen_sql(anfang: &str) -> (String, [&'static str; EINSTELLUNGEN.len()]) {
+        (format!("{anfang} ({})", vec!["?"; EINSTELLUNGEN.len()].join(", ")), EINSTELLUNGEN)
+    }
+
+    /// Einstellungen dieses Rechners aus der Ablage (Pfad, Inhalt, geändert).
+    pub fn einstellungen(&self) -> Result<Vec<(String, String, String)>> {
+        let (sql, werte) = Self::einstellungen_sql("SELECT pfad, inhalt, geaendert FROM ablage WHERE pfad IN");
+        let mut st = self.con.prepare(&sql)?;
+        let v = st.query_map(rusqlite::params_from_iter(werte), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Einstellungen (aus [`Db::einstellungen`]) wieder eintragen.
+    pub fn einstellungen_setzen(&self, e: &[(String, String, String)]) -> Result<()> {
+        for (p, i, g) in e {
+            self.con.execute("INSERT OR REPLACE INTO ablage (pfad, inhalt, geaendert) VALUES (?1, ?2, ?3)", rusqlite::params![p, i, g])?;
+        }
+        Ok(())
     }
 
     /// Den ganzen Inhalt durch die Datenbank `quelle` ersetzen — über die
@@ -254,6 +283,11 @@ impl Db {
         std::fs::copy(quelle, &tmp)?;
         let r = (|| -> Result<()> {
             let neu = Db::oeffnen(&tmp)?; // prüft/aktualisiert die Schema-Version
+            // beschädigte Kopie nie übernehmen
+            let befund: String = neu.con.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if befund != "ok" {
+                anyhow::bail!(crate::tr!("Die Datenbank-Kopie ist beschädigt ({a}) — nichts übernommen.", a = befund));
+            }
             neu.festschreiben()?;
             let mut ziel = Connection::open(self.con.path().context("Datenbank ohne Pfad")?)?;
             ziel.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -662,6 +696,30 @@ mod tests {
         let s: std::collections::HashMap<_, _> = db.statistik().unwrap().into_iter().collect();
         assert_eq!(s["uds_service"], UDS_DIENSTE.len() as u64);
         assert_eq!(s["diagnostic_session"], 4);
+    }
+
+    #[test]
+    fn leere_quelle_und_einstellungen_sind_keine_eigenen_daten() {
+        let db = Db::im_speicher().unwrap();
+        db.normdaten_eintragen().unwrap();
+        assert!(!db.hat_eigene_daten().unwrap());
+        // Lesen legt die Quelle „Eigene Labels“ nicht an
+        assert!(db.eigene_labels().unwrap().is_empty());
+        assert!(db.quellen().unwrap().is_empty());
+        // leere Standardquelle (ältere Versionen haben sie immer angelegt) und Einstellungen
+        db.quelle_anlegen(QuellArt::User, labels::QUELLE, "", "", "").unwrap();
+        for p in EINSTELLUNGEN {
+            db.con.execute("INSERT INTO ablage (pfad, inhalt) VALUES (?1, 'x')", [p]).unwrap();
+        }
+        assert!(!db.hat_eigene_daten().unwrap());
+        assert_eq!(db.einstellungen().unwrap().len(), EINSTELLUNGEN.len());
+        // echte Nutzerdaten zählen
+        db.con.execute("INSERT INTO ablage (pfad, inhalt) VALUES ('firmenkopf.toml', 'x')", []).unwrap();
+        assert!(db.hat_eigene_daten().unwrap());
+        db.con.execute("DELETE FROM ablage WHERE pfad = 'firmenkopf.toml'", []).unwrap();
+        let q = db.quelle_anlegen(QuellArt::Odx, "Gekauft", "", "", "").unwrap();
+        db.con.execute("INSERT INTO dtc (dtc_code, title, source_id) VALUES ('P0001', 't', ?1)", [q]).unwrap();
+        assert!(db.hat_eigene_daten().unwrap());
     }
 
     #[test]

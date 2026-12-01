@@ -208,6 +208,7 @@ mod tests {
             rx: tx + 8,
             kennungen: (0..n).map(|i| (format!("{i:04X}"), "00".to_string())).collect(),
             tp20: None,
+            teil: String::new(),
         };
         let a = Sicherung {
             created: String::new(),

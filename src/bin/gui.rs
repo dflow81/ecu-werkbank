@@ -515,6 +515,9 @@ struct App {
     web_fahrzeug_zeigen: bool,
     /// Stand „Verbindung + Fahrzeug“ (siehe hintergrund.rs: verbindung_nr)
     verbindung_nr: u64,
+    /// `verbindung_nr` für die Hintergrund-Threads: ein wartender Auftrag prüft
+    /// sie unmittelbar vor dem ersten Buszugriff
+    stand: std::sync::Arc<std::sync::atomic::AtomicU64>,
     verbindung_fp: String,
     web_data: ecu_werkbank::web::Shared,
 
@@ -1004,7 +1007,6 @@ impl eframe::App for App {
             egui::Visuals::light()
         });
 
-        let stand_vorher = (self.backend().describe(), self.active_vehicle.clone());
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -1192,10 +1194,8 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
-        // Verbindung oder Fahrzeug vom Nutzer umgestellt: laufende Abfragen gehören zum alten Stand
-        if (self.backend().describe(), self.active_vehicle.clone()) != stand_vorher {
-            self.auftraege_verwerfen();
-        }
+        // Verbindung oder Fahrzeug umgestellt: laufende Abfragen gehören zum alten Stand
+        self.verbindung_nr();
 
         // (b) Modul-Seitenleiste — nur dort, wo Steuergeräte gewählt werden
         if matches!(self.tab, Tab::Codierung) {

@@ -98,7 +98,7 @@ pub fn parse_hex(s: &str) -> Option<Vec<u8>> {
     (0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect()
 }
 
-fn ascii(d: &[u8]) -> String {
+pub(crate) fn ascii(d: &[u8]) -> String {
     if !d.is_empty() && d.iter().all(|b| (0x20..=0x7E).contains(b)) {
         String::from_utf8_lossy(d).trim().to_string()
     } else {
@@ -299,10 +299,19 @@ pub fn restore(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&c
             w = uds.write_data_by_id(did, &want);
         }
     }
-    w.context(crate::trs!("Schreiben abgelehnt — evtl. ist eine Zugriffsberechtigung (Login/SecurityAccess) nötig (ecu-werkbank login …)"))?;
-    let after = uds.read_data_by_id(did).context(crate::trs!("Kontroll-Lesen"))?;
+    if let Err(e) = w {
+        if crate::uds::ist_abgelehnt(&e) {
+            return Err(e.context(crate::trs!("Schreiben abgelehnt — evtl. ist eine Zugriffsberechtigung (Login/SecurityAccess) nötig (ecu-werkbank login …)")));
+        }
+        // gesendet, aber keine gültige Antwort: kann geschrieben sein
+        return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde gesendet, aber nicht bestätigt ({a}). Bitte die Codierung neu lesen.", a = format!("{e:#}"))).into());
+    }
+    let after = match uds.read_data_by_id(did) {
+        Ok(a) => a,
+        Err(e) => return Err(crate::uds::AusgangUnklar(tr!("⚠ Ausgang unklar — die Codierung wurde angenommen, das Kontroll-Lesen schlug fehl ({a}). Bitte neu lesen.", a = format!("{e:#}"))).into()),
+    };
     if after != want {
-        bail!(tr!("Kontrolle fehlgeschlagen: gelesen {a} statt {b}", a = hex(&after), b = hex(&want)));
+        bail!(tr!("⚠ Angenommen, aber Kontrolle weicht ab: gelesen {a} statt {b}", a = hex(&after), b = hex(&want)));
     }
     Ok(before)
 }

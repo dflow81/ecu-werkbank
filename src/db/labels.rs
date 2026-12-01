@@ -14,13 +14,18 @@ use std::path::Path;
 /// Name der Quelle, zu der alle eigenen Labels gehören.
 pub const QUELLE: &str = "Eigene Labels";
 
-/// id der Quelle „Eigene Labels“ (wird bei Bedarf angelegt).
-fn quelle(db: &Db) -> Result<i64> {
-    if let Some(id) = db
+/// id der Quelle „Eigene Labels“, falls es sie schon gibt. Nur Lesen legt sie
+/// nicht an — sonst hätte jede frische Datenbank sofort eine (leere) Quelle.
+fn quelle_wenn_da(db: &Db) -> Result<Option<i64>> {
+    Ok(db
         .con
         .query_row("SELECT id FROM data_source WHERE source_type = 'USER' AND source_name = ?1 ORDER BY id LIMIT 1", params![QUELLE], |r| r.get(0))
-        .optional()?
-    {
+        .optional()?)
+}
+
+/// id der Quelle „Eigene Labels“ (zum Schreiben; wird bei Bedarf angelegt).
+fn quelle(db: &Db) -> Result<i64> {
+    if let Some(id) = quelle_wenn_da(db)? {
         return Ok(id);
     }
     db.quelle_anlegen(QuellArt::User, QUELLE, "", "", crate::trs!("eigene Label-Einträge"))
@@ -29,7 +34,7 @@ fn quelle(db: &Db) -> Result<i64> {
 impl Db {
     /// Alle eigenen Labels: (id, Inhalt wie eine Label-Datei).
     pub fn eigene_labels(&self) -> Result<Vec<(i64, LabelFile)>> {
-        let q = quelle(self)?;
+        let Some(q) = quelle_wenn_da(self)? else { return Ok(Vec::new()) };
         let mut st = self.con.prepare("SELECT id, diagnostic_address, ecu_name, software_number, can_tx, can_rx, coding_did FROM ecu WHERE source_id = ?1 ORDER BY diagnostic_address, id")?;
         let koepfe: Vec<(i64, EcuHeader)> = st
             .query_map(params![q], |r| {
@@ -120,7 +125,8 @@ impl Db {
     /// Sollwerte und Stellfunktionen aller ANDEREN Quellen (Datenpakete, im
     /// Datenbank-Editor eingetragen) — die eigenen Labels liefert [`Db::eigene_labels`].
     pub fn sollwerte_und_stellfunktionen_fremd(&self) -> Result<(Vec<(Option<u16>, Sollwert)>, Vec<crate::control::Stellfunktion>)> {
-        let q = quelle(self)?;
+        // ohne Quelle „Eigene Labels“ ist alles fremd (ids sind > 0)
+        let q = quelle_wenn_da(self)?.unwrap_or(-1);
         let mut st = self.con.prepare(
             "SELECT e.diagnostic_address, s.quelle, s.kennung, s.feld, s.min, s.max, s.name FROM sollwert s LEFT JOIN ecu e ON e.id = s.ecu_id WHERE s.source_id <> ?1 ORDER BY s.source_id, s.id",
         )?;
@@ -134,7 +140,7 @@ impl Db {
 
     /// Ein eigenes Label entfernen.
     pub fn label_entfernen(&self, id: i64) -> Result<bool> {
-        let q = quelle(self)?;
+        let Some(q) = quelle_wenn_da(self)? else { return Ok(false) };
         Ok(self.con.execute("DELETE FROM ecu WHERE id = ?1 AND source_id = ?2", params![id, q])? > 0)
     }
 

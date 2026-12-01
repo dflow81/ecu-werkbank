@@ -8,22 +8,36 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Codierung zurückschreiben** (Terminal und GUI) prüft vorher VIN und Teilenummer gegen die
   Sicherung. Bei einer Abweichung wird nie geschrieben. Fehlt eine Seite (Sicherung ohne VIN,
   VIN nicht lesbar), geht es nur ausdrücklich: `--ohne-abgleich` bzw. Haken in der GUI.
-  Dieselbe Regel gilt für `anpassung-zurueck` und `anpassung-schreibtest`.
+  Dieselbe Regel gilt für `anpassung-zurueck` und `anpassung-schreibtest`: Neue
+  Anpassungs-Sicherungen enthalten die Teilenummer, sie wird vor jedem Schreiben (UDS und
+  TP 2.0) abgeglichen. Ältere Sicherungen ohne Teilenummer bleiben lesbar.
+- Der Haken „ohne VIN-/Teilenummer-Abgleich“ gilt nur für **einen** Schreibversuch. Er geht
+  bei Abbruch, anderer Auswahl, Neuladen und Fahrzeug- oder Adapterwechsel zurück.
 - **Anpassungen:** Die bisherigen Werte werden jetzt **vor** dem ersten Schreiben dauerhaft
-  gesichert. Klappt das nicht, wird nichts geschrieben. Die Ausgabe unterscheidet „vom
-  Steuergerät abgelehnt“ und „Ergebnis unklar“ (geschrieben, aber Kontroll-Lesen fehlgeschlagen).
+  gesichert. Klappt das nicht, wird nichts geschrieben. Die Ausgabe unterscheidet:
+  geschrieben und kontrolliert, stand schon so, vom Steuergerät abgelehnt, nicht gesendet,
+  angenommen mit abweichendem Kontrollwert und „Ergebnis unklar“. Unklar heißt: gesendet,
+  aber keine gültige Antwort oder Kontroll-Lesen fehlgeschlagen. Das gilt auch für Codierung
+  und TP-2.0-Anpassung.
 - **Schreibtest** (`anpassung-schreibtest`) mit denselben Schutzprüfungen wie das
   Zurückschreiben: gesperrte Kennungen (Kilometerstand), Bordspannung, VIN, Sicherung vorher.
 - **Ein Auftrag je Adapter:** Laufen zwei Abfragen auf demselben Adapter (z. B. Suchlauf und
   Messwertblöcke, oder die automatische Erkennung), bekommt die zweite eine klare Meldung,
-  statt dazwischenzufunken. Nach einem Wechsel von Fahrzeug oder Verbindung werden alte
-  Ergebnisse verworfen.
+  statt dazwischenzufunken. Nach einem Wechsel von Fahrzeug oder Verbindung starten wartende
+  Aufträge nicht mehr (auch nicht nach dem Warten auf den Adapter); sie senden nichts. Offene
+  Live-Kanäle werden geschlossen. Ein schon begonnener Schreibvorgang meldet sein Ergebnis
+  mit Hinweis.
 
 ### Datensicherung
 - Das ZIP enthält jetzt eine stimmige Kopie der ganzen Fahrzeug-Datenbank, also auch
   **importierte Diagnosequellen** (ODX/PDX, Textkataloge, DBC). Enthält sie lokale Quellen,
   steht im ZIP ein Hinweis „nicht weitergeben“. Ältere Sicherungen lassen sich weiter einspielen.
-- Vor dem Einspielen wird das ZIP ganz geprüft (Inhaltsverzeichnis, Größen, Prüfsummen).
+  In einen frischen Datenordner wird die Datenbank ohne `--ueberschreiben` eingespielt; die
+  leere Standardquelle „Eigene Labels“ und reine Einstellungen zählen nicht als eigene Daten.
+  Vorhandene Nutzerdaten bleiben geschützt. Aufruf: `ecu-werkbank datensicherung-zurueck <ZIP>`.
+- Vor dem Einspielen wird das ZIP ganz geprüft (Inhaltsverzeichnis, lokale Dateiköpfe gegen
+  Inhaltsverzeichnis, Eintragsgrenzen, Größen, Prüfsummen), die Datenbank-Kopie zusätzlich auf
+  Beschädigung.
   Eine beschädigte Sicherung bricht mit einer verständlichen Meldung ab, ohne etwas zu übernehmen.
 
 ### Behoben

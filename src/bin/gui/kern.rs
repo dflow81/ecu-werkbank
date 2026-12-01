@@ -215,6 +215,7 @@ impl App {
             web_qr: false,
             web_fahrzeug_zeigen: false,
             verbindung_nr: 0,
+            stand: Default::default(),
             verbindung_fp: String::new(),
             web_data: Default::default(),
             svc_tx: "0x7E0".into(),
@@ -815,7 +816,7 @@ impl App {
     pub(super) fn fz_clear(&mut self, m: &ecu_werkbank::report::ModuleReport) {
         let be = self.backend();
         let m = m.clone();
-        self.im_hintergrund(tr!("Fehlerspeicher {a} löschen", a = m.title()), move || {
+        self.im_hintergrund_schreiben(tr!("Fehlerspeicher {a} löschen", a = m.title()), move || {
             let res: anyhow::Result<()> = (|| {
                 if m.protocol == "TP 2.0" {
                     let a = m.address.ok_or_else(|| anyhow::anyhow!(tr!("keine TP-2.0-Adresse")))? as u8;
@@ -944,7 +945,7 @@ impl App {
             return;
         };
         let be = self.backend();
-        self.im_hintergrund(tr!("Fehlercodes löschen"), move || {
+        self.im_hintergrund_schreiben(tr!("Fehlercodes löschen"), move || {
             let res = (|| -> anyhow::Result<()> {
                 let tp = be.open(tx, rx)?;
                 let uds = Uds::new(&*tp);
@@ -987,7 +988,7 @@ impl App {
     pub(super) fn svc_senden(&mut self, plan: SvcPlan) {
         let be = self.backend();
         self.svc_result = tr!("Wird gesendet …");
-        self.im_hintergrund(tr!("Service senden"), move || {
+        self.im_hintergrund_schreiben(tr!("Service senden"), move || {
             let hex = |r: &[u8]| r.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
             let res = (|| -> anyhow::Result<String> {
                 let (tx, rx) = match &plan {

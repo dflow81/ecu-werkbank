@@ -156,7 +156,7 @@ impl App {
     pub(super) fn run_tp_clear(&mut self) {
         let Some(addr) = self.tp_address_oder_meldung() else { return };
         let be = self.backend();
-        self.im_hintergrund(tr!("Fehlerspeicher löschen"), move || {
+        self.im_hintergrund_schreiben(tr!("Fehlerspeicher löschen"), move || {
             let res = kwp::open_session(&be, addr).and_then(|mut ch| Kwp::new(&mut ch).clear_dtcs());
             Box::new(move |app: &mut App| {
                 app.status = match res {
@@ -653,7 +653,7 @@ impl App {
                 let (kanal, wert) = (kanal.unwrap_or_default(), wert.unwrap_or_default());
                 let w = |b: &[u8]| if b.len() == 2 { u16::from_be_bytes([b[0], b[1]]).to_string() } else { ecu_werkbank::backup::hex(b) };
                 let be = self.backend();
-                self.im_hintergrund(tr!("Anpassung speichern"), move || {
+                self.im_hintergrund_schreiben(tr!("Anpassung speichern"), move || {
                     let zeile = match kwp::anpassung_schreiben(&be, addr, kanal, wert) {
                         Ok(kwp::Schreiben::Probelauf { anfrage, alt }) => tr!("Kanal {a}: Probelauf — nichts gesendet. Jetzt {b}, würde senden: {c}", a = format!("{kanal:03}"), b = w(&alt), c = ecu_werkbank::backup::hex(&anfrage)),
                         Ok(kwp::Schreiben::Geschrieben { alt, danach }) if danach == wert.to_be_bytes() => tr!("Kanal {a}: gespeichert und kontrolliert, {b} → {c}", a = format!("{kanal:03}"), b = w(&alt), c = w(&danach)),

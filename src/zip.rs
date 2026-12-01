@@ -153,70 +153,139 @@ struct Eintrag {
     laenge: usize,
 }
 
-/// ZIP vollständig prüfen, **bevor** etwas entpackt wird: Inhaltsverzeichnis
-/// am Ende vorhanden und stimmig, jeder Eintrag mit passendem Kopf, Größe und
-/// Prüfsumme (CRC-32), keine doppelten Namen. Nur „stored“ (ohne Kompression).
+/// ZIP vollständig prüfen, **bevor** etwas entpackt wird:
+/// - Ende des Inhaltsverzeichnisses (EOCD) genau am Dateiende (mit Kommentar),
+///   nur ein Teil, kein ZIP64, Inhaltsverzeichnis unmittelbar davor;
+/// - jeder Eintrag: lokaler Dateikopf vorhanden und **gleich** zum
+///   Inhaltsverzeichnis (Methode, relevante Flags, Prüfsumme, Größen, Name);
+///   keine Verschlüsselung, nur „stored“ (ohne Kompression);
+/// - Eintragsgrenzen: Kopf und Daten liegen vor dem Inhaltsverzeichnis und
+///   überlappen sich nicht;
+/// - Prüfsumme (CRC-32) des Inhalts; keine doppelten Namen; Ordner ohne Inhalt.
 fn pruefen(data: &[u8]) -> Result<Vec<Eintrag>> {
     let kaputt = |was: String| anyhow::anyhow!(tr!("ZIP beschädigt: {a}", a = was));
     let u16_at = |o: usize| -> Result<u16> { data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into())) };
     let u32_at = |o: usize| -> Result<u32> { data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into())) };
-    // Ende des Inhaltsverzeichnisses (EOCD): von hinten suchen (Kommentar ≤ 64 KB)
+    // Ende des Inhaltsverzeichnisses (EOCD): von hinten suchen (Kommentar ≤ 64 KB);
+    // die Kommentarlänge muss genau bis zum Dateiende reichen
     let min = data.len().saturating_sub(22 + 0xFFFF);
-    let eocd = (min..=data.len().saturating_sub(22)).rev().find(|&o| data.len() >= 22 && u32_at(o).ok() == Some(0x0605_4b50));
+    let eocd = (min..=data.len().saturating_sub(22))
+        .rev()
+        .find(|&o| data.len() >= 22 && u32_at(o).ok() == Some(0x0605_4b50) && u16_at(o + 20).is_ok_and(|k| o + 22 + k as usize == data.len()));
     let Some(eocd) = eocd else {
         return Err(kaputt(tr!("das Inhaltsverzeichnis am Ende fehlt — ist die Datei abgeschnitten oder unvollständig kopiert?")));
     };
-    let anzahl = u16_at(eocd + 10)? as usize;
-    let cd_groesse = u32_at(eocd + 12)? as usize;
-    let cd_start = u32_at(eocd + 16)? as usize;
-    if cd_start.checked_add(cd_groesse).is_none_or(|e| e > eocd) {
-        return Err(kaputt(tr!("Inhaltsverzeichnis liegt außerhalb der Datei")));
+    let (disk, cd_disk) = (u16_at(eocd + 4)?, u16_at(eocd + 6)?);
+    let (auf_disk, anzahl) = (u16_at(eocd + 8)?, u16_at(eocd + 10)?);
+    let cd_groesse = u32_at(eocd + 12)?;
+    let cd_start = u32_at(eocd + 16)?;
+    if anzahl == 0xFFFF || cd_groesse == 0xFFFF_FFFF || cd_start == 0xFFFF_FFFF {
+        anyhow::bail!(tr!("ZIP64 (sehr große Archive) wird nicht unterstützt."));
     }
-    let mut out = Vec::with_capacity(anzahl);
+    if disk != 0 || cd_disk != 0 || auf_disk != anzahl {
+        return Err(kaputt(tr!("mehrteiliges Archiv oder widersprüchliche Anzahl der Einträge")));
+    }
+    let (anzahl, cd_groesse, cd_start) = (anzahl as usize, cd_groesse as usize, cd_start as usize);
+    if cd_start.checked_add(cd_groesse) != Some(eocd) {
+        return Err(kaputt(tr!("Inhaltsverzeichnis liegt nicht dort, wo das Ende es angibt")));
+    }
+    let mut out: Vec<Eintrag> = Vec::with_capacity(anzahl);
     let mut namen = std::collections::BTreeSet::new();
+    // belegte Bereiche (Kopf bis Datenende) — dürfen sich nicht überlappen
+    let mut bereiche: Vec<(usize, usize, String)> = Vec::with_capacity(anzahl);
     let mut o = cd_start;
     for _ in 0..anzahl {
-        if u32_at(o)? != 0x0201_4b50 {
+        if o + 46 > eocd || u32_at(o)? != 0x0201_4b50 {
             return Err(kaputt(tr!("Eintrag im Inhaltsverzeichnis fehlt oder ist zerstört")));
         }
+        let flags = u16_at(o + 8)?;
         let methode = u16_at(o + 10)?;
         let crc = u32_at(o + 16)?;
-        let gepackt = u32_at(o + 20)? as usize;
-        let groesse = u32_at(o + 24)? as usize;
+        let gepackt = u32_at(o + 20)?;
+        let groesse = u32_at(o + 24)?;
         let (nl, xl, kl) = (u16_at(o + 28)? as usize, u16_at(o + 30)? as usize, u16_at(o + 32)? as usize);
-        let kopf = u32_at(o + 42)? as usize;
-        let name_b = data.get(o + 46..o + 46 + nl).ok_or_else(|| kaputt(crate::trs!("abgeschnitten").into()))?;
+        let teil_nr = u16_at(o + 34)?;
+        let kopf = u32_at(o + 42)?;
+        let ende = o + 46 + nl + xl + kl;
+        if ende > eocd {
+            return Err(kaputt(tr!("Eintrag im Inhaltsverzeichnis fehlt oder ist zerstört")));
+        }
+        let name_b = &data[o + 46..o + 46 + nl];
         let name = String::from_utf8_lossy(name_b).into_owned();
-        o += 46 + nl + xl + kl;
+        o = ende;
+        if gepackt == 0xFFFF_FFFF || groesse == 0xFFFF_FFFF || kopf == 0xFFFF_FFFF {
+            anyhow::bail!(tr!("ZIP64 (sehr große Archive) wird nicht unterstützt."));
+        }
+        if flags & 0x0041 != 0 {
+            anyhow::bail!(tr!("{a}: verschlüsselte ZIP-Einträge werden nicht unterstützt.", a = name));
+        }
         if methode != 0 {
             anyhow::bail!(tr!("ZIP mit Kompression wird nicht unterstützt — bitte „stored“ (z. B. aus akte-zip)."));
         }
-        if gepackt != groesse {
+        let (gepackt, groesse, kopf) = (gepackt as usize, groesse as usize, kopf as usize);
+        if gepackt != groesse || teil_nr != 0 {
             return Err(kaputt(tr!("{a}: Größen passen nicht zusammen", a = name)));
+        }
+        if name.is_empty() || (name.ends_with('/') && groesse != 0) {
+            return Err(kaputt(tr!("{a}: ungültiger Eintrag", a = name)));
         }
         if !namen.insert(name.clone()) {
             return Err(kaputt(tr!("{a} steht doppelt darin", a = name)));
         }
-        // lokaler Kopf muss zum Inhaltsverzeichnis passen
-        if u32_at(kopf)? != 0x0403_4b50 {
+        // lokaler Kopf muss vollständig vor dem Inhaltsverzeichnis liegen …
+        if kopf.checked_add(30).is_none_or(|e| e > cd_start) || u32_at(kopf)? != 0x0403_4b50 {
             return Err(kaputt(tr!("{a}: Dateikopf fehlt", a = name)));
         }
+        // … und zum Inhaltsverzeichnis passen: Methode, Flags (Verschlüsselung,
+        // Datenbeschreiber, UTF-8-Namen), Prüfsumme, Größen und Name
+        let l_flags = u16_at(kopf + 6)?;
+        let l_methode = u16_at(kopf + 8)?;
+        let (l_crc, l_gepackt, l_groesse) = (u32_at(kopf + 14)?, u32_at(kopf + 18)? as usize, u32_at(kopf + 22)? as usize);
         let (lnl, lxl) = (u16_at(kopf + 26)? as usize, u16_at(kopf + 28)? as usize);
+        const RELEVANT: u16 = 0x0001 | 0x0008 | 0x0040 | 0x0800;
+        if l_methode != methode || l_flags & RELEVANT != flags & RELEVANT {
+            return Err(kaputt(tr!("{a}: Dateikopf widerspricht dem Inhaltsverzeichnis (Methode/Flags)", a = name)));
+        }
+        // mit Datenbeschreiber (Bit 3) dürfen Prüfsumme und Größen im Kopf 0 sein
+        let beschreiber = flags & 0x0008 != 0;
+        let kopf_null = l_crc == 0 && l_gepackt == 0 && l_groesse == 0;
+        if !(beschreiber && kopf_null) && (l_crc != crc || l_gepackt != gepackt || l_groesse != groesse) {
+            return Err(kaputt(tr!("{a}: Dateikopf widerspricht dem Inhaltsverzeichnis (Prüfsumme/Größe)", a = name)));
+        }
         if data.get(kopf + 30..kopf + 30 + lnl) != Some(name_b) {
             return Err(kaputt(tr!("{a}: Name im Dateikopf weicht ab", a = name)));
         }
         let start = kopf + 30 + lnl + lxl;
-        let inhalt = start.checked_add(groesse).and_then(|e| data.get(start..e)).filter(|_| start + groesse <= cd_start);
-        let Some(inhalt) = inhalt else {
+        let daten_ende = start.checked_add(groesse).filter(|&e| e <= cd_start);
+        let Some(daten_ende) = daten_ende else {
             return Err(kaputt(tr!("{a}: Daten abgeschnitten", a = name)));
         };
-        if crc32(inhalt) != crc {
+        // Datenbeschreiber (12 bzw. 16 Byte) gehört noch zum Eintrag
+        let belegt_bis = if beschreiber {
+            let mit_sig = u32_at(daten_ende).ok() == Some(0x0807_4b50);
+            let e = daten_ende + if mit_sig { 16 } else { 12 };
+            let d = if mit_sig { daten_ende + 4 } else { daten_ende };
+            if e > cd_start || u32_at(d)? != crc || u32_at(d + 4)? as usize != gepackt || u32_at(d + 8)? as usize != groesse {
+                return Err(kaputt(tr!("{a}: Datenbeschreiber widerspricht dem Inhaltsverzeichnis", a = name)));
+            }
+            e
+        } else {
+            daten_ende
+        };
+        if crc32(&data[start..daten_ende]) != crc {
             return Err(kaputt(tr!("{a}: Prüfsumme stimmt nicht — Inhalt verändert oder beschädigt", a = name)));
         }
+        bereiche.push((kopf, belegt_bis, name.clone()));
         out.push(Eintrag { name, start, laenge: groesse });
     }
-    if o != cd_start + cd_groesse {
+    if o != eocd {
         return Err(kaputt(tr!("Größe des Inhaltsverzeichnisses stimmt nicht")));
+    }
+    bereiche.sort();
+    for w in bereiche.windows(2) {
+        if w[1].0 < w[0].1 {
+            return Err(kaputt(tr!("{a} und {b} überlappen sich", a = w[0].2, b = w[1].2)));
+        }
     }
     Ok(out)
 }
@@ -340,6 +409,111 @@ mod tests {
             assert_eq!(n, vec!["P/x.txt".to_string()]);
         }
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Lokaler Kopf + Daten und Eintrag im Inhaltsverzeichnis von Hand (für Fehlerfälle).
+    fn lokal(name: &str, inhalt: &[u8], methode: u16, flags: u16, crc: u32) -> Vec<u8> {
+        let mut h = Vec::new();
+        h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        h.extend_from_slice(&20u16.to_le_bytes());
+        h.extend_from_slice(&flags.to_le_bytes());
+        h.extend_from_slice(&methode.to_le_bytes());
+        h.extend_from_slice(&[0; 4]);
+        h.extend_from_slice(&crc.to_le_bytes());
+        h.extend_from_slice(&(inhalt.len() as u32).to_le_bytes());
+        h.extend_from_slice(&(inhalt.len() as u32).to_le_bytes());
+        h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        h.extend_from_slice(&0u16.to_le_bytes());
+        h.extend_from_slice(name.as_bytes());
+        h.extend_from_slice(inhalt);
+        h
+    }
+
+    fn zentral(name: &str, inhalt: &[u8], offset: u32) -> Vec<u8> {
+        let mut c = Vec::new();
+        c.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        c.extend_from_slice(&20u16.to_le_bytes());
+        c.extend_from_slice(&20u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&[0; 4]);
+        c.extend_from_slice(&crc32(inhalt).to_le_bytes());
+        c.extend_from_slice(&(inhalt.len() as u32).to_le_bytes());
+        c.extend_from_slice(&(inhalt.len() as u32).to_le_bytes());
+        c.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        c.extend_from_slice(&[0; 12]);
+        c.extend_from_slice(&offset.to_le_bytes());
+        c.extend_from_slice(name.as_bytes());
+        c
+    }
+
+    fn mit_ende(mut lokal: Vec<u8>, zentral: Vec<u8>, n: u16) -> Vec<u8> {
+        let start = lokal.len() as u32;
+        lokal.extend_from_slice(&zentral);
+        lokal.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        lokal.extend_from_slice(&[0; 4]);
+        lokal.extend_from_slice(&n.to_le_bytes());
+        lokal.extend_from_slice(&n.to_le_bytes());
+        lokal.extend_from_slice(&(zentral.len() as u32).to_le_bytes());
+        lokal.extend_from_slice(&start.to_le_bytes());
+        lokal.extend_from_slice(&0u16.to_le_bytes());
+        lokal
+    }
+
+    #[test]
+    fn widersprueche_zwischen_kopf_und_inhaltsverzeichnis_werden_abgelehnt() {
+        let a = b"a = 1\n";
+        let ok = mit_ende(lokal("X/a.toml", a, 0, 0, crc32(a)), zentral("X/a.toml", a, 0), 1);
+        assert_eq!(pruefen(&ok).unwrap().len(), 1, "Gegenprobe: von Hand gebaut ist gültig");
+        let fehler = |d: Vec<u8>| format!("{:#}", pruefen(&d).err().expect("muss abgelehnt werden"));
+        // lokaler Kopf: andere Methode, anderes Flag, andere Prüfsumme
+        let e = fehler(mit_ende(lokal("X/a.toml", a, 8, 0, crc32(a)), zentral("X/a.toml", a, 0), 1));
+        assert!(e.contains("Methode"), "{e}");
+        let e = fehler(mit_ende(lokal("X/a.toml", a, 0, 0x0001, crc32(a)), zentral("X/a.toml", a, 0), 1));
+        assert!(e.contains("Flags"), "{e}");
+        let e = fehler(mit_ende(lokal("X/a.toml", a, 0, 0, 0x1234_5678), zentral("X/a.toml", a, 0), 1));
+        assert!(e.contains("Prüfsumme/Größe"), "{e}");
+        // ineinander verschachtelt: die Daten von A enthalten einen gültigen Eintrag B
+        let b = b"b = 2\n";
+        let innen = lokal("X/b.toml", b, 0, 0, crc32(b));
+        let aussen = lokal("X/a.toml", &innen, 0, 0, crc32(&innen));
+        let off_b = (30 + "X/a.toml".len()) as u32;
+        let z = [zentral("X/a.toml", &innen, 0), zentral("X/b.toml", b, off_b)].concat();
+        let e = fehler(mit_ende(aussen, z, 2));
+        assert!(e.contains("überlappen"), "{e}");
+        // Anzahl im Ende widersprüchlich; Müll hinter dem Ende
+        let mut d = ok.clone();
+        let n = d.len();
+        d[n - 14] = 2; // Einträge auf diesem Teil ≠ gesamt
+        assert!(fehler(d).contains("Anzahl"));
+        let mut d = ok.clone();
+        d.extend_from_slice(b"Muell");
+        assert!(fehler(d).contains("Inhaltsverzeichnis"));
+    }
+
+    #[test]
+    fn gueltige_fremde_zips_mit_datenbeschreiber_gehen() {
+        // python schreibt in einen Datenstrom: Bit 3, Prüfsumme/Größen im Datenbeschreiber
+        if !cfg!(unix) {
+            return;
+        }
+        let Ok(o) = std::process::Command::new("python3")
+            .args(["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.stdout.buffer,'w',zipfile.ZIP_STORED); z.writestr('P/x.txt','hallo'); z.writestr('P/y.txt','welt'); z.close()"])
+            .output()
+        else {
+            return;
+        };
+        if !o.status.success() {
+            return;
+        }
+        let e = pruefen(&o.stdout).unwrap();
+        assert_eq!(e.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["P/x.txt", "P/y.txt"]);
+        assert_eq!(&o.stdout[e[1].start..e[1].start + e[1].laenge], b"welt");
+        // Datenbeschreiber verfälscht → abgelehnt
+        let mut d = o.stdout.clone();
+        let pos = d.windows(4).position(|w| w == [0x50, 0x4b, 0x07, 0x08]).expect("Datenbeschreiber");
+        d[pos + 8] ^= 0x01;
+        assert!(pruefen(&d).is_err());
     }
 
     #[test]

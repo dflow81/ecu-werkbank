@@ -65,7 +65,7 @@ impl App {
 
     fn run_obd_clear(&mut self) {
         let be = self.backend();
-        self.im_hintergrund(tr!("OBD-Fehler löschen"), move || {
+        self.im_hintergrund_schreiben(tr!("OBD-Fehler löschen"), move || {
             let res = be.open(obd::DEFAULT_TX, obd::DEFAULT_RX).and_then(|tp| Obd::new(&*tp).clear());
             Box::new(move |app: &mut App| {
                 app.status = match res {

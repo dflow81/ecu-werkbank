@@ -41,7 +41,7 @@ mod tests {
         let _g = crate::history::TEST_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("vag-kt-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
-        let g = crate::anpassung::Geraet { name: "Kombi".into(), tx: 0x714, rx: 0x77E, kennungen: Default::default(), tp20: None };
+        let g = crate::anpassung::Geraet { name: "Kombi".into(), tx: 0x714, rx: 0x77E, kennungen: Default::default(), tp20: None, teil: String::new() };
         let k = schluessel(geraet(&g), 0x2243);
         assert_eq!(k, "714-2243");
         let bn = crate::anpassung::Geraet { tp20: Some(0x20), ..g };
