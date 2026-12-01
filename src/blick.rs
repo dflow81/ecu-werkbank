@@ -170,6 +170,7 @@ mod tests {
             pruefwerte: Vec::new(),
             modules: vec![m],
             comparison: None,
+            history_path: None,
         }
     }
 

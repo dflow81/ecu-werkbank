@@ -250,28 +250,36 @@ pub(super) fn kaufcheck_aus_scan(out: Option<&std::path::Path>, note: &str, fahr
 }
 
 pub(super) fn reparaturbericht(be: &Backend, db: &LabelDb, arbeiten: &str, fahrzeug: Option<&str>) -> Result<()> {
-    use ecu_werkbank::history;
+    use ecu_werkbank::{history, repair::{self, Readiness}};
     let active = active_vehicle(fahrzeug)?;
     let mut after = ecu_werkbank::report::scan(be, db, true, |_| {})?;
     let v = after.assign_vehicle(active.as_deref())?;
     let before = history::letzter(&v.key).map(|(_, r)| r).context(tr!("Kein früherer Scan als „vorher“ — vor der Reparatur `report` oder `check` ausführen"))?;
+    repair::gehoert_zusammen(&before, &after)?;
     after.reparatur = arbeiten.trim().to_string();
     after.comparison = history::compare_with_previous(&after);
-    let offen: Vec<String> = be
-        .open(ecu_werkbank::obd::DEFAULT_TX, ecu_werkbank::obd::DEFAULT_RX)
-        .ok()
-        .and_then(|tp| ecu_werkbank::obd::Obd::new(&*tp).readiness().ok())
-        .map(|r| r.monitors.iter().filter(|m| m.available && !m.complete).map(|m| m.name.to_string()).collect())
-        .unwrap_or_default();
+    let readiness = repair::readiness_lesen(be);
+    // Nachher-Scan zuerst sichern — schlägt das fehl, gibt es keinen Bericht
+    let gespeichert = history::save(&after).context(tr!("Nachher-Scan sichern"))?;
     let out = v.sub("berichte")?.join(ecu_werkbank::vehicle::stamped("reparaturbericht", "pdf"));
-    ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::repair::bericht_pdf(&before, &after, arbeiten, &offen))?;
-    history::save(&after)?;
-    let d = history::diff(&before, &after, &[]);
+    ecu_werkbank::ablage::schreiben(&out, repair::bericht_pdf(&before, &after, arbeiten, &readiness)).with_context(|| tr!("Reparaturbericht schreiben: {a}", a = out.display()))?;
+    let b = repair::bewerten(&before, &after, &readiness);
+    let d = &b.diff;
     println!("{}", tr!("Vorher {a} Fehler ({b}), nachher {c} Fehler.", a = before.total_dtcs(), b = before.created, c = after.total_dtcs()));
     println!("{}", tr!("Behoben: {a}, noch da: {b}, neu: {c}", a = d.gone.len(), b = d.still.len(), c = d.new.len()));
-    if !offen.is_empty() {
-        println!("{}", tr!("Readiness offen: {a}", a = offen.join(", ")));
+    if !d.ungeprueft.is_empty() {
+        println!("{}", tr!("Nicht nachgeprüft (Steuergerät nicht lesbar): {a}", a = d.ungeprueft.iter().map(|i| format!("{} ({})", i.code, i.module)).collect::<Vec<_>>().join(", ")));
     }
+    if !b.nicht_lesbar.is_empty() {
+        println!("{}", tr!("Nachher nicht lesbar: {a}", a = b.nicht_lesbar.join(", ")));
+    }
+    match &b.readiness {
+        Readiness::Geprueft(offen) if !offen.is_empty() => println!("{}", tr!("Readiness offen: {a}", a = offen.join(", "))),
+        Readiness::Geprueft(_) => {}
+        Readiness::NichtPruefbar(g) => println!("{}", tr!("Readiness nicht prüfbar: {a}", a = g)),
+    }
+    println!("→ {}", b.urteil.text());
+    println!("{}", tr!("Scan gesichert: {a}", a = gespeichert.display()));
     println!("{}", tr!("PDF: {a}", a = out.display()));
     Ok(())
 }

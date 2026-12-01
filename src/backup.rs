@@ -195,9 +195,9 @@ pub fn save(b: &CodingBackup) -> Result<PathBuf> {
     };
     let dir = backup_dir(&key);
     std::fs::create_dir_all(&dir).with_context(|| tr!("Ordner anlegen: {a}", a = dir.display()))?;
-    let path = dir.join(format!("{}.toml", b.timestamp));
-    crate::ablage::schreiben(&path, toml::to_string(b)?).with_context(|| tr!("Schreiben: {a}", a = path.display()))?;
-    Ok(path)
+    let wunsch = dir.join(format!("{}.toml", b.timestamp));
+    // gleicher Zeitstempel: nie eine andere Sicherung überschreiben
+    crate::ablage::neu_anlegen(&wunsch, toml::to_string(b)?).with_context(|| tr!("Schreiben: {a}", a = wunsch.display()))
 }
 
 pub fn load(path: &Path) -> Result<CodingBackup> {
@@ -217,7 +217,8 @@ pub fn list_all() -> Vec<(PathBuf, CodingBackup)> {
             }
         }
     }
-    v.sort_by_key(|(_, b)| std::cmp::Reverse(b.timestamp));
+    // neueste zuerst; bei gleichem Zeitstempel die zuletzt gespeicherte
+    v.sort_by_key(|(p, b)| std::cmp::Reverse((b.timestamp, crate::ablage::folge(p))));
     v
 }
 

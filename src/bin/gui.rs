@@ -593,7 +593,9 @@ struct App {
     rp_before: Option<ecu_werkbank::report::ScanReport>,
     rp_arbeiten: String,
     /// Schritt, Ergebnis: Scan und (nach der Reparatur) noch offene Readiness-Tests
-    rp_job: Option<(u8, mpsc::Receiver<Result<(ecu_werkbank::report::ScanReport, Vec<String>), String>>)>,
+    rp_job: Option<(u8, mpsc::Receiver<Result<(ecu_werkbank::report::ScanReport, ecu_werkbank::repair::Readiness), String>>)>,
+    /// `verbindung_nr`, zu der der laufende Reparatur-Scan bzw. der Vorher-Stand gehört
+    rp_nr: u64,
     rp_confirm_clear: bool,
     rp_cleared: Vec<(String, Result<(), String>)>,
 

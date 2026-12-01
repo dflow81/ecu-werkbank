@@ -108,6 +108,9 @@ pub struct ScanReport {
     /// Vergleich mit dem vorherigen Scan desselben Fahrzeugs (nicht gespeichert)
     #[serde(skip)]
     pub comparison: Option<crate::history::Comparison>,
+    /// Herkunft eines aus der Historie geladenen Scans (nicht gespeichert).
+    #[serde(skip)]
+    pub history_path: Option<std::path::PathBuf>,
 }
 
 /// Bedeutung des UDS-Statusbytes (ISO 14229-1, DTCStatusMask).
@@ -430,6 +433,7 @@ pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut pr
         pruefwerte: Vec::new(),
         modules,
         comparison: None,
+        history_path: None,
     })
 }
 
@@ -922,6 +926,7 @@ mod tests {
             pruefwerte: Vec::new(),
             modules,
             comparison: None,
+            history_path: None,
         }
     }
 

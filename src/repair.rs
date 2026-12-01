@@ -7,7 +7,7 @@ use crate::limits::Stufe;
 use crate::pdf::{self, Font};
 use crate::report::{clip, group_thousands, Layout, ScanReport, MARGIN};
 use crate::transport::Backend;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Fehlerspeicher aller Steuergeräte eines Scans löschen (+ OBD-II).
 /// Liefert je Steuergerät (Name, Ergebnis).
@@ -43,9 +43,135 @@ pub fn clear_all(be: &Backend, r: &ScanReport) -> Vec<(String, Result<(), String
     out
 }
 
-/// Reparaturbericht als PDF.
-pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, readiness_offen: &[String]) -> Vec<u8> {
+/// Vorher-Stand festhalten: als „vor Reparatur“ markieren und in der Historie
+/// speichern. Erst nach erfolgreicher Speicherung gilt der Scan als Grundlage
+/// (Pfad zurück); ein Fehler nennt Pfad und Ursache.
+pub fn vorher_festhalten(r: &mut ScanReport) -> Result<std::path::PathBuf> {
+    r.note = crate::trs!("vor Reparatur").to_string();
+    crate::history::save(r).context(crate::trs!("Vorher-Stand konnte nicht gesichert werden"))
+}
+
+/// Gehört der Nachher-Scan zum selben Fahrzeug wie der Vorher-Scan?
+/// Der Fahrzeugordner muss passen und beide Scans brauchen eine passende VIN.
+pub fn gehoert_zusammen(before: &ScanReport, after: &ScanReport) -> Result<()> {
+    if before.vehicle != after.vehicle {
+        anyhow::bail!(tr!("Der Nachher-Scan gehört zu {a}, der Vorher-Stand zu {b} — kein Vergleich.", a = after.vehicle, b = before.vehicle));
+    }
+    use crate::bindung::gueltige_vin;
+    let (Some(vorher), Some(nachher)) = (before.vin.as_deref().and_then(gueltige_vin), after.vin.as_deref().and_then(gueltige_vin)) else {
+        anyhow::bail!(tr!("Fahrzeugidentität nicht bestätigt: Vorher- und Nachher-Scan brauchen eine lesbare Fahrgestellnummer — kein Vergleich."));
+    };
+    if !vorher.eq_ignore_ascii_case(nachher) {
+        anyhow::bail!(tr!("Fahrgestellnummer nachher {a}, vorher {b} — kein Vergleich.", a = nachher, b = vorher));
+    }
+    Ok(())
+}
+
+/// Fehlerspeicher löschen — aber nur, wenn das angeschlossene Auto nachweislich
+/// das des Vorher-Scans ist (VIN gelesen und gleich). Abweichende oder nicht
+/// prüfbare Identität: gesperrt, es wird **nichts** gesendet (keine Ausnahme).
+pub fn loeschen_geprueft(be: &Backend, before: &ScanReport) -> Result<Vec<(String, Result<(), String>)>> {
+    // dieselbe VIN-Regel wie beim Vergleich (`gehoert_zusammen`)
+    let erwartet = before.vin.as_deref().and_then(crate::bindung::gueltige_vin);
+    if erwartet.is_none() {
+        anyhow::bail!(tr!("Der Vorher-Stand enthält keine Fahrgestellnummer — Löschen gesperrt (das Auto lässt sich nicht zuordnen). Bitte den Vorher-Stand mit lesbarer VIN neu sichern."));
+    }
+    crate::bindung::vin_pruefen(be, erwartet, false).map_err(|e| {
+        if crate::bindung::ist_nicht_pruefbar(&e) {
+            anyhow::anyhow!(tr!("Die VIN des angeschlossenen Autos ist nicht lesbar — Löschen gesperrt (Zündung an?)."))
+        } else {
+            e.context(crate::trs!("Löschen gesperrt: anderes Auto als beim Vorher-Stand"))
+        }
+    })?;
+    Ok(clear_all(be, before))
+}
+
+/// Stand der Abgas-Tests (Readiness) nach der Reparatur.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Readiness {
+    /// erfolgreich gelesen; noch offene Tests (leer = alle abgeschlossen)
+    Geprueft(Vec<String>),
+    /// nicht lesbar (OBD antwortet nicht …) — mit Grund
+    NichtPruefbar(String),
+}
+
+/// Readiness über OBD-II lesen (nur lesen).
+pub fn readiness_lesen(be: &Backend) -> Readiness {
+    match be.open(crate::obd::DEFAULT_TX, crate::obd::DEFAULT_RX).and_then(|tp| crate::obd::Obd::new(&*tp).readiness()) {
+        Ok(rd) => Readiness::Geprueft(rd.monitors.iter().filter(|m| m.available && !m.complete).map(|m| m.name.to_string()).collect()),
+        Err(e) => Readiness::NichtPruefbar(format!("{e:#}")),
+    }
+}
+
+/// Gesamturteil des Reparaturberichts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urteil {
+    /// alle Steuergeräte nachgeprüft, kein Fehler mehr, Readiness komplett
+    AllesBehoben,
+    /// Fehler behoben, Readiness gelesen, aber Tests noch offen
+    ReadinessOffen,
+    /// Fehler behoben, Readiness nicht prüfbar
+    ReadinessUnbekannt,
+    /// nicht alle Steuergeräte von vorher waren nachher lesbar
+    NichtVollstaendig,
+    /// Fehler noch vorhanden oder neu aufgetreten
+    NochFehler,
+}
+
+impl Urteil {
+    pub fn text(self) -> &'static str {
+        match self {
+            Urteil::AllesBehoben => crate::trs!("Alle Fehler behoben."),
+            Urteil::ReadinessOffen => crate::trs!("Fehler behoben — Abgas-Tests (Readiness) noch nicht alle abgeschlossen."),
+            Urteil::ReadinessUnbekannt => crate::trs!("Fehler behoben — Abgas-Tests (Readiness) nicht prüfbar."),
+            Urteil::NichtVollstaendig => crate::trs!("Nachprüfung unvollständig — nicht alle Steuergeräte waren lesbar."),
+            Urteil::NochFehler => crate::trs!("Es sind noch Fehler vorhanden."),
+        }
+    }
+
+    pub fn stufe(self) -> Stufe {
+        match self {
+            Urteil::AllesBehoben => Stufe::Gut,
+            Urteil::ReadinessOffen | Urteil::ReadinessUnbekannt => Stufe::Hinweis,
+            Urteil::NichtVollstaendig | Urteil::NochFehler => Stufe::Warnung,
+        }
+    }
+}
+
+/// Vorher/Nachher bewertet. Ein Fehler gilt nur als behoben, wenn der
+/// Fehlerspeicher seines Steuergeräts nachher erfolgreich gelesen wurde und er
+/// fehlt; sonst steht er unter `diff.ungeprueft`.
+#[derive(Debug, Clone)]
+pub struct Bewertung {
+    pub diff: Diff,
+    /// Steuergeräte, die vorher lesbar waren und nachher fehlen bzw. nicht lesbar sind
+    pub nicht_lesbar: Vec<String>,
+    pub readiness: Readiness,
+    pub urteil: Urteil,
+}
+
+pub fn bewerten(before: &ScanReport, after: &ScanReport, readiness: &Readiness) -> Bewertung {
     let d: Diff = diff(before, after, &[]);
+    let nicht_lesbar = crate::history::nicht_nachgeprueft(before, after);
+    let nichts_gelesen = !after.modules.iter().any(|m| m.dtcs.is_some());
+    let urteil = if !d.new.is_empty() || !d.still.is_empty() {
+        Urteil::NochFehler
+    } else if nichts_gelesen || !d.ungeprueft.is_empty() || !nicht_lesbar.is_empty() {
+        Urteil::NichtVollstaendig
+    } else {
+        match readiness {
+            Readiness::Geprueft(o) if o.is_empty() => Urteil::AllesBehoben,
+            Readiness::Geprueft(_) => Urteil::ReadinessOffen,
+            Readiness::NichtPruefbar(_) => Urteil::ReadinessUnbekannt,
+        }
+    };
+    Bewertung { diff: d, nicht_lesbar, readiness: readiness.clone(), urteil }
+}
+
+/// Reparaturbericht als PDF.
+pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, readiness: &Readiness) -> Vec<u8> {
+    let b = bewerten(before, after, readiness);
+    let d = &b.diff;
     let mut l = Layout::new();
     let farben = pdf::farben();
     l.doc.titel_balken(&farben, crate::trs!("Reparaturbericht"), &tr!("{a} · erstellt mit ECUWerkbank", a = after.created));
@@ -66,14 +192,7 @@ pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, read
         l.y -= 15.0;
     }
     l.y -= 6.0;
-    let ok = after.total_dtcs() == 0 || d.new.is_empty() && d.still.is_empty();
-    let (txt, st) = if ok && readiness_offen.is_empty() {
-        (crate::trs!("Alle Fehler behoben."), Stufe::Gut)
-    } else if ok {
-        (crate::trs!("Fehler behoben — Abgas-Tests (Readiness) noch nicht alle abgeschlossen."), Stufe::Hinweis)
-    } else {
-        (crate::trs!("Es sind noch Fehler vorhanden."), Stufe::Warnung)
-    };
+    let (txt, st) = (b.urteil.text(), b.urteil.stufe());
     l.doc.rect(MARGIN, l.y - 8.0, pdf::A4_W - 2.0 * MARGIN, 26.0, st.rgb());
     l.doc.text_rgb(MARGIN + 10.0, l.y, 12.0, Font::Bold, txt, (1.0, 1.0, 1.0));
     l.y -= 34.0;
@@ -87,9 +206,10 @@ pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, read
         l.y -= 8.0;
     }
     for (title, items, color) in [
-        ("Behoben", &d.gone, Stufe::Gut.rgb()),
-        ("Noch vorhanden", &d.still, Stufe::Warnung.rgb()),
-        ("Neu aufgetreten", &d.new, Stufe::Warnung.rgb()),
+        (crate::trs!("Behoben"), &d.gone, Stufe::Gut.rgb()),
+        (crate::trs!("Noch vorhanden"), &d.still, Stufe::Warnung.rgb()),
+        (crate::trs!("Neu aufgetreten"), &d.new, Stufe::Warnung.rgb()),
+        (crate::trs!("Nicht nachgeprüft (Steuergerät nachher nicht lesbar)"), &d.ungeprueft, Stufe::Hinweis.rgb()),
     ] {
         if items.is_empty() {
             continue;
@@ -104,13 +224,31 @@ pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, read
         }
         l.y -= 8.0;
     }
-    if !readiness_offen.is_empty() {
-        l.heading(crate::trs!("Noch offene Abgas-Tests"));
-        l.ensure(13.0);
-        l.doc.text(MARGIN + 6.0, l.y, 9.5, Font::Regular, &clip(&readiness_offen.join(", "), 480.0, 9.5));
-        l.y -= 13.0;
-        l.doc.text_rgb(MARGIN + 6.0, l.y, 8.5, Font::Regular, crate::trs!("Diese schließen sich bei normaler Fahrt von selbst ab (für die AU nötig)."), (0.4, 0.4, 0.4));
-        l.y -= 13.0;
+    if !b.nicht_lesbar.is_empty() {
+        l.heading(&tr!("Nachher nicht lesbare oder fehlende Steuergeräte ({a})", a = b.nicht_lesbar.len()));
+        for m in &b.nicht_lesbar {
+            l.ensure(13.0);
+            l.doc.text_rgb(MARGIN + 6.0, l.y, 9.5, Font::Regular, &clip(m, 480.0, 9.5), Stufe::Hinweis.rgb());
+            l.y -= 13.0;
+        }
+        l.y -= 8.0;
+    }
+    match &b.readiness {
+        Readiness::Geprueft(offen) if !offen.is_empty() => {
+            l.heading(crate::trs!("Noch offene Abgas-Tests"));
+            l.ensure(13.0);
+            l.doc.text(MARGIN + 6.0, l.y, 9.5, Font::Regular, &clip(&offen.join(", "), 480.0, 9.5));
+            l.y -= 13.0;
+            l.doc.text_rgb(MARGIN + 6.0, l.y, 8.5, Font::Regular, crate::trs!("Diese schließen sich bei normaler Fahrt von selbst ab (für die AU nötig)."), (0.4, 0.4, 0.4));
+            l.y -= 13.0;
+        }
+        Readiness::Geprueft(_) => {}
+        Readiness::NichtPruefbar(grund) => {
+            l.heading(crate::trs!("Abgas-Tests (Readiness) nicht prüfbar"));
+            l.ensure(13.0);
+            l.doc.text(MARGIN + 6.0, l.y, 9.0, Font::Regular, &clip(grund, 480.0, 9.0));
+            l.y -= 13.0;
+        }
     }
     let n = l.doc.page_count();
     for p in 0..n {
@@ -136,7 +274,117 @@ mod tests {
         assert!(res.iter().all(|(_, r)| r.is_ok()), "{res:?}");
         let after = crate::report::scan(&be, &db, true, |_| {}).unwrap();
         assert_eq!(after.total_dtcs(), 0);
-        assert!(bericht_pdf(&before, &after, "Zündspule Zyl. 3 getauscht", &[]).starts_with(b"%PDF"));
+        assert!(bericht_pdf(&before, &after, "Zündspule Zyl. 3 getauscht", &Readiness::Geprueft(vec![])).starts_with(b"%PDF"));
         crate::sim::reset();
+    }
+
+    fn modul(addr: u16, dtcs: Option<Vec<&str>>) -> crate::report::ModuleReport {
+        crate::report::ModuleReport {
+            protocol: "UDS".into(),
+            address: Some(addr),
+            name: format!("SG {addr:02X}"),
+            dtcs: dtcs.map(|v| v.into_iter().map(|c| crate::report::DtcEntry { code: c.into(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] }).collect()),
+            ..Default::default()
+        }
+    }
+
+    fn scan(module: Vec<crate::report::ModuleReport>) -> ScanReport {
+        ScanReport { vehicle: "TEST".into(), vin: Some("WVWZZZ1KZAW000001".into()), modules: module, ..Default::default() }
+    }
+
+    #[test]
+    fn unvollstaendige_nachpruefung_ist_nicht_behoben() {
+        let rd = Readiness::Geprueft(vec![]);
+        let vorher = scan(vec![modul(0x01, Some(vec!["P0300"])), modul(0x17, Some(vec!["U1121"]))]);
+        // leerer Nachher-Scan (z. B. Zündung aus): nichts ist nachgeprüft
+        let b = bewerten(&vorher, &scan(vec![]), &rd);
+        assert_eq!(b.urteil, Urteil::NichtVollstaendig);
+        assert!(b.diff.gone.is_empty());
+        assert_eq!(b.diff.ungeprueft.len(), 2);
+        assert_eq!(b.nicht_lesbar.len(), 2);
+        assert_ne!(b.urteil.text(), Urteil::AllesBehoben.text());
+        // teilweise lesbar: Motor gelesen (Fehler weg), Kombi nicht lesbar
+        let b = bewerten(&vorher, &scan(vec![modul(0x01, Some(vec![])), modul(0x17, None)]), &rd);
+        assert_eq!(b.urteil, Urteil::NichtVollstaendig);
+        assert_eq!(b.diff.gone.iter().map(|i| i.code.as_str()).collect::<Vec<_>>(), ["P0300"]);
+        assert_eq!(b.diff.ungeprueft.iter().map(|i| i.code.as_str()).collect::<Vec<_>>(), ["U1121"]);
+        assert_eq!(b.nicht_lesbar.len(), 1);
+        // auch ohne Fehler vorher: ein fehlendes Steuergerät heißt „unvollständig“
+        let ohne = scan(vec![modul(0x01, Some(vec![]))]);
+        assert_eq!(bewerten(&ohne, &scan(vec![]), &rd).urteil, Urteil::NichtVollstaendig);
+        // vollständig nachgeprüft
+        let alle = scan(vec![modul(0x01, Some(vec![])), modul(0x17, Some(vec![]))]);
+        assert_eq!(bewerten(&vorher, &alle, &rd).urteil, Urteil::AllesBehoben);
+        assert_eq!(bewerten(&vorher, &alle, &Readiness::Geprueft(vec!["Katalysator".into()])).urteil, Urteil::ReadinessOffen);
+        assert_eq!(bewerten(&vorher, &alle, &Readiness::NichtPruefbar("keine Antwort".into())).urteil, Urteil::ReadinessUnbekannt);
+        // noch vorhanden hat Vorrang
+        let noch = scan(vec![modul(0x01, Some(vec!["P0300"])), modul(0x17, None)]);
+        assert_eq!(bewerten(&vorher, &noch, &rd).urteil, Urteil::NochFehler);
+        assert!(bericht_pdf(&vorher, &scan(vec![]), "", &rd).starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn nachher_scan_muss_zum_vorher_stand_passen() {
+        let a = scan(vec![]);
+        assert!(gehoert_zusammen(&a, &a).is_ok());
+        let anderer = ScanReport { vehicle: "ANDERS".into(), ..a.clone() };
+        assert!(gehoert_zusammen(&a, &anderer).is_err());
+        let andere_vin = ScanReport { vin: Some("WVWZZZ1KZAW000002".into()), ..a.clone() };
+        assert!(gehoert_zusammen(&a, &andere_vin).is_err());
+        let gleiche_vin = ScanReport { vin: Some(" wvwzzz1kzaw000001 ".into()), ..a.clone() };
+        assert!(gehoert_zusammen(&a, &gleiche_vin).is_ok());
+        for vin in [None, Some(" ".into()), Some("ungueltig".into())] {
+            let ohne_gueltige_vin = ScanReport { vin, ..a.clone() };
+            assert!(gehoert_zusammen(&a, &ohne_gueltige_vin).is_err());
+            assert!(gehoert_zusammen(&ohne_gueltige_vin, &a).is_err());
+        }
+    }
+
+    #[test]
+    fn nach_fahrzeugwechsel_wird_nichts_geloescht() {
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let be = Backend::Demo;
+        let db = crate::labels::LabelDb::default();
+        crate::sim::reset();
+        let vorher = crate::report::scan(&be, &db, true, |_| {}).unwrap();
+        assert_eq!(vorher.vin.as_deref(), Some(crate::sim::vin()));
+        let n0 = crate::sim::loeschanfragen();
+        // anderes Auto angeschlossen (Golf-6-Modell, andere VIN): gesperrt, nichts gesendet
+        crate::sim::set_modell(crate::sim::Modell::Golf6);
+        let r = loeschen_geprueft(&be, &vorher);
+        let n1 = crate::sim::loeschanfragen();
+        crate::sim::set_modell(crate::sim::Modell::Demo);
+        assert!(format!("{:#}", r.unwrap_err()).contains("gesperrt"));
+        assert_eq!(n1, n0, "keine Löschanfrage an das andere Auto");
+        // Vorher-Stand ohne VIN: nicht zuzuordnen → gesperrt
+        let ohne_vin = ScanReport { vin: None, ..vorher.clone() };
+        assert!(loeschen_geprueft(&be, &ohne_vin).is_err());
+        assert_eq!(crate::sim::loeschanfragen(), n0);
+        // richtiges Auto: löscht
+        let r = loeschen_geprueft(&be, &vorher).unwrap();
+        assert!(r.iter().all(|(_, x)| x.is_ok()), "{r:?}");
+        assert!(crate::sim::loeschanfragen() > n0);
+        crate::sim::reset();
+    }
+
+    #[test]
+    fn vorher_stand_gilt_erst_nach_erfolgreicher_speicherung() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wurzel = std::env::temp_dir().join(format!("vag-rep-speichern-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        // Datenordner ist eine Datei: Speichern muss scheitern (mit Pfad und Ursache)
+        let kaputt = wurzel.join("keinordner");
+        std::fs::write(&kaputt, b"x").unwrap();
+        std::env::set_var("VAG_DATA_DIR", &kaputt);
+        let mut r = scan(vec![modul(0x01, Some(vec!["P0300"]))]);
+        let e = format!("{:#}", vorher_festhalten(&mut r).unwrap_err());
+        assert!(e.contains("nicht gesichert") && e.contains("keinordner"), "{e}");
+        // funktionierender Datenordner: Pfad zurück, Eintrag lesbar
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let p = vorher_festhalten(&mut r).unwrap();
+        assert!(crate::ablage::existiert(&p));
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 }

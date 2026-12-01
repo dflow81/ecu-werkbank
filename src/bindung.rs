@@ -30,17 +30,22 @@ pub fn ist_nicht_pruefbar(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<NichtPruefbar>().is_some())
 }
 
+/// Gültige Fahrgestellnummer (17 Zeichen, nur Buchstaben/Ziffern), getrimmt.
+pub fn gueltige_vin(vin: &str) -> Option<&str> {
+    let vin = vin.trim();
+    (vin.len() == 17 && vin.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(vin)
+}
+
 /// VIN, zu der eine Sicherung gehört: die gespeicherte VIN, sonst der
 /// Fahrzeugordner (ist er eine VIN oder steht dort eine).
 pub fn erwartete_vin(vin: Option<&str>, fahrzeug: &str) -> Option<String> {
-    let gueltig = |v: &str| v.len() == 17 && v.chars().all(|c| c.is_ascii_alphanumeric());
-    if let Some(v) = vin.map(str::trim).filter(|v| gueltig(v)) {
+    if let Some(v) = vin.and_then(gueltige_vin) {
         return Some(v.to_ascii_uppercase());
     }
-    if gueltig(fahrzeug) {
-        return Some(fahrzeug.to_ascii_uppercase());
+    if let Some(v) = gueltige_vin(fahrzeug) {
+        return Some(v.to_ascii_uppercase());
     }
-    crate::vehicle::load(fahrzeug).map(|v| v.vin.trim().to_ascii_uppercase()).filter(|v| gueltig(v))
+    crate::vehicle::load(fahrzeug).and_then(|v| gueltige_vin(&v.vin).map(str::to_ascii_uppercase))
 }
 
 /// Reine Regel (ohne Bus): `erwartet` aus der Sicherung, `gelesen` vom Auto.

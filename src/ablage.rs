@@ -193,6 +193,62 @@ pub fn schreiben(p: impl AsRef<Path>, inhalt: impl AsRef<[u8]>) -> io::Result<()
     })
 }
 
+/// Kandidat Nummer `n` für einen neuen Eintrag: `name.toml`, `name-2.toml`, `name-3.toml` …
+fn kandidat(p: &Path, n: u32) -> PathBuf {
+    if n <= 1 {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let name = match p.extension().and_then(|e| e.to_str()) {
+        Some(e) => format!("{stem}-{n}.{e}"),
+        None => format!("{stem}-{n}"),
+    };
+    p.with_file_name(name)
+}
+
+/// Laufende Nummer eines mit [`neu_anlegen`] vergebenen Namens (`1700.toml` → 1,
+/// `1700-2.toml` → 2) — für die Reihenfolge bei gleichem Zeitstempel.
+pub fn folge(p: &Path) -> u32 {
+    p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-')).and_then(|(_, n)| n.parse().ok()).unwrap_or(1)
+}
+
+/// Neuen Eintrag anlegen, **ohne** einen vorhandenen zu überschreiben: ist
+/// `p` schon belegt (z. B. gleicher Zeitstempel), wird `name-2`, `name-3` …
+/// genommen. Sicher auch bei gleichzeitigem Speichern (die Datenbank vergibt
+/// jeden Pfad nur einmal; außerhalb des Datenordners: `create_new`).
+/// Gibt den tatsächlich verwendeten Pfad zurück.
+pub fn neu_anlegen(p: impl AsRef<Path>, inhalt: impl AsRef<[u8]>) -> io::Result<PathBuf> {
+    let p = p.as_ref();
+    let inhalt = inhalt.as_ref();
+    for n in 1..=10_000 {
+        let ziel = kandidat(p, n);
+        match schluessel(&ziel) {
+            Some(k) => {
+                let text = String::from_utf8_lossy(inhalt).to_string();
+                let neu = mit_ablage(|db| Ok(db.con.execute("INSERT OR IGNORE INTO ablage (pfad, inhalt, geaendert) VALUES (?1, ?2, ?3)", params![k, text, crate::report::now_local()])? == 1))?;
+                if neu {
+                    return Ok(ziel);
+                }
+            }
+            None => {
+                if let Some(d) = ziel.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&ziel) {
+                    Ok(mut f) => {
+                        use std::io::Write;
+                        f.write_all(inhalt)?;
+                        return Ok(ziel);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("kein freier Name für {}", p.display())))
+}
+
 /// Gibt es den Eintrag (bzw. die Datei)?
 pub fn existiert(p: impl AsRef<Path>) -> bool {
     let p = p.as_ref();
@@ -200,6 +256,24 @@ pub fn existiert(p: impl AsRef<Path>) -> bool {
         Some(_) => lesen(p).is_ok(),
         None => p.exists(),
     }
+}
+
+/// Gibt es den Ordner — als echten Ordner **oder** mit Einträgen in der Ablage?
+/// Nach dem Einspielen einer Sicherung stehen Fahrzeuge ohne eigene Dokumente
+/// nur in der Datenbank; ein leerer Ordner auf der Platte fehlt dann.
+pub fn ordner_da(p: impl AsRef<Path>) -> bool {
+    let p = p.as_ref();
+    if p.is_dir() {
+        return true;
+    }
+    let basis = crate::history::data_dir();
+    let Ok(rel) = p.strip_prefix(&basis) else { return false };
+    let praefix = rel.iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/");
+    if praefix.is_empty() || schluessel(&p.join("x.toml")).is_none() {
+        return false; // kein Datenpfad der Ablage
+    }
+    let muster = format!("{}/%", praefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    mit_ablage(|db| Ok(db.con.query_row("SELECT EXISTS(SELECT 1 FROM ablage WHERE pfad LIKE ?1 ESCAPE '\\')", params![muster], |r| r.get::<_, bool>(0))?)).unwrap_or(false)
 }
 
 /// Wie `std::fs::remove_file`.
@@ -256,33 +330,83 @@ pub fn unterordner(ordner: &Path) -> Vec<PathBuf> {
     namen.into_iter().map(|n| ordner.join(n)).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test: Festschreiben nach dem Verschieben scheitern lassen
+    static FESTSCHREIBEN_SCHEITERT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test: das nächste Festschreiben beim Umbenennen scheitern lassen (dieser Thread).
+#[cfg(test)]
+pub(crate) fn festschreiben_scheitern_lassen() {
+    FESTSCHREIBEN_SCHEITERT.with(|f| f.set(true));
+}
+
 /// Ordner umbenennen: Einträge in der Ablage und echte Dateien (PDFs …) gleich mit.
 pub fn ordner_umbenennen(von: &Path, nach: &Path) -> io::Result<()> {
+    ordner_umbenennen_mit(von, nach, &[])
+}
+
+/// Ordner umbenennen — ausfallsicher:
+/// 1. Ziel muss frei sein (kein Ordner, keine Einträge) — vorhandene Daten bleiben unberührt;
+/// 2. in **einer** Datenbank-Transaktion: alle Pfade umstellen und `neu`
+///    (z. B. die aktualisierte `fahrzeug.toml` unter dem neuen Pfad) schreiben;
+/// 3. noch vor dem Festschreiben die echten Dateien verschieben — scheitert das,
+///    wird die Transaktion verworfen (alles wie vorher);
+/// 4. festschreiben — scheitert das, werden die Dateien zurückverschoben.
+///
+/// Datenbank und Dokumente liegen danach also immer im selben Ordner.
+pub fn ordner_umbenennen_mit(von: &Path, nach: &Path, neu: &[(PathBuf, String)]) -> io::Result<()> {
+    if nach.exists() || ordner_da(nach) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} gibt es schon", nach.display())));
+    }
     let basis = crate::history::data_dir();
-    if let (Ok(a), Ok(b)) = (von.strip_prefix(&basis), nach.strip_prefix(&basis)) {
-        let a = format!("{}/", a.iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/"));
-        let b = format!("{}/", b.iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/"));
-        mit_ablage(|db| {
-            let tx = db.con.unchecked_transaction()?;
-            let alte: Vec<String> = {
-                let mut st = tx.prepare("SELECT pfad FROM ablage")?;
-                let v = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|k| k.ok()).filter(|k| k.starts_with(&a)).collect();
-                v
-            };
-            for k in alte {
-                tx.execute("UPDATE ablage SET pfad = ?1 WHERE pfad = ?2", params![format!("{b}{}", &k[a.len()..]), k])?;
+    let rel = |p: &Path| p.strip_prefix(&basis).ok().map(|r| format!("{}/", r.iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/")));
+    let verschieben = |a: &Path, b: &Path| -> io::Result<()> {
+        if a.exists() {
+            if let Some(d) = b.parent() {
+                std::fs::create_dir_all(d)?;
             }
-            tx.commit()?;
-            Ok(())
-        })?;
-    }
-    if von.exists() {
-        if let Some(d) = nach.parent() {
-            std::fs::create_dir_all(d)?;
+            std::fs::rename(a, b)?;
         }
-        std::fs::rename(von, nach)?;
-    }
-    Ok(())
+        Ok(())
+    };
+    let (Some(a), Some(b)) = (rel(von), rel(nach)) else {
+        // außerhalb des Datenordners: nur Dateisystem
+        return verschieben(von, nach);
+    };
+    mit_ablage(|db| {
+        let tx = db.con.unchecked_transaction()?;
+        let alte: Vec<String> = {
+            let mut st = tx.prepare("SELECT pfad FROM ablage")?;
+            let v = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|k| k.ok()).filter(|k| k.starts_with(&a)).collect();
+            v
+        };
+        for k in alte {
+            tx.execute("UPDATE ablage SET pfad = ?1 WHERE pfad = ?2", params![format!("{b}{}", &k[a.len()..]), k])?;
+        }
+        for (p, inhalt) in neu {
+            let k = schluessel(p).ok_or_else(|| anyhow::anyhow!("{} ist kein Eintrag der Ablage", p.display()))?;
+            tx.execute(
+                "INSERT INTO ablage (pfad, inhalt, geaendert) VALUES (?1, ?2, ?3) ON CONFLICT(pfad) DO UPDATE SET inhalt = excluded.inhalt, geaendert = excluded.geaendert",
+                params![k, inhalt, crate::report::now_local()],
+            )?;
+        }
+        // Dateien verschieben, solange die Transaktion noch offen ist (Fehler → Rollback beim Verlassen)
+        verschieben(von, nach)?;
+        #[cfg(test)]
+        let commit = if FESTSCHREIBEN_SCHEITERT.with(|f| f.replace(false)) { Err(anyhow::anyhow!("Test: Festschreiben scheitert")) } else { tx.commit().map_err(anyhow::Error::from) };
+        #[cfg(not(test))]
+        let commit = tx.commit().map_err(anyhow::Error::from);
+        if let Err(e) = commit {
+            // Datenbank bleibt beim alten Pfad → Dateien zurück
+            if let Err(z) = verschieben(nach, von) {
+                anyhow::bail!("{e:#}; Dateien konnten nicht zurückverschoben werden ({z}) — sie liegen in {}", nach.display());
+            }
+            return Err(e);
+        }
+        Ok(())
+    })
 }
 
 /// Einträge unter `ordner` als echte Dateien nach `ziel` schreiben (für ZIP-Exporte).

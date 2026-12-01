@@ -270,6 +270,7 @@ impl App {
             rp_before: None,
             rp_arbeiten: String::new(),
             rp_job: None,
+            rp_nr: 0,
             rp_confirm_clear: false,
             rp_cleared: Vec::new(),
             pdf_job: None,

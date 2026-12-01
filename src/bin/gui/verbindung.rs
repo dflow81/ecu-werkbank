@@ -335,25 +335,31 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Reparatur-Scan")) else { return };
+        if step == 1 {
+            // ein neuer Versuch ersetzt den alten Vorher-Stand — schlägt er fehl,
+            // gilt der alte nicht stillschweigend weiter
+            self.rp_verwerfen();
+        }
+        self.rp_nr = self.verbindung_nr();
         std::thread::spawn(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let r = ecu_werkbank::report::scan(&be, &db, true, |_| {}).map(|r| {
                 // nach der Reparatur: welche Abgas-Tests sind noch offen? (für den Bericht)
-                let offen: Vec<String> = if step == 2 {
-                    be.open(obd::DEFAULT_TX, obd::DEFAULT_RX)
-                        .ok()
-                        .and_then(|tp| Obd::new(&*tp).readiness().ok())
-                        .map(|rd| rd.monitors.iter().filter(|m| m.available && !m.complete).map(|m| m.name.to_string()).collect())
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                (r, offen)
+                let rd = if step == 2 { ecu_werkbank::repair::readiness_lesen(&be) } else { ecu_werkbank::repair::Readiness::Geprueft(Vec::new()) };
+                (r, rd)
             });
             let _ = tx.send(r.map_err(|e| format!("{e:#}")));
         });
         self.rp_job = Some((step, rx));
+    }
+
+    /// Vorher-Stand, Lösch-Bestätigung und Lösch-Ergebnis verwerfen (neuer
+    /// Versuch, Fahrzeug- oder Adapterwechsel).
+    pub(super) fn rp_verwerfen(&mut self) {
+        self.rp_before = None;
+        self.rp_confirm_clear = false;
+        self.rp_cleared.clear();
     }
 
     pub(super) fn poll_repair(&mut self, ctx: &egui::Context) {
@@ -364,41 +370,81 @@ impl App {
             return;
         };
         self.rp_job = None;
-        let (mut r, offen) = match res {
+        if self.verbindung_nr() != self.rp_nr {
+            self.status = tr!("Reparatur-Modus: Fahrzeug oder Verbindung wurde gewechselt — Scan verworfen.");
+            return;
+        }
+        let (mut r, readiness) = match res {
             Ok(r) => r,
             Err(e) => {
                 self.status = tr!("Reparatur-Modus: {e}", e = e);
                 return;
             }
         };
-        if r.assign_vehicle(self.active_vehicle.as_deref()).is_err() {
-            self.status = tr!("Fahrzeugordner nicht verfügbar.");
+        if let Err(e) = r.assign_vehicle(self.active_vehicle.as_deref()) {
+            self.status = tr!("Fahrzeugordner nicht verfügbar: {e}", e = format!("{e:#}"));
             return;
         }
         if step == 1 {
-            r.note = tr!("vor Reparatur");
-            let _ = ecu_werkbank::history::save(&r);
-            self.status = tr!("Vorher-Stand gesichert: {a} Fehler.", a = r.total_dtcs());
-            self.rp_before = Some(r);
-            self.rp_cleared.clear();
-        } else if let Some(before) = self.rp_before.clone() {
-            r.reparatur = self.rp_arbeiten.trim().to_string();
-            r.comparison = ecu_werkbank::history::compare_with_previous(&r);
-            let _ = ecu_werkbank::history::save(&r);
-            let path = ecu_werkbank::vehicle::load(&r.vehicle)
-                .and_then(|v| v.sub("berichte").ok())
-                .map(|d| d.join(ecu_werkbank::vehicle::stamped("reparaturbericht", "pdf")));
-            if let Some(p) = path {
-                if ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &self.rp_arbeiten, &offen)).is_ok() {
-                    let d = ecu_werkbank::history::diff(&before, &r, &[]);
-                    self.status = tr!("Reparaturbericht gespeichert ({a} behoben, {b} noch da): {c}", a = d.gone.len(), b = d.still.len(), c = p.display());
-                    self.pdf_last = Some(p);
+            // erst nach erfolgreicher Speicherung gilt der Scan als Vorher-Stand
+            match ecu_werkbank::repair::vorher_festhalten(&mut r) {
+                Ok(p) => {
+                    self.status = tr!("Vorher-Stand gesichert: {a} Fehler ({b}).", a = r.total_dtcs(), b = p.display());
+                    if r.vin.as_deref().and_then(ecu_werkbank::bindung::gueltige_vin).is_none() {
+                        // ohne VIN gibt es später weder Löschen noch Vergleich — gleich sagen, nicht erst nach der Reparatur
+                        self.status.push_str(&tr!(" Achtung: keine lesbare Fahrgestellnummer — Löschen und Reparaturbericht sind gesperrt. Zündung an und Schritt 1 wiederholen."));
+                    }
+                    self.rp_before = Some(r);
+                    self.rp_cleared.clear();
                 }
+                Err(e) => self.status = tr!("Reparatur-Modus: {e}", e = format!("{e:#}")),
             }
-            self.rp_before = None;
-            self.rp_arbeiten.clear();
-            self.hist_refresh();
+            return;
         }
+        let Some(before) = self.rp_before.clone() else {
+            self.status = tr!("Reparatur-Modus: kein Vorher-Stand — bitte zuerst Schritt 1.");
+            return;
+        };
+        // gehört der Nachher-Scan zum selben Auto?
+        if let Err(e) = ecu_werkbank::repair::gehoert_zusammen(&before, &r) {
+            self.status = tr!("Reparatur-Modus: {e}", e = format!("{e:#}"));
+            return;
+        }
+        r.reparatur = self.rp_arbeiten.trim().to_string();
+        r.comparison = ecu_werkbank::history::compare_with_previous(&r);
+        if let Err(e) = ecu_werkbank::history::save(&r) {
+            // Vorher-Stand bleibt: Nachprüfung lässt sich wiederholen
+            self.status = tr!("Reparatur-Modus: Nachher-Scan nicht gesichert — {e}", e = format!("{e:#}"));
+            return;
+        }
+        let path = ecu_werkbank::vehicle::load(&r.vehicle)
+            .ok_or_else(|| anyhow::anyhow!(tr!("Fahrzeug {a} nicht gefunden", a = r.vehicle)))
+            .and_then(|v| v.sub("berichte"))
+            .map(|d| d.join(ecu_werkbank::vehicle::stamped("reparaturbericht", "pdf")));
+        let p: PathBuf = match path {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = tr!("Reparaturbericht: Ordner nicht verfügbar — {e}", e = format!("{e:#}"));
+                return;
+            }
+        };
+        if let Err(e) = ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &self.rp_arbeiten, &readiness)) {
+            self.status = tr!("Reparaturbericht nicht gespeichert ({a}): {e}", a = p.display(), e = e);
+            return;
+        }
+        let b = ecu_werkbank::repair::bewerten(&before, &r, &readiness);
+        self.status = tr!(
+            "Reparaturbericht gespeichert — {u} ({a} behoben, {b} noch da, {c} nicht nachgeprüft): {d}",
+            u = b.urteil.text(),
+            a = b.diff.gone.len(),
+            b = b.diff.still.len(),
+            c = b.diff.ungeprueft.len(),
+            d = p.display()
+        );
+        self.pdf_last = Some(p);
+        self.rp_verwerfen();
+        self.rp_arbeiten.clear();
+        self.hist_refresh();
     }
 
     pub(super) fn ui_diag_extra(&mut self, ui: &mut egui::Ui) {
@@ -535,17 +581,25 @@ impl App {
                 } else {
                     ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Löscht alle Fehler und die Readiness."));
                     if ui.button(tr!("Ja, löschen")).clicked() {
-                        if let Some(b) = self.rp_before.clone() {
+                        self.rp_confirm_clear = false;
+                        if self.verbindung_nr() != self.rp_nr {
+                            // Sicherheitsnetz: sollte nach einem Wechsel schon verworfen sein
+                            self.rp_verwerfen();
+                            self.status = tr!("Reparatur-Modus: Fahrzeug oder Verbindung gewechselt — Vorher-Stand verworfen, nichts gelöscht.");
+                        } else if let Some(b) = self.rp_before.clone() {
                             let be = self.backend();
                             self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
-                                let r = ecu_werkbank::repair::clear_all(&be, &b);
-                                Box::new(move |app: &mut App| {
-                                    app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
-                                    app.rp_cleared = r;
+                                // nur löschen, wenn das angeschlossene Auto das des Vorher-Stands ist
+                                let r = ecu_werkbank::repair::loeschen_geprueft(&be, &b);
+                                Box::new(move |app: &mut App| match r {
+                                    Ok(r) => {
+                                        app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+                                        app.rp_cleared = r;
+                                    }
+                                    Err(e) => app.status = format!("{e:#}"),
                                 })
                             });
                         }
-                        self.rp_confirm_clear = false;
                     }
                     if ui.button(tr!("Abbrechen")).clicked() {
                         self.rp_confirm_clear = false;

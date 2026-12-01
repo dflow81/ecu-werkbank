@@ -201,7 +201,18 @@ pub struct Faelligkeit {
     pub text: String,
 }
 
+/// Ganze Kalendermonate von `von` bis zum Tag `bis` (Tage seit 1970).
+fn ganze_monate(von: &str, bis: i64) -> u32 {
+    (1..=1200).take_while(|&m| plus_monate(von, m).as_deref().and_then(days_of).is_some_and(|d| d <= bis)).last().unwrap_or(0)
+}
+
 impl Wartung {
+    /// Fälligkeit nach Zeit: letzte Durchführung plus `monate` **Kalendermonate**
+    /// (31.01. + 1 Monat = 28./29.02.). Dieselbe Rechnung für Anzeige und Kalender.
+    pub fn faellig_am(&self) -> Option<String> {
+        plus_monate(&self.letztes_datum, self.monate?)
+    }
+
     /// Stand bei `km_now` und Datum `heute` ("TT.MM.JJJJ").
     pub fn faellig(&self, km_now: Option<u32>, heute: &str) -> Faelligkeit {
         use crate::limits::Stufe;
@@ -221,17 +232,20 @@ impl Wartung {
                 parts.push(tr!("noch {a} km", a = crate::report::group_thousands(rest as u32)));
             }
         }
-        if let (Some(mon), Some(last), Some(now)) = (self.monate, days_of(&self.letztes_datum), days_of(heute)) {
+        if let (Some(faellig), Some(now)) = (self.faellig_am().as_deref().and_then(days_of), days_of(heute)) {
             known = true;
-            let rest = last + i64::from(mon) * 365 / 12 - now;
-            if rest <= 0 {
+            let rest = faellig - now;
+            if rest < 0 {
                 stufe = stufe.max(Stufe::Warnung);
                 parts.push(tr!("seit {a} Tagen fällig", a = -rest));
+            } else if rest == 0 {
+                stufe = stufe.max(Stufe::Warnung);
+                parts.push(tr!("heute fällig"));
             } else {
                 if rest <= 30 {
                     stufe = stufe.max(Stufe::Hinweis);
                 }
-                parts.push(if rest > 60 { tr!("noch {a} Monate", a = rest * 12 / 365) } else { tr!("noch {rest} Tage", rest = rest) });
+                parts.push(if rest > 60 { tr!("noch {a} Monate", a = ganze_monate(heute, faellig)) } else { tr!("noch {rest} Tage", rest = rest) });
             }
         }
         if !known {
@@ -391,7 +405,9 @@ fn key_for(kennzeichen: &str, vin: &str) -> String {
 
 pub fn load(key: &str) -> Option<Vehicle> {
     let d = dir(key);
-    if !d.is_dir() {
+    // echter Ordner (Dokumente, ältere Stände) oder nur Einträge in der Datenbank
+    // (z. B. nach dem Einspielen einer Sicherung auf einem neuen Rechner)
+    if !crate::ablage::ordner_da(&d) {
         return None;
     }
     let mut v: Vehicle = crate::ablage::lesen(d.join("fahrzeug.toml"))
@@ -452,11 +468,17 @@ pub fn update(mut v: Vehicle) -> Result<Vehicle> {
     let new_key = key_for(&v.kennzeichen, &v.vin);
     if new_key != v.key && new_key != UNKNOWN {
         let (from, to) = (dir(&v.key), dir(&new_key));
-        if to.exists() || crate::ablage::existiert(to.join("fahrzeug.toml")) {
+        if to.exists() || crate::ablage::ordner_da(&to) {
             bail!(tr!("Es gibt schon einen Ordner {new_key}", new_key = new_key));
         }
-        crate::ablage::ordner_umbenennen(&from, &to).with_context(|| tr!("Umbenennen {a} → {b}", a = from.display(), b = to.display()))?;
-        v.key = new_key;
+        // Pfade, Dokumente und die neuen Fahrzeugdaten zusammen — oder gar nicht
+        let alt_key = std::mem::replace(&mut v.key, new_key);
+        let inhalt = toml::to_string(&v)?;
+        if let Err(e) = crate::ablage::ordner_umbenennen_mit(&from, &to, &[(to.join("fahrzeug.toml"), inhalt)]) {
+            v.key = alt_key;
+            return Err(anyhow::Error::from(e).context(tr!("Umbenennen {a} → {b}", a = from.display(), b = to.display())));
+        }
+        return Ok(v);
     }
     save(&v)?;
     Ok(v)
@@ -593,6 +615,83 @@ mod tests {
         let back: Vehicle = toml::from_str(&s).unwrap();
         assert_eq!(back.teile, v.teile);
         assert_eq!(back.wartung, v.wartung);
+    }
+
+    #[test]
+    fn fahrzeug_nur_in_der_datenbank_erscheint_in_der_liste() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-fz-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        // wie nach dem Einspielen: nur der Eintrag in der Ablage, kein Ordner auf der Platte
+        crate::ablage::schreiben(dir("WVWZZZ1KZAW000001").join("fahrzeug.toml"), "kennzeichen = \"T-DB 1\"\n").unwrap();
+        assert!(!dir("WVWZZZ1KZAW000001").exists());
+        let l = list();
+        assert_eq!(l.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(), ["WVWZZZ1KZAW000001"]);
+        assert_eq!(l[0].kennzeichen, "T-DB 1");
+        assert!(load("WVWZZZ1KZAW000001").is_some());
+        assert!(load("GIBTSNICHT").is_none());
+        // echter Ordner (ältere Sicherung, Dokumente) geht weiter
+        std::fs::create_dir_all(dir("NUR-ORDNER")).unwrap();
+        assert!(load("NUR-ORDNER").is_some());
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn umbenennen_ist_ausfallsicher() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-fz-umben-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        const VIN: &str = "WVWZZZ1KZAW000003";
+        // Fahrzeug ohne VIN (Ordner nach Kennzeichen) mit Eintrag und Dokument
+        let v = create("T-UM 1", "", "Testgolf").unwrap();
+        crate::ablage::schreiben(dir(&v.key).join("historie/1.toml"), "x = 1\n").unwrap();
+        std::fs::create_dir_all(dir(&v.key).join("berichte")).unwrap();
+        std::fs::write(dir(&v.key).join("berichte/r.pdf"), b"%PDF").unwrap();
+        let alt = v.key.clone();
+        let mit_vin = |v: &Vehicle| Vehicle { vin: VIN.into(), ..v.clone() };
+        let unveraendert = || {
+            assert!(dir(&alt).join("berichte/r.pdf").exists(), "Dokument am alten Ort");
+            assert!(crate::ablage::existiert(dir(&alt).join("historie/1.toml")), "Eintrag am alten Ort");
+            assert!(load(&alt).unwrap().vin.is_empty(), "Fahrzeugdaten unverändert");
+            assert!(!dir(VIN).exists() && !crate::ablage::ordner_da(dir(VIN)), "kein halber neuer Ordner");
+        };
+
+        // 1. Fehler beim Festschreiben (nach dem Verschieben): Dateien zurück, Datenbank alt
+        crate::ablage::festschreiben_scheitern_lassen();
+        assert!(update(mit_vin(&v)).is_err());
+        unveraendert();
+
+        // 2. echter Dateisystemfehler mitten im Vorgang: Ordner nicht verschiebbar
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fz = d.join("fahrzeuge");
+            std::fs::set_permissions(&fz, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let r = update(mit_vin(&v));
+            std::fs::set_permissions(&fz, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(r.is_err(), "Verschieben muss scheitern");
+            unveraendert();
+        }
+
+        // 3. Ziel schon belegt (nur Einträge in der Datenbank): geschützt
+        crate::ablage::schreiben(dir(VIN).join("historie/9.toml"), "fremd = 1\n").unwrap();
+        assert!(update(mit_vin(&v)).is_err());
+        assert_eq!(crate::ablage::lesen(dir(VIN).join("historie/9.toml")).unwrap(), "fremd = 1\n");
+        assert!(dir(&alt).join("berichte/r.pdf").exists());
+        crate::ablage::entfernen(dir(VIN).join("historie/9.toml")).unwrap();
+
+        // 4. erfolgreich: alles zusammen im neuen Ordner
+        let n = update(mit_vin(&v)).unwrap();
+        assert_eq!(n.key, VIN);
+        assert!(dir(VIN).join("berichte/r.pdf").exists());
+        assert!(crate::ablage::existiert(dir(VIN).join("historie/1.toml")));
+        assert_eq!(load(VIN).unwrap().vin, VIN);
+        assert!(!dir(&alt).exists() && !crate::ablage::ordner_da(dir(&alt)), "alter Ordner leer");
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

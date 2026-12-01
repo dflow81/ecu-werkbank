@@ -2,6 +2,22 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Behoben
+- **Wiederhergestellte Fahrzeuge** (nur in der Datenbank, ohne Ordner) erscheinen wieder in der Fahrzeugliste.
+- **Reparaturbericht:** Ein leerer oder unvollständiger Nachher-Scan heißt nie mehr „Alle Fehler behoben“,
+  sondern „Nachprüfung unvollständig“. Nicht nachgeprüfte Fehler und nicht lesbare Steuergeräte stehen im PDF.
+  Readiness wird als „geprüft“ oder „nicht prüfbar“ ausgewiesen.
+- **Reparatur ans Fahrzeug gebunden:** Löschen nur, wenn die VIN des angeschlossenen Autos zum Vorher-Stand passt.
+  Der Nachher-Scan braucht dieselbe VIN. Fahrzeug- oder Adapterwechsel verwirft den Vorher-Stand.
+  Ohne lesbare VIN warnt die GUI schon in Schritt 1.
+- Der Vorher-Stand gilt erst nach erfolgreicher Speicherung. Speicherfehler (Scan, PDF) werden mit Pfad gemeldet.
+- **Fahrzeug umbenennen** ist ausfallsicher: Datenbank und Dokumente werden gemeinsam umgestellt oder gar nicht.
+- **Gleicher Zeitstempel:** Zwei Scans oder Codiersicherungen in derselben Sekunde überschreiben sich nicht mehr.
+  Der Vergleich nimmt den richtigen Vorgänger.
+- **Wartung:** Anzeige und Kalender rechnen die Fälligkeit gleich (Kalendermonate), am Tag selbst „heute fällig“.
+
 ## 1.3.1 — 01.12.2026
 
 ### Sicherer schreiben

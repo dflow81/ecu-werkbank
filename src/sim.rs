@@ -218,6 +218,8 @@ struct Car {
     demo_login_val: u16,
     /// Anzahl empfangener Schreibanfragen (UDS 0x2E/0x2F/0x31, KWP 0x2E/0x3B) — für Tests
     schreibanfragen: usize,
+    /// Löschanfragen (UDS 0x14, OBD 0x04, KWP 0x14)
+    loeschanfragen: usize,
 }
 
 /// Demo-Service-Anzeige im Ausgangszustand (Inspektion 350 km überfällig).
@@ -340,6 +342,7 @@ impl Car {
             uds,
             kwp,
             schreibanfragen: 0,
+            loeschanfragen: 0,
             muster: Vec::new(),
             fehlerbild: Fehlerbild::Keins,
             manipuliert: false,
@@ -434,6 +437,12 @@ fn car() -> &'static Mutex<Car> {
 /// diesem Thread bekommen hat — für Tests „abgelehnt heißt: nichts gesendet“.
 pub fn schreibanfragen() -> usize {
     car().lock().unwrap().schreibanfragen
+}
+
+/// Wie viele Anfragen zum Fehlerspeicher-Löschen (UDS 0x14, OBD 0x04, KWP 0x14)
+/// das Demo-Fahrzeug bekommen hat — für Tests „gesperrt heißt: nichts gelöscht“.
+pub fn loeschanfragen() -> usize {
+    car().lock().unwrap().loeschanfragen
 }
 
 /// Demo-Fahrzeug in den Ausgangszustand (Fehlerspeicher, Codierung, Muster).
@@ -720,6 +729,9 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     let sid = *req.first()?;
     if sid == 0x2E {
         c.schreibanfragen += 1;
+    }
+    if sid == 0x14 || sid == 0x04 {
+        c.loeschanfragen += 1;
     }
     if tx == 0x7E0 && sid <= 0x0A && modell() == Modell::Golf6 {
         c.obd_zuletzt = Some(Instant::now());
@@ -1019,6 +1031,9 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
     let golf = modell() == Modell::Golf6;
     if matches!(req.first(), Some(0x2E | 0x3B)) {
         c.schreibanfragen += 1;
+    }
+    if req.first() == Some(&0x14) {
+        c.loeschanfragen += 1;
     }
     // Gateway: Verbauliste (0x9F) und Codierung (0x9A)
     if addr == 0x1F && req.first() == Some(&0x1A) && c.kwp.iter().any(|m| m.addr == 0x1F) {

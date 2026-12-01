@@ -6,7 +6,7 @@
 //! km wird das Datum aus der bisherigen Fahrleistung geschätzt.
 
 use crate::tr;
-use crate::vehicle::{datum_aus_tagen, days_of, plus_monate, Vehicle};
+use crate::vehicle::{datum_aus_tagen, days_of, Vehicle};
 
 /// Ein Termin.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,7 +25,8 @@ pub fn termine(v: &Vehicle, heute: &str) -> Vec<Termin> {
     let km_tag = crate::kosten::km_pro_tag(v);
     let mut out = Vec::new();
     for w in &v.wartung {
-        let nach_zeit = w.monate.and_then(|m| plus_monate(&w.letztes_datum, m)).and_then(|d| Some((days_of(&d)?, d)));
+        // dieselbe Fälligkeit wie in der Wartungsanzeige
+        let nach_zeit = w.faellig_am().and_then(|d| Some((days_of(&d)?, d)));
         let nach_km = match (w.km_intervall, w.letzte_km, v.km, km_tag, days_of(&v.km_datum)) {
             (Some(iv), Some(letzte), Some(jetzt), Some(rate), Some(stand)) if rate > 0.0 => {
                 let rest = i64::from(letzte) + i64::from(iv) - i64::from(jetzt);
@@ -123,7 +124,42 @@ pub fn ics(v: &Vehicle, termine: &[Termin]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vehicle::{Tankung, Wartung};
+    use crate::vehicle::{plus_monate, Tankung, Wartung};
+
+    #[test]
+    fn anzeige_und_kalender_haben_dieselbe_faelligkeit() {
+        use crate::limits::Stufe;
+        let w = |letztes: &str, monate: u32| Wartung { name: "HU".into(), monate: Some(monate), letztes_datum: letztes.into(), ..Default::default() };
+        // Monatsende: 31.01.2026 + 1 Monat = 28.02.2026
+        let a = w("31.01.2026", 1);
+        assert_eq!(a.faellig_am().as_deref(), Some("28.02.2026"));
+        let v = Vehicle { wartung: vec![a.clone()], ..Default::default() };
+        assert_eq!(termine(&v, "01.02.2026")[0].datum, "28.02.2026", "Kalender");
+        // am Fälligkeitstag selbst: fällig (nicht „noch 0 Tage“), am Tag davor noch nicht
+        let f = a.faellig(None, "28.02.2026");
+        assert_eq!(f.stufe, Stufe::Warnung);
+        assert!(f.text.contains("heute fällig"), "{}", f.text);
+        let f = a.faellig(None, "27.02.2026");
+        assert!(f.text.contains("noch 1 Tage"), "{}", f.text);
+        assert!(a.faellig(None, "01.03.2026").text.contains("seit 1 Tagen"));
+        // Schaltjahr: 31.01.2024 + 1 = 29.02.2024; 29.02.2024 + 12 = 28.02.2025
+        assert_eq!(w("31.01.2024", 1).faellig_am().as_deref(), Some("29.02.2024"));
+        let s = w("29.02.2024", 12);
+        assert_eq!(s.faellig_am().as_deref(), Some("28.02.2025"));
+        assert!(s.faellig(None, "28.02.2025").text.contains("heute fällig"));
+        assert!(s.faellig(None, "27.02.2025").text.contains("noch 1 Tage"));
+        // lange Intervalle: Anzeige und Kalender treffen denselben Tag (vorher ~365/12 Tage je Monat)
+        let hu = w("15.11.2026", 24);
+        let v = Vehicle { wartung: vec![hu.clone()], ..Default::default() };
+        assert_eq!(termine(&v, "01.12.2026")[0].datum, "15.11.2028");
+        assert!(hu.faellig(None, "15.11.2028").text.contains("heute fällig"));
+        assert!(hu.faellig(None, "14.11.2028").text.contains("noch 1 Tage"));
+        assert!(hu.faellig(None, "16.11.2026").text.contains("noch 23 Monate"), "{}", hu.faellig(None, "16.11.2026").text);
+        // km-Intervall bleibt
+        let km = Wartung { name: "Öl".into(), km_intervall: Some(15_000), letzte_km: Some(100_000), ..Default::default() };
+        assert!(km.faellig(Some(114_500), "01.01.2027").text.contains("noch 500 km"));
+        assert_eq!(plus_monate("30.04.2026", 10).as_deref(), Some("28.02.2027"));
+    }
 
     #[test]
     fn termine_und_datei() {

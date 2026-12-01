@@ -69,9 +69,10 @@ fn key_of(r: &ScanReport) -> String {
 pub fn save(r: &ScanReport) -> Result<PathBuf> {
     let dir = history_dir(&key_of(r));
     std::fs::create_dir_all(&dir).with_context(|| format!("Ordner anlegen: {}", dir.display()))?;
-    let path = dir.join(format!("{}.toml", r.timestamp));
+    let wunsch = dir.join(format!("{}.toml", r.timestamp));
     let text = toml::to_string(r).context("Scan in TOML umwandeln")?;
-    crate::ablage::schreiben(&path, text).with_context(|| format!("Historie schreiben: {}", path.display()))?;
+    // gleicher Zeitstempel (zwei Scans in derselben Sekunde): nie überschreiben
+    let path = crate::ablage::neu_anlegen(&wunsch, text).with_context(|| format!("Historie schreiben: {}", wunsch.display()))?;
     let _ = crate::trend::add(&key_of(r), r.km, &[("Fehler gesamt".into(), r.total_dtcs() as f64, String::new())]);
     Ok(path)
 }
@@ -230,7 +231,9 @@ pub fn set_repair_note(path: &Path, note: &str) -> Result<()> {
 
 pub fn load(path: &Path) -> Result<ScanReport> {
     let text = crate::ablage::lesen(path).with_context(|| format!("Lesen: {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("Kein gültiger Scan: {}", path.display()))
+    let mut scan: ScanReport = toml::from_str(&text).with_context(|| format!("Kein gültiger Scan: {}", path.display()))?;
+    scan.history_path = Some(path.to_path_buf());
+    Ok(scan)
 }
 
 /// Alle gespeicherten Scans eines Fahrzeugs, älteste zuerst.
@@ -241,7 +244,8 @@ pub fn list(vehicle_key: &str) -> Vec<(PathBuf, ScanReport)> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
         .filter_map(|p| load(&p).ok().map(|r| (p, r)))
         .collect();
-    v.sort_by_key(|(_, r)| r.timestamp);
+    // gleicher Zeitstempel: in der Reihenfolge des Speicherns
+    v.sort_by_key(|(p, r)| (r.timestamp, crate::ablage::folge(p)));
     v
 }
 
@@ -275,10 +279,29 @@ pub fn vehicles() -> Vec<(crate::vehicle::Vehicle, usize, String)> {
 
 /// Letzter gespeicherter Scan desselben Fahrzeugs vor `r`.
 pub fn previous(r: &ScanReport) -> Option<ScanReport> {
-    list(&key_of(r))
-        .into_iter()
-        .map(|(_, s)| s)
-        .rfind(|s| s.timestamp < r.timestamp && ist_fremd(s) == ist_fremd(r))
+    vorherige_scans(r).last()
+}
+
+fn vorherige_scans(r: &ScanReport) -> impl Iterator<Item = ScanReport> + '_ {
+    let mut scans = list(&key_of(r));
+    if let Some(path) = &r.history_path {
+        if let Some(index) = scans.iter().position(|(p, _)| p == path) {
+            scans.truncate(index);
+        } else {
+            scans.retain(|(_, scan)| scan.timestamp < r.timestamp);
+        }
+    } else {
+        // Ein neuer Scan erhält beim Speichern die nächste freie Nummer.
+        // Bereits gespeicherte Scans derselben Sekunde sind Vergleichskandidaten.
+        scans.retain(|(_, scan)| scan.timestamp <= r.timestamp);
+        // Wurde `r` selbst schon gespeichert (ohne Pfad im Speicher), ist er
+        // nicht sein eigener Vorgänger: ab seinem Eintrag abschneiden.
+        let eigen = toml::to_string(r).ok();
+        if let Some(i) = scans.iter().position(|(_, s)| s.timestamp == r.timestamp && eigen.is_some() && toml::to_string(s).ok() == eigen) {
+            scans.truncate(i);
+        }
+    }
+    scans.into_iter().map(|(_, scan)| scan).filter(move |scan| ist_fremd(scan) == ist_fremd(r))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +322,9 @@ pub struct Diff {
     pub new: Vec<DiffItem>,
     pub gone: Vec<DiffItem>,
     pub still: Vec<DiffItem>,
+    /// Fehler von vorher, deren Steuergerät im neuen Scan fehlt oder nicht
+    /// lesbar war — weder „behoben“ noch „noch da“, sondern **nicht nachgeprüft**.
+    pub ungeprueft: Vec<DiffItem>,
 }
 
 impl Diff {
@@ -387,20 +413,32 @@ pub fn diff(old: &ScanReport, new: &ScanReport, earlier: &[ScanReport]) -> Diff 
         }
     }
     for (k, it) in &old_f {
-        if !new_keys.contains(k) && new_modules.contains(&k.0) {
+        if new_keys.contains(k) {
+            continue;
+        }
+        if new_modules.contains(&k.0) {
             d.gone.push(it.clone());
+        } else {
+            d.ungeprueft.push(it.clone());
         }
     }
     d
 }
 
+/// Steuergeräte, deren Fehlerspeicher in `old` lesbar war, in `new` aber fehlt
+/// oder nicht lesbar ist (Titel).
+pub fn nicht_nachgeprueft(old: &ScanReport, new: &ScanReport) -> Vec<String> {
+    let lesbar: BTreeSet<String> = new.modules.iter().filter(|m| m.dtcs.is_some()).map(|m| format!("{} {}", m.protocol, m.addr_text())).collect();
+    old.modules
+        .iter()
+        .filter(|m| m.dtcs.is_some() && !lesbar.contains(&format!("{} {}", m.protocol, m.addr_text())))
+        .map(|m| format!("{} {}", m.protocol, m.title()))
+        .collect()
+}
+
 /// Vergleich mit dem letzten gespeicherten Scan desselben Fahrzeugs.
 pub fn compare_with_previous(r: &ScanReport) -> Option<Comparison> {
-    let all: Vec<ScanReport> = list(&key_of(r))
-        .into_iter()
-        .map(|(_, s)| s)
-        .filter(|s| s.timestamp < r.timestamp && ist_fremd(s) == ist_fremd(r))
-        .collect();
+    let all: Vec<ScanReport> = vorherige_scans(r).collect();
     let (prev, earlier) = all.split_last()?;
     Some(Comparison { since: prev.created.clone(), diff: diff(prev, r, earlier) })
 }
@@ -457,6 +495,48 @@ pub fn uebersicht_aus(all: &[ScanReport]) -> Option<Uebersicht> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gleicher_zeitstempel_ueberschreibt_nichts() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-hist-gleich-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        let scan = |note: &str| ScanReport { vehicle: "TEST-ZS".into(), timestamp: 1_800_000_000, note: note.into(), ..Default::default() };
+        let p1 = save(&scan("erster")).unwrap();
+        assert_eq!(previous(&scan("zweiter")).unwrap().note, "erster");
+        let p2 = save(&scan("zweiter")).unwrap();
+        assert_ne!(p1, p2);
+        // gespeichert, dann ohne Pfad verglichen: Vorgänger ist „erster“, nicht er selbst
+        assert_eq!(previous(&scan("zweiter")).unwrap().note, "erster");
+        // gleichzeitig aus mehreren Threads
+        let t: Vec<_> = (0..6).map(|i| std::thread::spawn(move || save(&ScanReport { vehicle: "TEST-ZS".into(), timestamp: 1_800_000_000, note: format!("parallel {i}"), ..Default::default() }).unwrap())).collect();
+        let mut pfade: Vec<PathBuf> = t.into_iter().map(|h| h.join().unwrap()).collect();
+        pfade.extend([p1, p2]);
+        pfade.sort();
+        pfade.dedup();
+        assert_eq!(pfade.len(), 8, "jeder Scan unter eigenem Namen");
+        let l = list("TEST-ZS");
+        assert_eq!(l.len(), 8, "alle wieder lesbar");
+        assert_eq!(l[0].1.note, "erster", "in Speicher-Reihenfolge");
+        assert_eq!(l[1].1.note, "zweiter");
+        let zweiter = &l[1].1;
+        assert_eq!(previous(zweiter).unwrap().note, "erster");
+        assert!(compare_with_previous(zweiter).is_some());
+        assert!(previous(&l[0].1).is_none());
+        // ältere Einträge (nur Zeitstempel als Name) bleiben lesbar und vorn
+        crate::ablage::schreiben(history_dir("TEST-ZS").join("1700000000.toml"), toml::to_string(&ScanReport { vehicle: "TEST-ZS".into(), timestamp: 1_700_000_000, note: "alt".into(), ..Default::default() }).unwrap()).unwrap();
+        assert_eq!(list("TEST-ZS")[0].1.note, "alt");
+
+        // Codierungssicherungen ebenso
+        let b = |n: &str| crate::backup::CodingBackup { created: n.into(), timestamp: 1_800_000_000, vin: None, transport: String::new(), vehicle: "TEST-ZS".into(), entries: vec![] };
+        let (a, c) = (crate::backup::save(&b("A")).unwrap(), crate::backup::save(&b("B")).unwrap());
+        assert_ne!(a, c);
+        assert_eq!(crate::backup::load(&a).unwrap().created, "A");
+        assert_eq!(crate::backup::load(&c).unwrap().created, "B");
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn erfahrung_mit_massnahme_und_wiederkehr() {
@@ -533,6 +613,7 @@ mod tests {
                 ),
             }],
             comparison: None,
+            history_path: None,
         }
     }
 
@@ -591,6 +672,8 @@ mod tests {
         assert_eq!(l[0].1.modules[0].dtcs.as_ref().unwrap()[0].code, "P0300");
         let c = compare_with_previous(&b).unwrap();
         assert_eq!(c.diff.gone.len(), 1);
+        // erst gespeichert, dann verglichen: nie mit sich selbst
+        assert_eq!(previous(&b).unwrap().timestamp, 100);
         assert_eq!(vehicles().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -264,6 +264,11 @@ impl App {
         // eine offene Schreib-Bestätigung samt Ausnahme gehört zum alten Stand
         self.bk_abbrechen();
         self.code_confirm = false;
+        // Reparatur-Modus gehört zum alten Auto: Vorher-Stand und Bestätigung verwerfen
+        if self.rp_before.is_some() {
+            n += 1;
+        }
+        self.rp_verwerfen();
         // offene Live-Kanäle (TP 2.0) gehören zum alten Auto/Adapter: schließen
         let kanaele = self.scope_kwp_ch.len() + usize::from(self.tp_channel.is_some());
         self.scope_kwp_ch.clear();
