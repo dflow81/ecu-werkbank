@@ -504,6 +504,8 @@ pub fn scan(be: &Backend, db: &LabelDb, mut fortschritt: impl FnMut(&str)) -> Re
         modules,
         comparison: None,
         history_path: None,
+        ohne_antwort: Vec::new(),
+        nachgeholt: Vec::new(),
     };
     Ok((r, s))
 }

@@ -207,6 +207,8 @@ struct Car {
     /// Steuergeräte, deren Fehlerspeicher nicht lesbar ist (UDS: Anfrage-ID,
     /// TP 2.0: Adresse) — z. B. Radio aus, Zündung im falschen Moment
     stumm: Vec<u16>,
+    /// Steuergeräte, die gar nicht antworten (wie `stumm` adressiert) — z. B. Sicherung raus
+    aus: Vec<u16>,
     /// Stellglied „Leerlauf-Solldrehzahl“ aktiv?
     idle_target: Option<f64>,
     idle_rpm: f64,
@@ -321,6 +323,12 @@ pub fn apply_spec(spec: &str) -> Result<()> {
             set_stumm(Some(g));
             continue;
         }
+        if k.trim().eq_ignore_ascii_case("aus") {
+            let v = v.trim();
+            let g = u16::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).map_err(|_| anyhow::anyhow!("aus={v}: Adresse hex, z. B. 0x23 (TP 2.0) oder 0x76C (UDS)"))?;
+            set_aus(Some(g));
+            continue;
+        }
         if k.trim().eq_ignore_ascii_case("kauf") {
             set_manipuliert(v.trim().eq_ignore_ascii_case("manipuliert"));
             continue;
@@ -356,6 +364,7 @@ impl Car {
             fehlerbild: Fehlerbild::Keins,
             manipuliert: false,
             stumm: Vec::new(),
+            aus: Vec::new(),
             idle_target: None,
             idle_rpm: 800.0,
             idle_last: Instant::now(),
@@ -477,6 +486,7 @@ pub fn tp20_ecus() -> Vec<EcuSim> {
     let mut v: Vec<EcuSim> = c
         .kwp
         .iter()
+        .filter(|m| !c.aus.contains(&u16::from(m.addr)))
         .map(|m| {
             let a = m.addr;
             let mut e = EcuSim::new(a, Box::new(move |req| kwp_responses(a, req)));
@@ -633,6 +643,17 @@ pub fn set_stumm(geraet: Option<u16>) {
     }
 }
 
+/// Steuergerät gar nicht antworten lassen (Adressierung wie [`set_stumm`]) bzw.
+/// mit `None` alle wieder einschalten.
+pub fn set_aus(geraet: Option<u16>) {
+    let mut c = car().lock().unwrap();
+    match geraet {
+        Some(g) if !c.aus.contains(&g) => c.aus.push(g),
+        Some(_) => {}
+        None => c.aus.clear(),
+    }
+}
+
 pub fn manipuliert() -> bool {
     car().lock().unwrap().manipuliert
 }
@@ -753,6 +774,9 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     }
     if sid == 0x14 || sid == 0x04 {
         c.loeschanfragen += 1;
+    }
+    if c.aus.contains(&tx) {
+        return None;
     }
     if sid == 0x19 && c.stumm.contains(&tx) {
         return Some(vec![0x7F, 0x19, 0x22]); // conditionsNotCorrect

@@ -670,6 +670,46 @@ mod tests {
         ecu_werkbank::sim::reset();
     }
 
+    /// Historie: „Offene erneut prüfen“ ergänzt den gespeicherten Scan — nur am selben Auto.
+    #[test]
+    fn offene_steuergeraete_nachholen() {
+        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        ecu_werkbank::sim::reset();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-nach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let be = Backend::Demo;
+        let db = LabelDb::default();
+        // gespeicherter Scan, bei dem ein Fehlerspeicher nicht lesbar war
+        let mut r = ecu_werkbank::report::scan_voll(&be, &db, true, |_| {}).unwrap();
+        r.modules[0].dtcs = None;
+        r.assign_vehicle(None).unwrap();
+        let pfad = ecu_werkbank::history::save(&r).unwrap();
+        assert_eq!(r.offen(), 1);
+        // anderes Auto: nichts ändert sich
+        let mut fremd = r.clone();
+        fremd.vin = Some("WVWZZZ1KZAW999999".into());
+        app.hist_nachholen(pfad.clone(), fremd);
+        bus_abwarten(&mut app, &ctx);
+        assert!(app.status.contains("Anderes Fahrzeug"), "{}", app.status);
+        assert_eq!(ecu_werkbank::history::load(&pfad).unwrap().offen(), 1, "gespeicherter Scan unverändert");
+        // dasselbe Auto: ergänzt, PDF geschrieben
+        app.hist_nachholen(pfad.clone(), r);
+        bus_abwarten(&mut app, &ctx);
+        let neu = ecu_werkbank::history::load(&pfad).unwrap();
+        assert_eq!(neu.offen(), 0, "{}", app.status);
+        assert_eq!(neu.nachgeholt.len(), 1);
+        assert!(app.pdf_last.as_ref().is_some_and(|p| p.exists()), "{}", app.status);
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+        ecu_werkbank::sim::reset();
+    }
+
     #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};

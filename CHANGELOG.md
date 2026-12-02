@@ -5,6 +5,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Neu
+- **Scan-Abdeckung:** Bericht, PDF und Historie zeigen je Steuergerät „gelesen“, „Fehlerspeicher nicht lesbar“
+  oder „keine Antwort“ (bekanntes Steuergerät aus dem Profil). `report --nachholen` bzw. Historie →
+  „🔁 Offene erneut prüfen“ fragt nur die offenen Geräte erneut ab und ergänzt den gespeicherten Scan (mit neuem
+  PDF) — nur am selben Auto, die Fahrgestellnummer wird vorher geprüft.
+- Simulation: `--demo-muster "aus=0x03"` lässt ein Steuergerät gar nicht antworten.
 - **Plugin-Importer:** Ein Plugin kann mit `[[importer]]` ein eigenes Dateiformat (eigene Endung) lesen.
   Sein Rhai-Skript `fn umwandeln(text)` liefert ein Datenpaket, das wie jedes andere streng geprüft wird.
   Ohne Zugriff aufs Auto oder aufs Dateisystem, mit Rechenzeit- und Größengrenze. Eingebaute Formate
@@ -20,6 +25,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   nicht lesbar war. Sie nennen die Steuergeräte und wie viele Fehlerspeicher gelesen wurden.
 - **Abgebrochenes Umbenennen** wird auch bei Ordnern ohne Datenbank-Einträge richtig fortgesetzt: Der Abschluss
   steht jetzt als Marke in der Datenbank. Bei unklarem Stand bleibt der Vermerk erhalten.
+- Fehlerspeicher-Berichte aus dem Terminal bekommen auch dann einen eigenen Namen, wenn ein anderes Programm in
+  derselben Sekunde einen Bericht abgelegt hat.
 - `db import` liefert einen Fehlercode, wenn eine Datei nicht übernommen wurde.
 - **Import-Vorschau** zeigt, wenn eine vorhandene Quelle ersetzt würde (bisher/danach). Übernommen wird nur die
   geprüfte Fassung; hat sich die Datei seit der Vorschau geändert, wird nichts übernommen.

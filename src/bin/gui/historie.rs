@@ -17,6 +17,40 @@ impl App {
         self.hist_a = n.checked_sub(2);
     }
 
+    /// Offene Steuergeräte eines gespeicherten Scans erneut abfragen und ihn ergänzen.
+    pub(super) fn hist_nachholen(&mut self, pfad: PathBuf, mut r: ecu_werkbank::report::ScanReport) {
+        let be = self.backend();
+        let labels_dir = self.labels_dir.clone();
+        let fahrzeug = r.vehicle.clone();
+        self.im_hintergrund(tr!("Offene Steuergeräte erneut prüfen"), move || {
+            let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
+            let res = ecu_werkbank::report::nachholen(&be, &db, &mut r, |_| {}).and_then(|e| {
+                if e.gelesen.is_empty() {
+                    return Ok((e, None));
+                }
+                ecu_werkbank::history::ersetzen(&pfad, &r)?;
+                r.comparison = ecu_werkbank::history::compare_with_previous(&r);
+                let d = ecu_werkbank::vehicle::load(&fahrzeug).ok_or_else(|| anyhow::anyhow!(tr!("Fahrzeug {a} nicht gefunden", a = fahrzeug)))?.sub("berichte")?;
+                let p = ecu_werkbank::vehicle::frei_in(&d, "fehlerspeicher", "pdf");
+                r.save(&p)?;
+                Ok((e, Some(p)))
+            });
+            Box::new(move |app: &mut App| {
+                match res {
+                    Ok((e, p)) => {
+                        app.status = e.text();
+                        if let Some(p) = p {
+                            app.status.push_str(&tr!(" Scan ergänzt, PDF: {a}", a = p.display()));
+                            app.pdf_last = Some(p);
+                        }
+                    }
+                    Err(e) => app.status = tr!("Erneut prüfen: {e}", e = format!("{e:#}")),
+                }
+                app.hist_refresh();
+            })
+        });
+    }
+
     pub(super) fn ui_historie(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::history;
         ui.heading(tr!("Fahrzeug-Historie"));
@@ -134,6 +168,32 @@ impl App {
                     }
                 }
             });
+        }
+        // Abdeckung des „neueren“ Scans: was gelesen wurde, was offen blieb
+        if let Some(b) = self.hist_b.filter(|b| *b < self.hist_scans.len()) {
+            let (pfad, r) = &self.hist_scans[b];
+            let offen = r.offen();
+            let mut starten = false;
+            ui.horizontal_wrapped(|ui| {
+                let farbe = if offen > 0 { stufe_color(Stufe::Hinweis) } else { ui.visuals().weak_text_color() };
+                ui.colored_label(farbe, tr!("Abdeckung: {a}", a = r.abdeckung_kurz()));
+                if offen > 0 {
+                    starten = ui
+                        .button(tr!("🔁 Offene erneut prüfen ({a})", a = offen))
+                        .on_hover_text(tr!("Fragt nur die offenen Steuergeräte erneut ab und ergänzt diesen Scan. Nur am selben Auto (Fahrgestellnummer wird geprüft)."))
+                        .clicked();
+                }
+            });
+            for (t, z) in r.abdeckung().into_iter().filter(|(_, z)| *z != ecu_werkbank::report::Abdeckung::Gelesen) {
+                ui.weak(format!("   {}  —  {}", t.trim(), z.text()));
+            }
+            for (d, t) in &r.nachgeholt {
+                ui.weak(tr!("   Ergänzt am {d}: {t}", d = d, t = t));
+            }
+            if starten {
+                let (pfad, r) = (pfad.clone(), r.clone());
+                self.hist_nachholen(pfad, r);
+            }
         }
         let (Some(a), Some(b)) = (self.hist_a, self.hist_b) else { return };
         let (a, b) = if a <= b { (a, b) } else { (b, a) };

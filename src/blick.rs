@@ -171,6 +171,8 @@ mod tests {
             modules: vec![m],
             comparison: None,
             history_path: None,
+            ohne_antwort: Vec::new(),
+            nachgeholt: Vec::new(),
         }
     }
 

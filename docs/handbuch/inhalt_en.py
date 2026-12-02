@@ -392,6 +392,10 @@ p("After that ECUWerkbank can reset the service by itself: tick, <b>Reset servic
 h2("History &amp; trends")
 bild("historie", "Vehicle → History &amp; trends: mileage and fault history, all scans with date, km and "
                  "number of faults, comparison of two scans.", 110)
+p("Below the selected scan you see its <b>coverage</b>: how many control units were read, where the fault memory "
+  "was not readable and which known control units did not respond at all. <b>🔁 Check open ones again</b> queries "
+  "only those units again and completes the scan; a new PDF is created. ECUWerkbank checks the VIN first — on a "
+  "different car nothing is completed. In the terminal: <font face='DV-M'>report --nachholen</font>.")
 h2("Software versions and coding backup")
 p("<b>Software versions</b> lists part number, software and hardware version of every control unit and compares "
   "with last time — so you see whether something was replaced or reprogrammed at the workshop.")
@@ -616,7 +620,7 @@ tabelle(["Command", "What it does"], [
     ["verbindung / detect", "Connection assistant / which kind of diagnostics the car speaks"],
     ["erkennen / adapter", "Find CAN or DoIP automatically / list connected adapters (sends nothing); "
                            "<font face='DV-M'>-t auto</font> with any command uses what was found"],
-    ["report", "Fault memory of all control units as PDF (quick scan; <font face='DV-M'>--voll</font> = everything)"],
+    ["report", "Fault memory of all control units as PDF (quick scan; <font face='DV-M'>--voll</font> = everything; <font face='DV-M'>--nachholen</font> = open control units of the last scan again)"],
     ["check", "Quick check with traffic light and PDF"],
     ["testlauf --km 242488", "Test run with odometer reading"],
     ["obd-info / obd-live", "OBD-II: readiness / live values (<font face='DV-M'>--pids 0C,0D,05</font>, hexadecimal)"],

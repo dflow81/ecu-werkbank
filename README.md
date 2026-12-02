@@ -260,6 +260,11 @@ günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
   welche Steuergeräte das Auto hat. Danach liest der Scan zuerst die VIN und fragt
   nur diese ab (Golf 6: ~10 s statt ~40 s). Voller Suchlauf: `report --voll` bzw.
   Haken „Voll-Scan“ in der GUI. Kaufcheck und Nachrüstung suchen immer alles ab.
+- **Scan-Abdeckung:** Jeder Bericht nennt je Steuergerät „gelesen“, „Fehlerspeicher nicht
+  lesbar“ oder „keine Antwort“ (bekanntes Steuergerät aus dem Profil, das diesmal schwieg).
+  `report --nachholen` bzw. in der GUI Historie → „🔁 Offene erneut prüfen“ fragt nur diese
+  Geräte noch einmal ab und ergänzt den gespeicherten Scan, mit neuem PDF. Das geht nur
+  am selben Auto: Die Fahrgestellnummer wird vorher geprüft.
 - **Status alter Fehlercodes** (TP 2.0/KWP) im Klartext nach ISO 14230:
   sporadisch / aktuell / wird geprüft, Warnlampe, Fehlerart-Nummer.
 - **Eigene Fehlertexte:** `ecu-werkbank fehlertext --code 01627 --text "…"` oder GUI

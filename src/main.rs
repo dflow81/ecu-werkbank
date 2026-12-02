@@ -41,7 +41,7 @@ struct Cli {
     #[arg(short, long)]
     labels: Option<PathBuf>,
     /// Nur mit -t demo/golf6: Verläufe der Simulation, z. B. "drehzahl=schwanken:2000:3000:10;geschwindigkeit=halten:0";
-    /// „stumm=0x23“ macht den Fehlerspeicher eines Steuergeräts nicht lesbar
+    /// „stumm=0x23“ macht den Fehlerspeicher eines Steuergeräts nicht lesbar, „aus=0x03“ lässt es gar nicht antworten
     #[arg(long, global = true)]
     demo_muster: Option<String>,
     /// Aktives Fahrzeug (Kennzeichen, VIN oder Ordnername) — dort wird gespeichert
@@ -833,6 +833,10 @@ enum Command {
         /// Voller Suchlauf statt Schnell-Scan (findet auch neu verbaute Steuergeräte)
         #[arg(long)]
         voll: bool,
+        /// Kein neuer Scan: offene Steuergeräte des letzten Scans (Fehlerspeicher nicht
+        /// lesbar, keine Antwort) erneut prüfen und ihn ergänzen — nur am selben Auto
+        #[arg(long, conflicts_with = "voll")]
+        nachholen: bool,
     },
     /// Codierung aller Steuergeräte sichern
     CodingBackup {
@@ -1724,7 +1728,8 @@ fn main() -> Result<()> {
         Command::Verbauliste { no_tp20, gespeichert, out } => {
             verbauliste(&be, &db, !no_tp20, gespeichert, out.as_deref(), cli.fahrzeug.as_deref())
         }
-        Command::Report { out, note, no_tp20, no_history, voll } => {
+        Command::Report { nachholen: true, out, .. } => report_nachholen(&be, &db, out.as_deref(), cli.fahrzeug.as_deref()),
+        Command::Report { out, note, no_tp20, no_history, voll, .. } => {
             report(&be, out.as_deref(), &note, &db, !no_tp20, !no_history, voll, cli.fahrzeug.as_deref())
         }
         Command::History => history(cli.fahrzeug.as_deref()),
@@ -2115,7 +2120,7 @@ fn main() -> Result<()> {
             let v = r.assign_vehicle(cli.fahrzeug.as_deref())?;
             let out = match out {
                 Some(p) => p,
-                None => v.sub("berichte")?.join(ecu_werkbank::vehicle::stamped("fehlerspeicher", "pdf")),
+                None => ecu_werkbank::vehicle::frei_in(&v.sub("berichte")?, "fehlerspeicher", "pdf"),
             };
             ecu_werkbank::ablage::schreiben(&out, r.to_pdf())?;
             if let Err(e) = ecu_werkbank::history::save(&r) {
@@ -2716,6 +2721,44 @@ fn report(
         let p = history::save(&r)?;
         println!("{}", tr!("In Historie: {a}", a = p.display()));
     }
+    Ok(())
+}
+
+/// Offene Steuergeräte des letzten Scans erneut prüfen und ihn ergänzen.
+fn report_nachholen(be: &Backend, db: &LabelDb, out: Option<&std::path::Path>, fahrzeug: Option<&str>) -> Result<()> {
+    use ecu_werkbank::history;
+    // Fahrzeug: angegeben, sonst nach der Fahrgestellnummer des angeschlossenen Autos
+    let key = match active_vehicle(fahrzeug)? {
+        Some(k) => k,
+        None => ecu_werkbank::profil::quick_vin(be)
+            .and_then(|v| ecu_werkbank::vehicle::find_by_vin(&v))
+            .map(|v| v.key)
+            .ok_or_else(|| anyhow::anyhow!(tr!("Fahrzeug nicht erkannt — bitte mit --fahrzeug angeben.")))?,
+    };
+    let (pfad, mut r) = history::letzter(&key).ok_or_else(|| anyhow::anyhow!(tr!("Noch kein Scan für {a} gespeichert.", a = key)))?;
+    println!("{}", tr!("Scan vom {a}: {b}", a = r.created, b = r.abdeckung_kurz()));
+    if r.offen() == 0 {
+        println!("{}", tr!("Nichts offen — alle Steuergeräte wurden gelesen."));
+        return Ok(());
+    }
+    let e = ecu_werkbank::report::nachholen(be, db, &mut r, |p| eprint!("\r{p:<40}"))?;
+    eprint!("\r{:<40}\r", "");
+    println!("{}", e.text());
+    if e.gelesen.is_empty() {
+        return Ok(());
+    }
+    history::ersetzen(&pfad, &r)?;
+    println!("{}", tr!("Scan ergänzt: {a}", a = pfad.display()));
+    r.comparison = history::compare_with_previous(&r);
+    let out = match out {
+        Some(p) => p.to_path_buf(),
+        None => ecu_werkbank::vehicle::load(&key)
+            .ok_or_else(|| anyhow::anyhow!(tr!("Fahrzeug {a} nicht gefunden", a = key)))?
+            .sub("berichte")
+            .map(|d| ecu_werkbank::vehicle::frei_in(&d, "fehlerspeicher", "pdf"))?,
+    };
+    r.save(&out)?;
+    println!("{}", tr!("\nGespeichert: {a}", a = out.display()));
     Ok(())
 }
 

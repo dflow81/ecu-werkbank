@@ -638,6 +638,17 @@ pub fn ablegen_frei(teil: &std::path::Path, dir: &std::path::Path, prefix: &str,
     Err(std::io::Error::new(ErrorKind::AlreadyExists, format!("{stamm}.{ext}")))
 }
 
+/// Pfad `dir/<prefix>-<Zeitstempel>.<ext>`, der noch nicht belegt ist — auch nicht
+/// von einem anderen Programm in derselben Sekunde (für Berichte).
+pub fn frei_in(dir: &std::path::Path, prefix: &str, ext: &str) -> PathBuf {
+    loop {
+        let p = dir.join(stamped(prefix, ext));
+        if !p.exists() && !crate::ablage::existiert(&p) {
+            return p;
+        }
+    }
+}
+
 /// Eindeutiger Name für eine Zwischendatei in `dir` (Programm-Nummer + Zähler).
 pub fn zwischendatei(dir: &std::path::Path, prefix: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

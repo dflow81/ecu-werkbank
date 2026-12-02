@@ -261,6 +261,11 @@ adapter via USB, Bluetooth or Wi-Fi (`-t elm327`).
   control units the car has. From then on the scan reads the VIN first and only queries
   those (Golf 6: ~10 s instead of ~40 s). Full sweep: `report --voll` or the “Full scan”
   checkbox in the GUI. Purchase check and retrofit always search everything.
+- **Scan coverage:** Every report states per control unit “read”, “fault memory not
+  readable” or “no response” (known control unit from the profile that stayed silent this
+  time). `report --nachholen` or in the GUI History → “🔁 Check open ones again” queries only
+  those units again and completes the saved scan, with a new PDF. Same car only: the VIN
+  is checked first.
 - **Status of old fault codes** (TP 2.0/KWP) in plain text according to ISO 14230:
   sporadic / current / being tested, warning lamp, fault type number.
 - **Your own fault texts:** `ecu-werkbank fehlertext --code 01627 --text "…"` or GUI

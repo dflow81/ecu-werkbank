@@ -391,6 +391,11 @@ p("Danach kann ECUWerkbank den Service selbst zurückstellen: Haken setzen, <b>S
 h2("Historie &amp; Trends")
 bild("historie", "Fahrzeug → Historie &amp; Trends: Kilometer- und Fehlerverlauf, alle Scans mit Datum, km und "
                  "Fehlerzahl, Vergleich zweier Scans.", 110)
+p("Unter dem gewählten Scan steht seine <b>Abdeckung</b>: wie viele Steuergeräte gelesen wurden, bei welchen "
+  "der Fehlerspeicher nicht lesbar war und welche bekannten Steuergeräte gar nicht geantwortet haben. "
+  "<b>🔁 Offene erneut prüfen</b> fragt nur diese Geräte noch einmal ab und ergänzt den Scan; dazu entsteht ein "
+  "neues PDF. Vorher prüft ECUWerkbank die Fahrgestellnummer — an einem anderen Auto wird nichts ergänzt. "
+  "Im Terminal: <font face='DV-M'>report --nachholen</font>.")
 h2("Softwarestände und Codier-Sicherung")
 p("<b>Softwarestände</b> listet Teilenummer, Software- und Hardwarestand jedes Steuergeräts und vergleicht mit "
   "dem letzten Mal — so siehst du, ob in der Werkstatt etwas getauscht oder neu programmiert wurde.")
@@ -624,7 +629,7 @@ tabelle(["Befehl", "Was er tut"], [
     ["verbindung / detect", "Verbindungs-Assistent / welche Diagnose-Art das Auto spricht"],
     ["erkennen / adapter", "CAN oder DoIP automatisch finden / angesteckte Adapter auflisten (sendet nichts); "
                            "<font face='DV-M'>-t auto</font> bei jedem Befehl nimmt den gefundenen Weg"],
-    ["report", "Fehlerspeicher aller Steuergeräte als PDF (Schnell-Scan; <font face='DV-M'>--voll</font> = alles)"],
+    ["report", "Fehlerspeicher aller Steuergeräte als PDF (Schnell-Scan; <font face='DV-M'>--voll</font> = alles; <font face='DV-M'>--nachholen</font> = offene Steuergeräte des letzten Scans erneut)"],
     ["check", "Schnell-Check mit Ampel und PDF"],
     ["testlauf --km 242488", "Testlauf mit Tachostand"],
     ["obd-info / obd-live", "OBD-II: Readiness / Live-Werte (<font face='DV-M'>--pids 0C,0D,05</font>, hexadezimal)"],

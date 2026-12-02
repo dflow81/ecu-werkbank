@@ -229,6 +229,12 @@ pub fn set_repair_note(path: &Path, note: &str) -> Result<()> {
     crate::ablage::schreiben(path, toml::to_string(&r)?).with_context(|| format!("Schreiben: {}", path.display()))
 }
 
+/// Gespeicherten Scan durch seine ergänzte Fassung ersetzen (z. B. nach
+/// [`crate::report::nachholen`]) — derselbe Eintrag, kein neuer Scan.
+pub fn ersetzen(path: &Path, r: &ScanReport) -> Result<()> {
+    crate::ablage::schreiben(path, toml::to_string(r)?).with_context(|| format!("Schreiben: {}", path.display()))
+}
+
 pub fn load(path: &Path) -> Result<ScanReport> {
     let text = crate::ablage::lesen(path).with_context(|| format!("Lesen: {}", path.display()))?;
     let mut scan: ScanReport = toml::from_str(&text).with_context(|| format!("Kein gültiger Scan: {}", path.display()))?;
@@ -623,6 +629,8 @@ mod tests {
             }],
             comparison: None,
             history_path: None,
+            ohne_antwort: Vec::new(),
+            nachgeholt: Vec::new(),
         }
     }
 

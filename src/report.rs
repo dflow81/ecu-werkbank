@@ -64,6 +64,73 @@ impl ModuleReport {
     }
 }
 
+/// Ein erwartetes Steuergerät, das beim Scan nicht geantwortet hat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OhneAntwort {
+    /// "UDS" oder "TP 2.0"
+    pub protocol: String,
+    pub address: Option<u16>,
+    #[serde(default)]
+    pub name: String,
+    /// UDS: "0x7e0/0x7e8"; TP 2.0: leer
+    #[serde(default)]
+    pub can: String,
+}
+
+impl OhneAntwort {
+    pub fn title(&self) -> String {
+        let a = match self.address {
+            Some(a) => format!("{a:#04x}"),
+            None => format!("ID {}", self.can.split('/').next().unwrap_or("")),
+        };
+        if self.name.is_empty() {
+            a
+        } else {
+            format!("{a}  {}", self.name)
+        }
+    }
+}
+
+/// Zustand eines Steuergeräts im Scan (siehe [`ScanReport::abdeckung`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abdeckung {
+    Gelesen,
+    NichtLesbar,
+    KeineAntwort,
+}
+
+impl Abdeckung {
+    pub fn text(self) -> &'static str {
+        match self {
+            Abdeckung::Gelesen => crate::trs!("gelesen"),
+            Abdeckung::NichtLesbar => crate::trs!("Fehlerspeicher nicht lesbar"),
+            Abdeckung::KeineAntwort => crate::trs!("keine Antwort"),
+        }
+    }
+}
+
+/// Ergebnis von [`nachholen`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Nachgeholt {
+    /// jetzt gelesen
+    pub gelesen: Vec<String>,
+    /// weiter offen (mit Zustand)
+    pub offen: Vec<String>,
+    /// neue Fehler dabei gefunden
+    pub fehler: usize,
+}
+
+impl Nachgeholt {
+    pub fn text(&self) -> String {
+        let mut t = tr!("Nachgeholt: {a} Steuergerät(e) gelesen, {b} neue(r) Fehler.", a = self.gelesen.len(), b = self.fehler);
+        if !self.offen.is_empty() {
+            t.push(' ');
+            t.push_str(&tr!("Weiter offen: {a}", a = self.offen.join(", ")));
+        }
+        t
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanReport {
     pub created: String,
@@ -105,6 +172,13 @@ pub struct ScanReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readiness: Vec<(String, bool)>,
     pub modules: Vec<ModuleReport>,
+    /// Erwartete Steuergeräte (aus Profil bzw. Verbauliste des Gateways), die nicht
+    /// geantwortet haben — sie fehlen in `modules`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ohne_antwort: Vec<OhneAntwort>,
+    /// Offene Steuergeräte später gezielt nachgeholt: (Datum, Text)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nachgeholt: Vec<(String, String)>,
     /// Vergleich mit dem vorherigen Scan desselben Fahrzeugs (nicht gespeichert)
     #[serde(skip)]
     pub comparison: Option<crate::history::Comparison>,
@@ -234,6 +308,173 @@ pub fn uds_targets_mit(be: &Backend, db: &LabelDb, profil: Option<&crate::profil
     targets
 }
 
+/// Name eines UDS-Steuergeräts: Label, sonst aus der Kennung, sonst OBD-Standard.
+fn uds_name(db: &LabelDb, addr: Option<u16>, tx: u16, ident: &[String]) -> String {
+    let name = addr.and_then(|a| db.ecu_name(a).map(str::to_string)).unwrap_or_else(|| kwp::tp20_name(0, ident));
+    if name.is_empty() {
+        match tx {
+            0x7E0 => "Motor (OBD)".to_string(),
+            0x7E1 => "Getriebe (OBD)".to_string(),
+            _ => name,
+        }
+    } else {
+        name
+    }
+}
+
+/// Ein UDS-Steuergerät abfragen (Kennung, VIN, Fehler mit Umgebung). None = keine Antwort.
+fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) -> Option<ModuleReport> {
+    type Snap = Vec<Vec<(String, String)>>;
+    let probe = (|| -> Result<(Vec<u8>, Vec<u8>, Option<Vec<crate::uds::Dtc>>, Snap)> {
+        let tp = be.open(tx, rx)?;
+        let uds = Uds::new(&*tp).mit_tx(tx);
+        uds.diagnostic_session(crate::uds::SESSION_DEFAULT)?;
+        let mut part = uds.read_data_by_id(0xF187).unwrap_or_default();
+        if let Ok(sys) = uds.read_data_by_id(0xF197) {
+            // Systemname anhängen (für den Namen, z. B. „RNS310“)
+            part.push(b'|');
+            part.extend_from_slice(&sys);
+        }
+        let v = uds.read_data_by_id(0xF190).unwrap_or_default();
+        let dtcs = uds.read_dtcs(0xFF).ok();
+        // Umgebungsbedingungen je Fehler (max. 10 je Steuergerät)
+        let snaps = dtcs
+            .iter()
+            .flatten()
+            .take(10)
+            .map(|d| uds.read_snapshot(d.raw).map(|raw| snapshot_values(&raw, db)).unwrap_or_default())
+            .collect();
+        Ok((part, v, dtcs, snaps))
+    })();
+    let (part, v, dtcs, snaps) = probe.ok()?;
+    let ident: Vec<String> = ascii(&part).split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let name = uds_name(db, addr, tx, &ident);
+    let dtcs = dtcs.map(|list| {
+        list.iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let code = d.code();
+                DtcEntry {
+                    text: db.dtc_description(&code).unwrap_or("").to_string(),
+                    code,
+                    alt: crate::dtc_db::fehlerart_kurz(d.fehlerart()),
+                    status: uds_status_text(d.status),
+                    umgebung: snaps.get(i).cloned().unwrap_or_default(),
+                    frueher: vec![],
+                }
+            })
+            .collect()
+    });
+    Some(ModuleReport {
+        protocol: "UDS".into(),
+        address: addr,
+        name,
+        can: format!("{tx:#05x}/{rx:#05x}"),
+        ident,
+        vin: Some(ascii(&v)).filter(|x| x.len() == 17),
+        dtcs,
+    })
+}
+
+/// Ergebnis der TP-2.0-Suche als Steuergerät des Berichts.
+fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
+    let umgebung = f.umgebung;
+    let dtcs = f.dtcs.map(|list| {
+        list.iter()
+            .map(|d| {
+                let umgebung = umgebung.iter().find(|(c, _)| *c == d.code).map(|(_, env)| kwp::umgebung_werte(env)).unwrap_or_default();
+                let alt = d.obd_code(Some(f.address));
+                let text = alt
+                    .as_deref()
+                    .and_then(|c| db.dtc_description(c))
+                    .or_else(|| db.dtc_description(&d.vag_code()))
+                    .unwrap_or("")
+                    .to_string();
+                DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, frueher: vec![] }
+            })
+            .collect()
+    });
+    ModuleReport {
+        protocol: "TP 2.0".into(),
+        address: Some(u16::from(f.address)),
+        name: if f.name.is_empty() { f.ident.get(1).cloned().unwrap_or_default() } else { f.name.clone() },
+        can: format!("{:#05x}/{:#05x}", f.tx, f.rx),
+        vin: kwp_vin(be, f.address),
+        ident: f.ident,
+        dtcs,
+    }
+}
+
+/// Offene Steuergeräte eines Scans (Fehlerspeicher nicht lesbar, keine Antwort)
+/// gezielt erneut abfragen und den Scan damit ergänzen.
+///
+/// Nur am selben Auto: Hat der Scan eine Fahrgestellnummer, muss das Auto jetzt
+/// dieselbe melden; ohne Fahrgestellnummer im Scan wird nichts nachgeholt.
+/// Ein Steuergerät, das vorher geantwortet hat und jetzt nicht, bleibt wie es war.
+pub fn nachholen(be: &Backend, db: &LabelDb, r: &mut ScanReport, mut progress: impl FnMut(&str)) -> Result<Nachgeholt> {
+    let Some(soll) = r.vin.as_deref().and_then(crate::bindung::gueltige_vin).map(str::to_string) else {
+        anyhow::bail!(tr!("Der Scan hat keine Fahrgestellnummer — Nachholen nur am nachweislich selben Auto. Bitte neu scannen."));
+    };
+    progress(crate::trs!("Fahrzeug prüfen…"));
+    let ist = crate::profil::quick_vin(be)
+        .or_else(|| r.modules.iter().filter(|m| m.dtcs.is_some() && m.protocol == "UDS").find_map(|m| crate::profil::parse_can(&m.can).and_then(|(tx, rx)| uds_modul(be, db, m.address, tx, rx)).and_then(|m| m.vin)));
+    match ist {
+        Some(v) if v == soll => {}
+        Some(v) => anyhow::bail!(tr!("Anderes Fahrzeug angeschlossen ({a}, Scan: {b}) — nichts nachgeholt.", a = v, b = soll)),
+        None => anyhow::bail!(tr!("Fahrgestellnummer nicht lesbar — ohne Nachweis, dass es dasselbe Auto ist, wird nichts nachgeholt.")),
+    }
+    let mut erg = Nachgeholt::default();
+    // 1. Fehlerspeicher nicht lesbar
+    for i in 0..r.modules.len() {
+        if r.modules[i].dtcs.is_some() {
+            continue;
+        }
+        let m = r.modules[i].clone();
+        progress(&tr!("Erneut: {a}…", a = m.title()));
+        let neu = match (m.protocol.as_str(), m.address) {
+            ("TP 2.0", Some(a)) => kwp::sweep_addrs(be, &[a as u8], |_| {}).ok().and_then(|v| v.into_iter().next()).map(|f| tp20_modul(be, db, f)),
+            _ => crate::profil::parse_can(&m.can).and_then(|(tx, rx)| uds_modul(be, db, m.address, tx, rx)),
+        };
+        match neu {
+            Some(n) if n.dtcs.is_some() => {
+                erg.fehler += n.dtc_count();
+                erg.gelesen.push(m.title());
+                r.modules[i] = ModuleReport { name: if n.name.is_empty() { m.name.clone() } else { n.name }, ..n };
+            }
+            _ => erg.offen.push(format!("{} ({})", m.title(), Abdeckung::NichtLesbar.text())),
+        }
+    }
+    // 2. keine Antwort
+    let mut bleibt = Vec::new();
+    for o in std::mem::take(&mut r.ohne_antwort) {
+        progress(&tr!("Erneut: {a}…", a = o.title()));
+        let neu = match (o.protocol.as_str(), o.address) {
+            ("TP 2.0", Some(a)) => kwp::sweep_addrs(be, &[a as u8], |_| {}).ok().and_then(|v| v.into_iter().next()).map(|f| tp20_modul(be, db, f)),
+            _ => crate::profil::parse_can(&o.can).and_then(|(tx, rx)| uds_modul(be, db, o.address, tx, rx)),
+        };
+        match neu {
+            Some(n) => {
+                erg.fehler += n.dtc_count();
+                if n.dtcs.is_some() {
+                    erg.gelesen.push(o.title());
+                } else {
+                    erg.offen.push(format!("{} ({})", o.title(), Abdeckung::NichtLesbar.text()));
+                }
+                r.modules.push(n);
+            }
+            None => {
+                erg.offen.push(format!("{} ({})", o.title(), Abdeckung::KeineAntwort.text()));
+                bleibt.push(o);
+            }
+        }
+    }
+    r.ohne_antwort = bleibt;
+    if !erg.gelesen.is_empty() {
+        r.nachgeholt.push((now_local(), erg.text()));
+    }
+    Ok(erg)
+}
+
 /// Scan aller Steuergeräte. Ist das Fahrzeug bekannt und hat ein Profil,
 /// werden nur dessen Steuergeräte abgefragt (Schnell-Scan), sonst alles.
 pub fn scan(be: &Backend, db: &LabelDb, with_tp20: bool, progress: impl FnMut(&str)) -> Result<ScanReport> {
@@ -247,14 +488,21 @@ pub fn scan_voll(be: &Backend, db: &LabelDb, with_tp20: bool, progress: impl FnM
 }
 
 pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut progress: impl FnMut(&str)) -> Result<ScanReport> {
-    let mut modules = Vec::new();
-    let mut vin: Option<String> = None;
     let profil = if voll {
         None
     } else {
         progress(crate::trs!("Fahrzeug erkennen…"));
         crate::profil::fuer_scan(be)
     };
+    scan_mit_profil(be, db, with_tp20, voll, profil, progress)
+}
+
+/// Scan mit gegebenem Profil (VIN, bekannte Steuergeräte). Nur bei Profil gilt ein
+/// fehlendes Steuergerät als „keine Antwort“ — die Verbauliste des Gateways nennt
+/// auch Kanäle, die nur über UDS antworten.
+fn scan_mit_profil(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, profil: Option<(String, crate::profil::Profil)>, mut progress: impl FnMut(&str)) -> Result<ScanReport> {
+    let mut modules = Vec::new();
+    let mut vin: Option<String> = None;
     if let Some((v, _)) = &profil {
         vin = Some(v.clone());
     }
@@ -264,72 +512,26 @@ pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut pr
         progress("UDS-Suchlauf…");
     }
     let targets = uds_targets_mit(be, db, profil.as_ref().map(|p| &p.1));
+    let erwartet = profil.is_some();
+    let mut ohne_antwort = Vec::new();
     for (addr, tx, rx) in targets {
         progress(&tr!("UDS {tx}…", tx = format!("{:#05x}", tx)));
-        type Snap = Vec<Vec<(String, String)>>;
-        let probe = (|| -> Result<(Vec<u8>, Vec<u8>, Option<Vec<crate::uds::Dtc>>, Snap)> {
-            let tp = be.open(tx, rx)?;
-            let uds = Uds::new(&*tp).mit_tx(tx);
-            uds.diagnostic_session(crate::uds::SESSION_DEFAULT)?;
-            let mut part = uds.read_data_by_id(0xF187).unwrap_or_default();
-            if let Ok(sys) = uds.read_data_by_id(0xF197) {
-                // Systemname anhängen (für den Namen, z. B. „RNS310“)
-                part.push(b'|');
-                part.extend_from_slice(&sys);
+        match uds_modul(be, db, addr, tx, rx) {
+            Some(m) => {
+                if vin.is_none() {
+                    vin = m.vin.clone();
+                }
+                modules.push(m);
             }
-            let v = uds.read_data_by_id(0xF190).unwrap_or_default();
-            let dtcs = uds.read_dtcs(0xFF).ok();
-            // Umgebungsbedingungen je Fehler (max. 10 je Steuergerät)
-            let snaps = dtcs
-                .iter()
-                .flatten()
-                .take(10)
-                .map(|d| uds.read_snapshot(d.raw).map(|raw| snapshot_values(&raw, db)).unwrap_or_default())
-                .collect();
-            Ok((part, v, dtcs, snaps))
-        })();
-        let Ok((part, v, dtcs, snaps)) = probe else { continue };
-        if vin.is_none() && v.len() == 17 {
-            vin = Some(ascii(&v));
+            // nur bei bekannten Steuergeräten (Profil) ist Schweigen auffällig
+            None if erwartet => ohne_antwort.push(OhneAntwort {
+                protocol: "UDS".into(),
+                address: addr,
+                name: uds_name(db, addr, tx, &[]),
+                can: format!("{tx:#05x}/{rx:#05x}"),
+            }),
+            None => {}
         }
-        let ident: Vec<String> = ascii(&part).split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        let name = addr
-            .and_then(|a| db.ecu_name(a).map(str::to_string))
-            .unwrap_or_else(|| kwp::tp20_name(0, &ident));
-        let name = if name.is_empty() {
-            match tx {
-                0x7E0 => "Motor (OBD)".to_string(),
-                0x7E1 => "Getriebe (OBD)".to_string(),
-                _ => name,
-            }
-        } else {
-            name
-        };
-        let dtcs = dtcs.map(|list| {
-            list.iter()
-                .enumerate()
-                .map(|(i, d)| {
-                    let code = d.code();
-                    DtcEntry {
-                        text: db.dtc_description(&code).unwrap_or("").to_string(),
-                        code,
-                        alt: crate::dtc_db::fehlerart_kurz(d.fehlerart()),
-                        status: uds_status_text(d.status),
-                        umgebung: snaps.get(i).cloned().unwrap_or_default(),
-                        frueher: vec![],
-                    }
-                })
-                .collect()
-        });
-        modules.push(ModuleReport {
-            protocol: "UDS".into(),
-            address: addr,
-            name,
-            can: format!("{tx:#05x}/{rx:#05x}"),
-            ident,
-            vin: Some(ascii(&v)).filter(|x| x.len() == 17),
-            dtcs,
-        });
     }
 
     // --- TP 2.0 / KWP2000 ---
@@ -344,37 +546,17 @@ pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut pr
         } else {
             None
         };
-        let found = match (&profil, gateway) {
-            (Some((_, p)), _) => kwp::sweep_addrs(be, &p.tp20, |a| progress(&tr!("TP 2.0 {a}…", a = format!("{:#04x}", a))))?,
-            (None, Some(k)) => kwp::sweep_addrs(be, &k, |a| progress(&tr!("TP 2.0 {a}…", a = format!("{:#04x}", a))))?,
-            (None, None) => kwp::sweep(be, |a| progress(&tr!("TP 2.0 {a}…", a = format!("{:#04x}", a))))?,
+        let fortschritt = |a: u8| progress(&tr!("TP 2.0 {a}…", a = format!("{:#04x}", a)));
+        let (found, erwartet_tp) = match (&profil, gateway) {
+            (Some((_, p)), _) => (kwp::sweep_addrs(be, &p.tp20, fortschritt)?, p.tp20.clone()),
+            (None, Some(k)) => (kwp::sweep_addrs(be, &k, fortschritt)?, Vec::new()),
+            (None, None) => (kwp::sweep(be, fortschritt)?, Vec::new()),
         };
+        for a in erwartet_tp.iter().filter(|a| !found.iter().any(|f| f.address == **a)) {
+            ohne_antwort.push(OhneAntwort { protocol: "TP 2.0".into(), address: Some(u16::from(*a)), name: db.ecu_name(u16::from(*a)).unwrap_or_else(|| crate::systems::name(u16::from(*a))).to_string(), can: String::new() });
+        }
         for f in found {
-            let umgebung = f.umgebung;
-            let dtcs = f.dtcs.map(|list| {
-                list.iter()
-                    .map(|d| {
-                        let umgebung = umgebung.iter().find(|(c, _)| *c == d.code).map(|(_, env)| kwp::umgebung_werte(env)).unwrap_or_default();
-                        let alt = d.obd_code(Some(f.address));
-                        let text = alt
-                            .as_deref()
-                            .and_then(|c| db.dtc_description(c))
-                            .or_else(|| db.dtc_description(&d.vag_code()))
-                            .unwrap_or("")
-                            .to_string();
-                        DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, frueher: vec![] }
-                    })
-                    .collect()
-            });
-            modules.push(ModuleReport {
-                protocol: "TP 2.0".into(),
-                address: Some(u16::from(f.address)),
-                name: if f.name.is_empty() { f.ident.get(1).cloned().unwrap_or_default() } else { f.name.clone() },
-                can: format!("{:#05x}/{:#05x}", f.tx, f.rx),
-                vin: kwp_vin(be, f.address),
-                ident: f.ident,
-                dtcs,
-            });
+            modules.push(tp20_modul(be, db, f));
         }
     }
 
@@ -434,6 +616,8 @@ pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut pr
         modules,
         comparison: None,
         history_path: None,
+        ohne_antwort,
+        nachgeholt: Vec::new(),
     })
 }
 
@@ -544,16 +728,51 @@ impl ScanReport {
     /// Satz „Fehlerspeicher von A, B nicht lesbar (x von y gelesen)“ — None, wenn alle gelesen.
     pub fn abdeckung_text(&self) -> Option<String> {
         let offen = self.nicht_lesbar();
-        if offen.is_empty() {
-            return None;
+        let n = self.modules.len() + self.ohne_antwort.len();
+        let mut teile = Vec::new();
+        if !offen.is_empty() {
+            teile.push(tr!(
+                "Fehlerspeicher von {a} nicht lesbar ({b} von {c} gelesen) — dort sind Fehler möglich. Erneut prüfen.",
+                a = offen.join(", "),
+                b = n - offen.len() - self.ohne_antwort.len(),
+                c = n
+            ));
         }
-        let n = self.modules.len();
-        Some(tr!(
-            "Fehlerspeicher von {a} nicht lesbar ({b} von {c} gelesen) — dort sind Fehler möglich. Erneut prüfen.",
-            a = offen.join(", "),
-            b = n - offen.len(),
-            c = n
-        ))
+        if !self.ohne_antwort.is_empty() {
+            let namen: Vec<String> = self.ohne_antwort.iter().map(|o| if o.name.is_empty() { o.title() } else { o.name.clone() }).collect();
+            teile.push(tr!("Keine Antwort von {a} (bekanntes Steuergerät dieses Fahrzeugs). Erneut prüfen.", a = namen.join(", ")));
+        }
+        (!teile.is_empty()).then(|| teile.join(" "))
+    }
+
+    /// Zustand je Steuergerät: (Titel, Zustand) — erst die geantworteten, dann die stummen.
+    pub fn abdeckung(&self) -> Vec<(String, Abdeckung)> {
+        let mut v: Vec<(String, Abdeckung)> = self
+            .modules
+            .iter()
+            .map(|m| (m.title(), if m.dtcs.is_some() { Abdeckung::Gelesen } else { Abdeckung::NichtLesbar }))
+            .collect();
+        v.extend(self.ohne_antwort.iter().map(|o| (o.title(), Abdeckung::KeineAntwort)));
+        v
+    }
+
+    /// Zahl der offenen Steuergeräte (nicht lesbar oder keine Antwort).
+    pub fn offen(&self) -> usize {
+        self.modules.iter().filter(|m| m.dtcs.is_none()).count() + self.ohne_antwort.len()
+    }
+
+    /// Kurzzeile „15 gelesen · 1 nicht lesbar · 1 keine Antwort“.
+    pub fn abdeckung_kurz(&self) -> String {
+        let a = self.abdeckung();
+        let n = |z: Abdeckung| a.iter().filter(|(_, x)| *x == z).count();
+        let mut t = tr!("{a} gelesen", a = n(Abdeckung::Gelesen));
+        if n(Abdeckung::NichtLesbar) > 0 {
+            t.push_str(&tr!(" · {a} Fehlerspeicher nicht lesbar", a = n(Abdeckung::NichtLesbar)));
+        }
+        if n(Abdeckung::KeineAntwort) > 0 {
+            t.push_str(&tr!(" · {a} ohne Antwort", a = n(Abdeckung::KeineAntwort)));
+        }
+        t
     }
 
     /// Klartext-Fassung (wie bisher `report` als .txt).
@@ -613,6 +832,15 @@ impl ScanReport {
                     }
                 }
             }
+        }
+        for o in &self.ohne_antwort {
+            r += &format!("\n{}  [{}]\n  {}\n", o.title(), o.protocol, crate::tr!("Keine Antwort (bekanntes Steuergerät dieses Fahrzeugs)"));
+        }
+        if self.offen() > 0 {
+            r += &tr!("\nAbdeckung: {a}\n", a = self.abdeckung_kurz());
+        }
+        for (d, t) in &self.nachgeholt {
+            r += &tr!("Ergänzt am {d}: {t}\n", d = d, t = t);
         }
         if let Some((code, vals)) = &self.freeze {
             r += &tr!("\nOBD-Freeze-Frame (ausgelöst durch {code}):\n", code = code);
@@ -701,6 +929,26 @@ impl ScanReport {
                 Some(d) => l.doc.text_rgb(cols[4], l.y, 9.5, Font::Bold, &d.len().to_string(), red),
             }
             l.y -= 14.0;
+        }
+        for o in &self.ohne_antwort {
+            l.ensure(14.0);
+            let addr = o.address.map(|a| format!("{a:#04x}")).unwrap_or_else(|| format!("ID {}", o.can.split('/').next().unwrap_or("")));
+            l.doc.text(cols[0], l.y, 9.5, Font::Regular, &addr);
+            l.doc.text(cols[1], l.y, 9.5, Font::Regular, &clip(if o.name.is_empty() { "–" } else { &o.name }, 170.0, 9.5));
+            l.doc.text(cols[3], l.y, 9.5, Font::Regular, &o.protocol);
+            l.doc.text_rgb(cols[4], l.y, 9.5, Font::Regular, crate::trs!("keine Antwort"), (0.5, 0.5, 0.5));
+            l.y -= 14.0;
+        }
+        if self.offen() > 0 || !self.nachgeholt.is_empty() {
+            l.y -= 2.0;
+            l.ensure(13.0);
+            l.doc.text_rgb(MARGIN, l.y, 8.5, Font::Regular, &clip(&tr!("Abdeckung: {a}", a = self.abdeckung_kurz()), 480.0, 8.5), (0.4, 0.4, 0.4));
+            l.y -= 12.0;
+            for (d, t) in &self.nachgeholt {
+                l.ensure(13.0);
+                l.doc.text_rgb(MARGIN, l.y, 8.5, Font::Regular, &clip(&tr!("Ergänzt am {d}: {t}", d = d, t = t), 480.0, 8.5), (0.4, 0.4, 0.4));
+                l.y -= 12.0;
+            }
         }
 
         // Vergleich mit dem letzten Scan
@@ -914,6 +1162,64 @@ mod tests {
         assert_eq!(kombi_km_aus(&[0x01, 0x02, 0x03]), None);
     }
 
+    #[test]
+    fn abdeckung_und_nachholen_im_simulator() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-abdeckung-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        // Golf 6: Verbauliste im Gateway nennt die Steuergeräte, die das Auto hat
+        crate::sim::set_modell(crate::sim::Modell::Golf6);
+        crate::sim::reset();
+        let (be, db) = (Backend::Demo, LabelDb::default());
+        let voll = scan_voll(&be, &db, true, |_| {}).unwrap();
+        assert_eq!(voll.offen(), 0, "{}", voll.abdeckung_kurz());
+        let tp = voll.modules.iter().find(|m| m.protocol == "TP 2.0" && !matches!(m.address, Some(0x1F | 0x01))).and_then(|m| m.address).expect("TP-2.0-Gerät");
+        let uds = voll.modules.iter().find(|m| m.protocol == "UDS" && !m.can.starts_with("0x7e0")).map(|m| m.can.clone()).expect("UDS-Gerät");
+        let uds_tx = crate::profil::parse_can(&uds).unwrap().0;
+        // ein Gerät aus, eins mit unlesbarem Fehlerspeicher
+        crate::sim::set_aus(Some(tp));
+        crate::sim::set_stumm(Some(uds_tx));
+        let vin = voll.vin.clone().expect("VIN");
+        let profil = crate::profil::aus_modulen(&voll.modules);
+        let mut r = scan_mit_profil(&be, &db, true, false, Some((vin, profil)), |_| {}).unwrap();
+        assert_eq!(r.offen(), 2, "{} / {:?}", r.abdeckung_kurz(), r.ohne_antwort);
+        assert_eq!(r.ohne_antwort.len(), 1);
+        assert_eq!(r.ohne_antwort[0].address, Some(tp));
+        let z = r.abdeckung();
+        assert!(z.iter().any(|(_, a)| *a == Abdeckung::KeineAntwort) && z.iter().any(|(_, a)| *a == Abdeckung::NichtLesbar));
+        assert!(r.to_text().contains("Keine Antwort"));
+        assert!(r.abdeckung_text().unwrap().contains("Keine Antwort von"));
+        let n_vorher = r.modules.len();
+        // noch immer offen: nichts gelesen, beide bleiben offen
+        let e = nachholen(&be, &db, &mut r, |_| {}).unwrap();
+        assert!(e.gelesen.is_empty() && e.offen.len() == 2, "{e:?}");
+        assert!(r.nachgeholt.is_empty());
+        // Gerät wieder da, Speicher lesbar: Scan wird ergänzt
+        crate::sim::set_aus(None);
+        crate::sim::set_stumm(None);
+        let e = nachholen(&be, &db, &mut r, |_| {}).unwrap();
+        assert_eq!(e.gelesen.len(), 2, "{e:?}");
+        assert_eq!(r.offen(), 0);
+        assert_eq!(r.modules.len(), n_vorher + 1);
+        assert_eq!(r.nachgeholt.len(), 1);
+        assert!(r.to_pdf().starts_with(b"%PDF"));
+        // anderes Auto: nichts nachholen
+        let mut fremd = r.clone();
+        fremd.vin = Some("WVWZZZ1KZAW999999".into());
+        fremd.modules[0].dtcs = None;
+        let f = format!("{:#}", nachholen(&be, &db, &mut fremd, |_| {}).unwrap_err());
+        assert!(f.contains("Anderes Fahrzeug"), "{f}");
+        assert!(fremd.modules[0].dtcs.is_none(), "unverändert");
+        // ohne VIN im Scan: auch nicht
+        fremd.vin = None;
+        assert!(nachholen(&be, &db, &mut fremd, |_| {}).is_err());
+        crate::sim::set_modell(crate::sim::Modell::Demo);
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn sample(n_modules: usize) -> ScanReport {
         let modules = (0..n_modules)
             .map(|i| ModuleReport {
@@ -952,6 +1258,8 @@ mod tests {
             modules,
             comparison: None,
             history_path: None,
+            ohne_antwort: Vec::new(),
+            nachgeholt: Vec::new(),
         }
     }
 

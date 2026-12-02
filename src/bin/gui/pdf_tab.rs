@@ -85,6 +85,9 @@ impl App {
                                     None => String::new(),
                                 };
                                 self.status = tr!("PDF für {a} gespeichert: {b} ({c} Steuergerät(e), {d} Fehler{cmp})", a = veh.label(), b = path.display(), c = report.modules.len(), d = report.total_dtcs(), cmp = cmp);
+                                if report.offen() > 0 {
+                                    self.status.push_str(&tr!(" — Abdeckung: {a}. Unter „Historie“ lassen sich die offenen Steuergeräte erneut prüfen.", a = report.abdeckung_kurz()));
+                                }
                                 self.pdf_last = Some(path);
                                 self.hist_refresh();
                             }
