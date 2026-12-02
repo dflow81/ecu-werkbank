@@ -251,12 +251,101 @@ pub(super) fn kaufcheck_aus_scan(out: Option<&std::path::Path>, note: &str, fahr
     Ok(())
 }
 
+/// Fahrzeug mit offenem Reparaturfall: das angegebene, sonst das einzige mit Fall.
+fn fall_fahrzeug(fahrzeug: Option<&str>) -> Result<String> {
+    if let Some(k) = active_vehicle(fahrzeug)? {
+        return Ok(k);
+    }
+    let mit: Vec<String> = ecu_werkbank::vehicle::list().into_iter().map(|v| v.key).filter(|k| ecu_werkbank::reparaturfall::laden(k).is_some()).collect();
+    match mit.as_slice() {
+        [k] => Ok(k.clone()),
+        [] => anyhow::bail!(tr!("Kein offener Reparaturfall. Beginnen mit: ecu-werkbank -f <Fahrzeug> reparaturfall beginnen")),
+        _ => anyhow::bail!(tr!("Mehrere offene Reparaturfälle ({a}) — bitte -f angeben.", a = mit.join(", "))),
+    }
+}
+
+pub(super) fn reparaturfall(be: &Backend, db: &LabelDb, aktion: Option<FallAktion>, fahrzeug: Option<&str>) -> Result<()> {
+    use ecu_werkbank::{reparaturfall as rf, repair};
+    match aktion {
+        None => {
+            let key = fall_fahrzeug(fahrzeug)?;
+            let f = rf::laden(&key).with_context(|| tr!("Kein offener Reparaturfall für {a}.", a = key))?;
+            let vorher = f.vorher_laden(&key)?;
+            println!("{}", tr!("Reparaturfall {a}: Vorher-Stand vom {b} mit {c} Fehler(n)", a = key, b = f.begonnen, c = vorher.total_dtcs()));
+            if !f.arbeiten.trim().is_empty() {
+                println!("{}", tr!("Arbeiten: {a}", a = f.arbeiten.trim()));
+            }
+            for z in f.verlauf() {
+                println!("  {z}");
+            }
+            println!("{}", f.naechster_schritt());
+        }
+        Some(FallAktion::Beginnen) => {
+            let active = active_vehicle(fahrzeug)?;
+            let mut r = ecu_werkbank::report::scan(be, db, true, |p| eprint!("\r{p:<40}"))?;
+            eprint!("\r{:<40}\r", "");
+            r.assign_vehicle(active.as_deref())?;
+            let p = repair::vorher_festhalten(&mut r)?;
+            let f = rf::beginnen(&p, &r)?;
+            println!("{}", tr!("Reparaturfall begonnen für {a}: {b} Fehler im Vorher-Stand ({c}).", a = r.vehicle, b = r.total_dtcs(), c = p.display()));
+            if r.vin.as_deref().and_then(ecu_werkbank::bindung::gueltige_vin).is_none() {
+                println!("{}", tr!("Achtung: keine lesbare Fahrgestellnummer — Löschen ist gesperrt, der Bericht nur mit --ohne-vin. Besser: Zündung an und neu beginnen."));
+            }
+            println!("{}", f.naechster_schritt());
+        }
+        Some(FallAktion::Arbeiten { text }) => {
+            let key = fall_fahrzeug(fahrzeug)?;
+            rf::aendern(&key, |f| f.arbeiten = text.trim().to_string())?;
+            println!("{}", tr!("Arbeiten eingetragen."));
+        }
+        Some(FallAktion::Probefahrt { notiz }) => {
+            let key = fall_fahrzeug(fahrzeug)?;
+            let f = rf::aendern(&key, |f| f.probefahrten.push((rf::jetzt(), notiz.trim().to_string())))?;
+            println!("{}", tr!("Probefahrt eingetragen. {a}", a = f.naechster_schritt()));
+        }
+        Some(FallAktion::Loeschen { ja }) => {
+            let key = fall_fahrzeug(fahrzeug)?;
+            let f = rf::laden(&key).with_context(|| tr!("Kein offener Reparaturfall für {a}.", a = key))?;
+            let vorher = f.vorher_laden(&key)?;
+            if !ja {
+                println!("{}", tr!("Nichts gelöscht. Achtung: setzt auch die Readiness zurück (AU erst nach Fahrt wieder möglich). Mit --ja ausführen."));
+                return Ok(());
+            }
+            // prüft am Auto die VIN gegen den Vorher-Stand — der gespeicherte Fall gibt keine Freigabe
+            let r = repair::loeschen_geprueft(be, &vorher)?;
+            for (m, res) in &r {
+                println!("  {m}: {}", match res { Ok(()) => tr!("gelöscht"), Err(e) => tr!("Fehler: {e}", e = e) });
+            }
+            let kurz = tr!("{ok} von {a}", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+            let f = rf::aendern(&key, |f| f.geloescht = Some((rf::jetzt(), kurz)))?;
+            println!("{}", f.naechster_schritt());
+        }
+        Some(FallAktion::Abbrechen) => {
+            let key = fall_fahrzeug(fahrzeug)?;
+            rf::beenden(&key)?;
+            println!("{}", tr!("Reparaturfall abgebrochen. Der Vorher-Scan bleibt in der Historie."));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn reparaturbericht(be: &Backend, db: &LabelDb, arbeiten: &str, ohne_vin: bool, fahrzeug: Option<&str>) -> Result<()> {
     use ecu_werkbank::{history, repair::{self, Readiness}};
     let active = active_vehicle(fahrzeug)?;
     let mut after = ecu_werkbank::report::scan(be, db, true, |_| {})?;
     let v = after.assign_vehicle(active.as_deref())?;
-    let before = history::letzter(&v.key).map(|(_, r)| r).context(tr!("Kein früherer Scan als „vorher“ — vor der Reparatur `report` oder `check` ausführen"))?;
+    // offener Reparaturfall: dessen Vorher-Stand (nicht ein Scan, der zwischendurch entstand)
+    let fall = ecu_werkbank::reparaturfall::laden(&v.key);
+    let before = match &fall {
+        Some(f) => f.vorher_laden(&v.key)?,
+        None => history::letzter(&v.key).map(|(_, r)| r).context(tr!("Kein früherer Scan als „vorher“ — vor der Reparatur `report` oder `check` ausführen"))?,
+    };
+    let arbeiten = match &fall {
+        Some(f) if arbeiten.trim().is_empty() => f.arbeiten.clone(),
+        _ => arbeiten.to_string(),
+    };
+    let arbeiten = arbeiten.as_str();
+    let bericht_text = fall.as_ref().map_or_else(|| arbeiten.to_string(), |f| f.bericht_text(arbeiten));
     let zuordnung = repair::zuordnen(&before, &after, ohne_vin)?;
     if zuordnung == repair::Zuordnung::OhneVin {
         eprintln!("{}", tr!("⚠ Fahrzeug nicht über die Fahrgestellnummer bestätigt — Bericht wird so gekennzeichnet."));
@@ -267,7 +356,11 @@ pub(super) fn reparaturbericht(be: &Backend, db: &LabelDb, arbeiten: &str, ohne_
     // Nachher-Scan zuerst sichern — schlägt das fehl, gibt es keinen Bericht
     let gespeichert = history::save(&after).context(tr!("Nachher-Scan sichern"))?;
     let out = v.sub("berichte")?.join(ecu_werkbank::vehicle::stamped("reparaturbericht", "pdf"));
-    ecu_werkbank::ablage::schreiben(&out, repair::bericht_pdf(&before, &after, arbeiten, &readiness, zuordnung)).with_context(|| tr!("Reparaturbericht schreiben: {a}", a = out.display()))?;
+    ecu_werkbank::ablage::schreiben(&out, repair::bericht_pdf(&before, &after, &bericht_text, &readiness, zuordnung)).with_context(|| tr!("Reparaturbericht schreiben: {a}", a = out.display()))?;
+    if fall.is_some() {
+        ecu_werkbank::reparaturfall::beenden(&v.key)?;
+        println!("{}", tr!("Reparaturfall abgeschlossen."));
+    }
     let b = repair::bewerten(&before, &after, &readiness);
     let d = &b.diff;
     println!("{}", tr!("Vorher {a} Fehler ({b}), nachher {c} Fehler.", a = before.total_dtcs(), b = before.created, c = after.total_dtcs()));

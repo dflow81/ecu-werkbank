@@ -100,6 +100,26 @@ impl Cli {
 }
 
 #[derive(Subcommand)]
+enum FallAktion {
+    /// Vorher-Stand lesen und einen neuen Reparaturfall beginnen (ersetzt einen offenen)
+    Beginnen,
+    /// Durchgeführte Arbeiten eintragen (ersetzt den bisherigen Text)
+    Arbeiten { text: String },
+    /// Fehlerspeicher löschen — nur, wenn das angeschlossene Auto das des Vorher-Stands ist (VIN)
+    Loeschen {
+        #[arg(long)]
+        ja: bool,
+    },
+    /// Probefahrt eintragen, z. B. "20 km, Ruckeln weg"
+    Probefahrt {
+        #[arg(default_value = "")]
+        notiz: String,
+    },
+    /// Fall abbrechen (der Vorher-Scan bleibt in der Historie)
+    Abbrechen,
+}
+
+#[derive(Subcommand)]
 enum PluginAktion {
     /// Alle Plugins mit Funktionen und Decodern (fehlerhafte mit Grund)
     Liste,
@@ -1076,7 +1096,13 @@ enum Command {
         #[arg(long)]
         ja: bool,
     },
-    /// Nach der Reparatur: neu prüfen, mit letztem Scan vergleichen → Reparaturbericht (PDF)
+    /// Reparaturfall über mehrere Sitzungen: ohne Angabe Stand zeigen; beginnen, arbeiten,
+    /// loeschen, probefahrt, abbrechen. Abschluss mit `reparaturbericht`.
+    Reparaturfall {
+        #[command(subcommand)]
+        aktion: Option<FallAktion>,
+    },
+    /// Nach der Reparatur: neu prüfen, mit dem Vorher-Stand (offener Reparaturfall, sonst letzter Scan) vergleichen → Reparaturbericht (PDF)
     Reparaturbericht {
         /// Durchgeführte Arbeiten
         #[arg(long, default_value = "")]
@@ -2197,6 +2223,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Reparaturfall { aktion } => reparaturfall(&be, &db, aktion, cli.fahrzeug.as_deref()),
         Command::Reparaturbericht { arbeiten, ohne_vin } => reparaturbericht(&be, &db, &arbeiten, ohne_vin, cli.fahrzeug.as_deref()),
         Command::Verbindung => {
             println!("{}", tr!("Verbindung über {a}:\n", a = be.describe()));

@@ -303,7 +303,9 @@ p("Vorher-Stand sichern → reparieren → Fehler löschen → Probefahrt → na
   "behoben ist und was noch da ist. War ein Steuergerät nachher nicht lesbar, stehen seine Fehler unter "
   "„nicht nachgeprüft“ — der Bericht sagt dann nie „alle Fehler behoben“.")
 p("Löschen und Vergleich gehen nur, wenn die Fahrgestellnummer des angeschlossenen Autos zum Vorher-Stand passt. "
-  "Ein Wechsel von Fahrzeug oder Adapter verwirft den Vorher-Stand. Ist die VIN nicht lesbar, gibt es den Bericht "
+  "Der Reparaturfall bleibt im Fahrzeugordner gespeichert: Nach einem Neustart oder am nächsten Tag geht es "
+  "an derselben Stelle weiter, Probefahrten lassen sich mit Notiz eintragen, und der Bericht zeigt den ganzen "
+  "Ablauf. Ein fortgesetzter Fall gibt keine Freigabe — jede Aktion am Auto prüft die VIN neu. Ist die VIN nicht lesbar, gibt es den Bericht "
   "nur mit dem Haken <b>ohne VIN</b> (Terminal: <font face='DV-M'>--ohne-vin</font>); er ist dann als "
   "„nicht bestätigt“ gekennzeichnet. Löschen bleibt ohne VIN gesperrt.")
 

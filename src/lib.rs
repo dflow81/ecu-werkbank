@@ -67,6 +67,7 @@ pub mod obd;
 pub mod pdf;
 pub mod plugins;
 pub mod readiness;
+pub mod reparaturfall;
 pub mod repair;
 pub mod replay;
 pub mod skript;

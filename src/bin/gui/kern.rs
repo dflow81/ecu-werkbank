@@ -276,6 +276,8 @@ impl App {
             gf_note: String::new(),
             rp_before: None,
             rp_arbeiten: String::new(),
+            rp_fall_fuer: None,
+            rp_probefahrt: String::new(),
             rp_job: None,
             rp_nr: 0,
             rp_confirm_clear: false,

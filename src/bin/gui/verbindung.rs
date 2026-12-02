@@ -340,8 +340,9 @@ impl App {
         let Some(sperre) = self.bus_belegen(tr!("Reparatur-Scan")) else { return };
         if step == 1 {
             // ein neuer Versuch ersetzt den alten Vorher-Stand — schlägt er fehl,
-            // gilt der alte nicht stillschweigend weiter
+            // gilt der alte nicht stillschweigend weiter (auch nicht der gespeicherte Fall)
             self.rp_verwerfen();
+            self.rp_fall_fuer = self.active_vehicle.clone();
         }
         self.rp_nr = self.verbindung_nr();
         std::thread::spawn(move || {
@@ -371,9 +372,18 @@ impl App {
             self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
                 // nur löschen, wenn das angeschlossene Auto das des Vorher-Stands ist
                 let r = ecu_werkbank::repair::loeschen_geprueft(&be, &b);
+                let key = b.vehicle.clone();
                 Box::new(move |app: &mut App| match r {
                     Ok(r) => {
-                        app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+                        let text = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+                        let kurz = tr!("{ok} von {a}", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+                        app.status = text;
+                        // im Reparaturfall vermerken (falls einer gespeichert ist)
+                        if ecu_werkbank::reparaturfall::laden(&key).is_some() {
+                            if let Err(e) = ecu_werkbank::reparaturfall::aendern(&key, |f| f.geloescht = Some((ecu_werkbank::reparaturfall::jetzt(), kurz))) {
+                                app.status.push_str(&format!(" ({e:#})"));
+                            }
+                        }
                         app.rp_cleared = r;
                     }
                     Err(e) => app.status = format!("{e:#}"),
@@ -391,9 +401,86 @@ impl App {
         self.rp_confirm_clear = false;
         self.rp_ohne_vin = false;
         self.rp_cleared.clear();
+        // gespeicherter Fall bleibt; beim nächsten Bild für das (neue) aktive Fahrzeug prüfen
+        self.rp_fall_fuer = None;
+        self.rp_probefahrt.clear();
+    }
+
+    /// Gespeicherten Reparaturfall des aktiven Fahrzeugs fortsetzen (nach Neustart oder
+    /// Wechsel). Gibt keine Freigabe: Löschen und Nachprüfung prüfen weiter die VIN.
+    pub(super) fn rp_fall_tick(&mut self) {
+        if self.rp_before.is_some() || self.rp_job.is_some() {
+            return;
+        }
+        let Some(key) = self.active_vehicle.clone() else { return };
+        if self.rp_fall_fuer.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.rp_fall_fuer = Some(key.clone());
+        let Some(f) = ecu_werkbank::reparaturfall::laden(&key) else { return };
+        match f.vorher_laden(&key) {
+            Ok(r) => {
+                // zur aktuellen Verbindung; ein späterer Wechsel verwirft ihn wieder aus dem Speicher
+                let nr = self.verbindung_nr();
+                if self.active_vehicle.as_deref() != Some(key.as_str()) {
+                    return;
+                }
+                self.rp_nr = nr;
+                self.rp_before = Some(r);
+                self.rp_fall_fuer = Some(key);
+                self.rp_arbeiten = f.arbeiten.clone();
+                self.rp_cleared.clear();
+                self.status = tr!("Offener Reparaturfall vom {a} fortgesetzt. {b}", a = f.begonnen, b = f.naechster_schritt());
+            }
+            Err(e) => self.status = format!("{e:#}"),
+        }
+    }
+
+    /// Arbeiten im gespeicherten Fall festhalten.
+    pub(super) fn rp_arbeiten_speichern(&mut self) {
+        let Some(key) = self.rp_before.as_ref().map(|b| b.vehicle.clone()) else { return };
+        if ecu_werkbank::reparaturfall::laden(&key).is_some() {
+            let a = self.rp_arbeiten.clone();
+            if let Err(e) = ecu_werkbank::reparaturfall::aendern(&key, |f| f.arbeiten = a) {
+                self.status = format!("{e:#}");
+            }
+        }
+    }
+
+    /// Probefahrt im Fall vermerken.
+    pub(super) fn rp_probefahrt_eintragen(&mut self) {
+        let Some(key) = self.rp_before.as_ref().map(|b| b.vehicle.clone()) else { return };
+        let notiz = self.rp_probefahrt.trim().to_string();
+        self.status = match ecu_werkbank::reparaturfall::aendern(&key, |f| f.probefahrten.push((ecu_werkbank::reparaturfall::jetzt(), notiz))) {
+            Ok(f) => {
+                self.rp_probefahrt.clear();
+                tr!("Probefahrt eingetragen. {a}", a = f.naechster_schritt())
+            }
+            Err(e) => format!("{e:#}"),
+        };
+    }
+
+    /// Fall abbrechen: gespeicherten Stand löschen (Vorher-Scan bleibt in der Historie).
+    pub(super) fn rp_fall_abbrechen(&mut self) {
+        let key = self.rp_before.as_ref().map(|b| b.vehicle.clone()).or_else(|| self.active_vehicle.clone());
+        if let Some(k) = &key {
+            if let Err(e) = ecu_werkbank::reparaturfall::beenden(k) {
+                self.status = format!("{e:#}");
+                return;
+            }
+        }
+        self.rp_verwerfen();
+        self.rp_arbeiten.clear();
+        self.rp_fall_fuer = self.active_vehicle.clone();
+        self.status = tr!("Reparaturfall abgebrochen. Der Vorher-Scan bleibt in der Historie.");
     }
 
     pub(super) fn poll_repair(&mut self, ctx: &egui::Context) {
+        let vorher = self.rp_before.is_some();
+        self.rp_fall_tick();
+        if !vorher && self.rp_before.is_some() {
+            ctx.request_repaint(); // fortgesetzten Fall gleich zeigen
+        }
         let Some((step, rx)) = &self.rp_job else { return };
         let step = *step;
         let Ok(res) = rx.try_recv() else {
@@ -424,6 +511,17 @@ impl App {
                     if r.vin.as_deref().and_then(ecu_werkbank::bindung::gueltige_vin).is_none() {
                         // ohne VIN gibt es später weder Löschen noch Vergleich — gleich sagen, nicht erst nach der Reparatur
                         self.status.push_str(&tr!(" Achtung: keine lesbare Fahrgestellnummer — Löschen ist gesperrt, der Bericht nur mit Haken „ohne VIN“. Besser: Zündung an und Schritt 1 wiederholen."));
+                    }
+                    // als Reparaturfall speichern — dann geht es auch nach einem Neustart weiter
+                    match ecu_werkbank::reparaturfall::beginnen(&p, &r) {
+                        Ok(_) => {
+                            self.rp_fall_fuer = Some(r.vehicle.clone());
+                            if !self.rp_arbeiten.trim().is_empty() {
+                                let a = self.rp_arbeiten.clone();
+                                let _ = ecu_werkbank::reparaturfall::aendern(&r.vehicle, |f| f.arbeiten = a);
+                            }
+                        }
+                        Err(e) => self.status.push_str(&tr!(" (Reparaturfall nicht gespeichert, geht beim Beenden verloren: {e})", e = format!("{e:#}"))),
                     }
                     self.rp_before = Some(r);
                     self.rp_cleared.clear();
@@ -463,7 +561,10 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &self.rp_arbeiten, &readiness, zuordnung)) {
+        // Arbeiten plus Ablauf aus dem gespeicherten Fall (Löschen, Probefahrten)
+        let fall = ecu_werkbank::reparaturfall::laden(&before.vehicle);
+        let arbeiten = fall.as_ref().map_or_else(|| self.rp_arbeiten.clone(), |f| f.bericht_text(&self.rp_arbeiten));
+        if let Err(e) = ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &arbeiten, &readiness, zuordnung)) {
             self.status = tr!("Reparaturbericht nicht gespeichert ({a}): {e}", a = p.display(), e = e);
             return;
         }
@@ -476,6 +577,11 @@ impl App {
             c = b.diff.ungeprueft.len(),
             d = p.display()
         );
+        if fall.is_some() {
+            if let Err(e) = ecu_werkbank::reparaturfall::beenden(&before.vehicle) {
+                self.status.push_str(&format!(" ({e:#})"));
+            }
+        }
         self.pdf_last = Some(p);
         self.rp_verwerfen();
         self.rp_arbeiten.clear();
@@ -604,10 +710,14 @@ impl App {
             }
         });
         if self.rp_before.is_some() {
+            let mut speichern = false;
             ui.horizontal(|ui| {
                 ui.label(tr!("2. Durchgeführte Arbeiten:"));
-                ui.add_sized([320.0, 20.0], egui::TextEdit::singleline(&mut self.rp_arbeiten).hint_text(tr!("z. B. Zündkerzen + Zündspule Zyl. 3 erneuert")));
+                speichern = ui.add_sized([320.0, 20.0], egui::TextEdit::singleline(&mut self.rp_arbeiten).hint_text(tr!("z. B. Zündkerzen + Zündspule Zyl. 3 erneuert"))).lost_focus();
             });
+            if speichern {
+                self.rp_arbeiten_speichern();
+            }
             ui.horizontal(|ui| {
                 if !self.rp_confirm_clear {
                     if ui.button(tr!("3. Alle Fehler löschen…")).clicked() {
@@ -634,6 +744,30 @@ impl App {
             });
             for (m, r) in &self.rp_cleared {
                 ui.weak(format!("  {m}: {}", match r { Ok(()) => tr!("gelöscht").to_string(), Err(e) => e.clone() }));
+            }
+            // gespeicherter Fall: Probefahrt eintragen, Ablauf, abbrechen
+            let key = self.rp_before.as_ref().map(|b| b.vehicle.clone()).unwrap_or_default();
+            if let Some(f) = ecu_werkbank::reparaturfall::laden(&key) {
+                let (mut eintragen, mut abbrechen) = (false, false);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr!("Probefahrt:"));
+                    ui.add_sized([240.0, 20.0], egui::TextEdit::singleline(&mut self.rp_probefahrt).hint_text(tr!("z. B. 20 km, Ruckeln weg")));
+                    eintragen = ui.button(tr!("✔ eintragen")).clicked();
+                });
+                ui.weak(tr!("Reparaturfall seit {a} — {b}", a = f.begonnen, b = f.naechster_schritt()));
+                egui::CollapsingHeader::new(tr!("Ablauf dieses Reparaturfalls")).id_source("rp_fall").show(ui, |ui| {
+                    for z in f.verlauf() {
+                        ui.weak(z);
+                    }
+                    ui.weak(tr!("Der Fall bleibt gespeichert, auch nach einem Neustart. Löschen und Nachprüfung prüfen jedes Mal die Fahrgestellnummer."));
+                    abbrechen = ui.small_button(tr!("✖ Reparaturfall abbrechen")).clicked();
+                });
+                if eintragen {
+                    self.rp_probefahrt_eintragen();
+                }
+                if abbrechen {
+                    self.rp_fall_abbrechen();
+                }
             }
         } else {
             ui.weak(tr!("Ablauf: vorher sichern » reparieren » Fehler löschen » Probefahrt » nachher prüfen. Ergebnis: PDF mit Behoben / Noch vorhanden."));

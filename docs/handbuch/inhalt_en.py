@@ -302,8 +302,10 @@ h2("Repair mode")
 p("Back up the state before → repair → clear faults → test drive → check afterwards. The PDF shows what is fixed and "
   "what is still there. If a control unit was not readable afterwards, its faults are listed as “not re-checked” — "
   "the report then never says “all faults fixed”.")
-p("Clearing and comparing only work if the VIN of the connected car matches the state before. Changing the vehicle or "
-  "adapter discards the state before. If the VIN is not readable, the report is only possible with <b>without VIN</b> "
+p("Clearing and comparing only work if the VIN of the connected car matches the state before. The repair case stays "
+  "saved in the vehicle folder: after a restart or on the next day you continue where you left off, test drives can "
+  "be entered with a note, and the report shows the whole course. A resumed case grants no permission — every action "
+  "on the car checks the VIN again. If the VIN is not readable, the report is only possible with <b>without VIN</b> "
   "ticked (terminal: <font face='DV-M'>--ohne-vin</font>); it is then marked “not confirmed”. Clearing stays locked "
   "without a VIN.")
 

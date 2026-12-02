@@ -226,6 +226,9 @@ impl App {
         if let Some(b) = self.rp_before.as_mut().filter(|b| b.vehicle == alt) {
             b.vehicle = neu.clone();
         }
+        if self.rp_fall_fuer.as_deref() == Some(alt.as_str()) {
+            self.rp_fall_fuer = Some(neu.clone());
+        }
         if self.veh_sel.as_deref() == Some(alt.as_str()) {
             self.veh_sel = Some(neu);
         }
@@ -500,6 +503,85 @@ mod tests {
         let u = Uds::new(&*tp);
         let _ = u.diagnostic_session(0x03);
         u.write_data_by_id(ecu_werkbank::sim::DEMO_SERVICE_DID, &[0x12, 0x34])
+    }
+
+    #[test]
+    fn reparaturfall_nach_neustart_fortsetzen() {
+        use ecu_werkbank::reparaturfall;
+        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        ecu_werkbank::sim::reset();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-fall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-FALL 1", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        let vin = ecu_werkbank::sim::vin().to_string();
+        assert!(reparaturfall::laden(&vin).is_some(), "Fall gespeichert: {}", app.status);
+        app.rp_arbeiten = "Zündspule".into();
+        app.rp_arbeiten_speichern();
+        app.rp_loeschen();
+        bus_abwarten(&mut app, &ctx);
+        app.rp_probefahrt = "20 km".into();
+        app.rp_probefahrt_eintragen();
+        let f = reparaturfall::laden(&vin).unwrap();
+        assert_eq!(f.arbeiten, "Zündspule");
+        assert!(f.geloescht.is_some(), "{}", app.status);
+        assert_eq!(f.probefahrten.len(), 1);
+
+        // „Neustart“: neue App, gleiches Fahrzeug → Fall wird fortgesetzt
+        let mut neu = App::new();
+        neu.transport = "demo".into();
+        neu.set_active_vehicle(Some(vin.clone()));
+        neu.poll_repair(&ctx);
+        assert!(neu.rp_before.is_some(), "{}", neu.status);
+        assert_eq!(neu.rp_arbeiten, "Zündspule");
+        assert!(neu.status.contains("fortgesetzt") && neu.status.contains("nachher prüfen"), "{}", neu.status);
+        // anderes Fahrzeug: aus dem Speicher weg, Datei bleibt; zurück: wieder da
+        let anders = ecu_werkbank::vehicle::create("T-FALL 2", "", "Demo").unwrap();
+        neu.set_active_vehicle(Some(anders.key.clone()));
+        neu.verbindung_nr();
+        neu.poll_repair(&ctx);
+        assert!(neu.rp_before.is_none());
+        assert!(reparaturfall::laden(&vin).is_some());
+        neu.set_active_vehicle(Some(vin.clone()));
+        neu.verbindung_nr();
+        neu.poll_repair(&ctx);
+        assert!(neu.rp_before.is_some(), "{}", neu.status);
+        // fortgesetzter Fall gibt keine Freigabe: andere VIN im Vorher-Stand → Löschen gesperrt
+        let n0 = ecu_werkbank::sim::loeschanfragen();
+        let echt = neu.rp_before.as_ref().unwrap().vin.clone();
+        neu.rp_before.as_mut().unwrap().vin = Some("WVWZZZ1KZAW000009".into());
+        neu.rp_loeschen();
+        bus_abwarten(&mut neu, &ctx);
+        assert_eq!(ecu_werkbank::sim::loeschanfragen(), n0);
+        neu.rp_before.as_mut().unwrap().vin = echt;
+        // Nachprüfung beendet den Fall
+        neu.rp_scan(2);
+        rp_abwarten(&mut neu, &ctx);
+        assert!(neu.status.contains("Reparaturbericht gespeichert"), "{}", neu.status);
+        assert!(reparaturfall::laden(&vin).is_none());
+        neu.poll_repair(&ctx);
+        assert!(neu.rp_before.is_none());
+        // abbrechen löscht nur den Fall
+        neu.rp_scan(1);
+        rp_abwarten(&mut neu, &ctx);
+        assert!(reparaturfall::laden(&vin).is_some());
+        neu.rp_fall_abbrechen();
+        assert!(reparaturfall::laden(&vin).is_none() && neu.rp_before.is_none());
+        neu.poll_repair(&ctx);
+        assert!(neu.rp_before.is_none());
+
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+        ecu_werkbank::sim::reset();
     }
 
     /// Simulator, Adapter-Sperre und Umgebungsvariablen sind prozessweit.

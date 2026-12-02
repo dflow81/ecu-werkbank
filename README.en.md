@@ -637,9 +637,12 @@ suitable fields.
 ./target/release/ecu-werkbank -i can0 kaufcheck --note "Advert XY"   # cleared faults? odometer? VINs? → PDF purchase advice
 ./target/release/ecu-werkbank -f WVWZZZ1KZAM000017 kaufcheck --aus-scan   # without the car: from the last saved scan (GUI: “📄 From last scan”)
 ./target/release/ecu-werkbank pruefplan P0301                         # guided troubleshooting
-./target/release/ecu-werkbank -f "B XY 123" -i can0 report            # state before …
-./target/release/ecu-werkbank -i can0 fehler-loeschen --ja            # … repair, clear, test drive …
-./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht --arbeiten "Ignition coil cyl. 3 replaced"
+./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturfall beginnen   # state before, the case is saved …
+./target/release/ecu-werkbank reparaturfall arbeiten "Ignition coil cyl. 3 replaced"
+./target/release/ecu-werkbank -i can0 reparaturfall loeschen --ja     # … only on the same car (VIN) …
+./target/release/ecu-werkbank reparaturfall probefahrt "20 km, no jerking"
+./target/release/ecu-werkbank reparaturfall                           # state and next step
+./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht  # re-check → PDF, case completed
 #   VIN not readable but certainly the same car: --ohne-vin (PDF: “not confirmed”)
 ./target/release/ecu-werkbank -i can0 verbindung                      # check adapter/bitrate/control units
 ./target/release/ecu-werkbank lernen mit-aktion.log --vergleich ohne-aktion.log --out gelernt.toml
@@ -654,7 +657,9 @@ suitable fields.
   mass air flow sensor, thermostat, boost pressure, EGR, tank ventilation, sensors, supply
   voltage, data bus; steps open the right tool, result as a repair note.
 - **Repair mode:** back up before → repair → clear all faults → test drive (readiness) →
-  check afterwards → **repair report** (PDF).
+  check afterwards → **repair report** (PDF). The **repair case** stays saved and continues
+  after a restart or on another day (work, clearing and test drives appear as its course in
+  the report). Clearing and the re-check still verify the VIN every time.
 - **Connection assistant:** finds CAN interfaces, checks “up”, bitrate, ELM327 port and
   permissions, and whether control units answer — with a command to fix it.
 - **Learning aid:** suggests label entries from a workshop capture (output functions, coding

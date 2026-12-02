@@ -647,9 +647,12 @@ Motor ist, legst du einmal je Fahrzeug fest (`motorcheck.toml` im Fahrzeugordner
 ./target/release/ecu-werkbank -i can0 kaufcheck --note "Inserat XY"   # gelöschte Fehler? Tacho? Fahrgestellnummern? → PDF Kaufberatung
 ./target/release/ecu-werkbank -f WVWZZZ1KZAM000017 kaufcheck --aus-scan   # ohne Auto: aus dem letzten gespeicherten Scan (GUI: „📄 Aus letztem Scan“)
 ./target/release/ecu-werkbank pruefplan P0301                         # geführte Fehlersuche
-./target/release/ecu-werkbank -f "B XY 123" -i can0 report            # vorher-Stand …
-./target/release/ecu-werkbank -i can0 fehler-loeschen --ja            # … reparieren, löschen, Probefahrt …
-./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht --arbeiten "Zündspule Zyl. 3 erneuert"
+./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturfall beginnen   # Vorher-Stand, Fall wird gespeichert …
+./target/release/ecu-werkbank reparaturfall arbeiten "Zündspule Zyl. 3 erneuert"
+./target/release/ecu-werkbank -i can0 reparaturfall loeschen --ja     # … nur am selben Auto (VIN) …
+./target/release/ecu-werkbank reparaturfall probefahrt "20 km, kein Ruckeln"
+./target/release/ecu-werkbank reparaturfall                           # Stand und nächster Schritt
+./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht  # Nachprüfung → PDF, Fall abgeschlossen
 #   VIN nicht lesbar, aber sicher dasselbe Auto: --ohne-vin (PDF: „nicht bestätigt“)
 ./target/release/ecu-werkbank -i can0 verbindung                      # Adapter/Bitrate/Steuergeräte prüfen
 ./target/release/ecu-werkbank lernen mit-aktion.log --vergleich ohne-aktion.log --out gelernt.toml
@@ -666,7 +669,10 @@ Motor ist, legst du einmal je Fahrzeug fest (`motorcheck.toml` im Fahrzeugordner
   Geber, Bordspannung, Datenbus; Schritte öffnen das passende Werkzeug,
   Ergebnis als Reparatur-Notiz.
 - **Reparatur-Modus:** vorher sichern → reparieren → alle Fehler löschen →
-  Probefahrt (Readiness) → nachher prüfen → **Reparaturbericht** (PDF).
+  Probefahrt (Readiness) → nachher prüfen → **Reparaturbericht** (PDF). Der
+  **Reparaturfall** bleibt gespeichert und geht nach einem Neustart oder an einem
+  anderen Tag weiter (Arbeiten, Löschen, Probefahrten stehen als Ablauf im Bericht).
+  Löschen und Nachprüfung prüfen trotzdem jedes Mal die Fahrgestellnummer.
 - **Verbindungs-Assistent:** findet CAN-Interfaces, prüft „aktiv“, Bitrate,
   ELM327-Port und Rechte, und ob Steuergeräte antworten — mit Befehl zur Abhilfe.
 - **Lernhilfe:** schlägt aus einem Werkstatt-Mitschnitt Label-Einträge vor

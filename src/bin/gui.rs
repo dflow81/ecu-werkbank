@@ -631,6 +631,10 @@ struct App {
     /// Bericht einmalig auch ohne lesbare VIN (gilt nur für den nächsten Nachher-Scan)
     rp_ohne_vin: bool,
     rp_cleared: Vec<(String, Result<(), String>)>,
+    /// Für welches Fahrzeug der gespeicherte Reparaturfall schon geprüft/geladen wurde
+    rp_fall_fuer: Option<String>,
+    /// Notiz zur Probefahrt (Eingabe)
+    rp_probefahrt: String,
 
     // Fehlerspeicher-Protokoll (PDF)
     /// Ziel = None » automatisch im Fahrzeugordner (berichte/)

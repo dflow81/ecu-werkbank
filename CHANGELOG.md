@@ -10,6 +10,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   „🔁 Offene erneut prüfen“ fragt nur die offenen Geräte erneut ab und ergänzt den gespeicherten Scan (mit neuem
   PDF) — nur am selben Auto, die Fahrgestellnummer wird vorher geprüft.
 - Simulation: `--demo-muster "aus=0x03"` lässt ein Steuergerät gar nicht antworten.
+- **Reparaturfall über mehrere Sitzungen:** Vorher-Stand, Arbeiten, Löschen und Probefahrten bleiben im
+  Fahrzeugordner gespeichert und gehen nach einem Neustart weiter; der Reparaturbericht zeigt den Ablauf.
+  Löschen und Nachprüfung prüfen weiter jedes Mal die Fahrgestellnummer. Terminal `reparaturfall`
+  (beginnen, arbeiten, loeschen, probefahrt, abbrechen); `reparaturbericht` nimmt den Vorher-Stand des offenen
+  Falls statt des letzten Scans.
 - **Anonym teilen:** Scan, Protokoll oder CSV als Text für Forum oder Support — ohne laufende Nummer der
   Fahrgestellnummer, Kennzeichen, Notizen, Seriennummern/Wegfahrsperren-Nummern, Werkstattdaten, E-Mail-Adressen
   und Benutzernamen in Pfaden. Mit Vorschau, was ersetzt wird. GUI Historie → „🕶 Anonym teilen …“,
