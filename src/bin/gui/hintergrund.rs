@@ -195,6 +195,7 @@ impl App {
     /// aufgerufen (`hintergrund_tick`) und nach dem oberen Bereich; bei einem
     /// Wechsel wird alles zum alten Stand verworfen ([`App::bei_wechsel`]).
     pub(super) fn verbindung_nr(&mut self) -> u64 {
+        self.umbenennung_uebernehmen();
         let fp = format!("{}|{}", self.backend().describe(), self.active_vehicle.as_deref().unwrap_or(""));
         if fp != self.verbindung_fp {
             let wechsel = !self.verbindung_fp.is_empty(); // nicht beim Programmstart
@@ -206,6 +207,28 @@ impl App {
             }
         }
         self.verbindung_nr
+    }
+
+    /// Wurde das aktive Fahrzeug umbenannt (z. B. Kennzeichen-Ordner → VIN-Ordner
+    /// beim ersten Lesen der VIN), den neuen Namen übernehmen — still, ohne
+    /// Fahrzeugwechsel: es ist dasselbe Auto, laufende Abläufe bleiben gültig.
+    pub(super) fn umbenennung_uebernehmen(&mut self) {
+        let Some(alt) = self.active_vehicle.clone() else { return };
+        let Some(neu) = ecu_werkbank::vehicle::neuer_schluessel(&alt) else { return };
+        let alt_fp = format!("{}|{}", self.backend().describe(), alt);
+        self.active_vehicle = Some(neu.clone());
+        if self.verbindung_fp == alt_fp {
+            self.verbindung_fp = format!("{}|{}", self.backend().describe(), neu);
+        }
+        if self.hist_vehicle == alt {
+            self.hist_vehicle = neu.clone();
+        }
+        if let Some(b) = self.rp_before.as_mut().filter(|b| b.vehicle == alt) {
+            b.vehicle = neu.clone();
+        }
+        if self.veh_sel.as_deref() == Some(alt.as_str()) {
+            self.veh_sel = Some(neu);
+        }
     }
 
     /// Adapter für einen eigenen Diagnose-Thread belegen. Belegt → Meldung in
@@ -508,6 +531,26 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new();
         app.transport = "demo".into();
+        app.active_vehicle = None;
+        app.verbindung_nr();
+
+        // aktives Fahrzeug nur mit Kennzeichen: Schritt 1 liest die VIN, der Ordner
+        // wird umbenannt — dasselbe Auto, also kein Wechsel, Vorher-Stand bleibt
+        let p = ecu_werkbank::vehicle::create("T-GUI 1", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(p.key.clone()));
+        let nr = app.verbindung_nr();
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_some(), "{}", app.status);
+        let vin = ecu_werkbank::sim::vin().to_string();
+        assert_eq!(app.rp_before.as_ref().unwrap().vehicle, vin);
+        assert_eq!(app.verbindung_nr(), nr, "Umbenennung ist kein Wechsel");
+        assert_eq!(app.active_vehicle.as_deref(), Some(vin.as_str()));
+        assert!(app.rp_before.is_some(), "Vorher-Stand bleibt");
+        app.set_active_vehicle(Some(vin.clone()));
+        assert_eq!(app.verbindung_nr(), nr);
+        assert!(app.rp_before.is_some());
+        app.rp_verwerfen();
         app.active_vehicle = None;
         app.verbindung_nr();
 

@@ -462,6 +462,29 @@ pub fn create(kennzeichen: &str, vin: &str, bezeichnung: &str) -> Result<Vehicle
 }
 
 /// Fahrzeugdaten ändern. Kommt die VIN neu hinzu, wird der Ordner in die VIN umbenannt.
+/// In diesem Programmlauf umbenannte Fahrzeuge (alt → neu), z. B. Kennzeichen-
+/// Ordner → VIN-Ordner, sobald die VIN zum ersten Mal gelesen wird.
+static UMBENANNT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Neuer Schlüssel eines in diesem Programmlauf umbenannten Fahrzeugs
+/// (auch über mehrere Umbenennungen). `None` = nicht umbenannt.
+/// Dasselbe Auto unter neuem Namen ist **kein** Fahrzeugwechsel.
+pub fn neuer_schluessel(alt: &str) -> Option<String> {
+    let l = UMBENANNT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut k = alt.to_string();
+    let mut gefunden = false;
+    for _ in 0..l.len() {
+        match l.iter().rev().find(|(a, _)| *a == k) {
+            Some((_, n)) if *n != k => {
+                k = n.clone();
+                gefunden = true;
+            }
+            _ => break,
+        }
+    }
+    gefunden.then_some(k)
+}
+
 pub fn update(mut v: Vehicle) -> Result<Vehicle> {
     v.kennzeichen = v.kennzeichen.trim().to_uppercase();
     v.vin = vin_clean(&v.vin);
@@ -474,10 +497,17 @@ pub fn update(mut v: Vehicle) -> Result<Vehicle> {
         // Pfade, Dokumente und die neuen Fahrzeugdaten zusammen — oder gar nicht
         let alt_key = std::mem::replace(&mut v.key, new_key);
         let inhalt = toml::to_string(&v)?;
-        if let Err(e) = crate::ablage::ordner_umbenennen_mit(&from, &to, &[(to.join("fahrzeug.toml"), inhalt)]) {
+        let mut neu = vec![(to.join("fahrzeug.toml"), inhalt)];
+        // war es das aktive Fahrzeug, zeigt die Einstellung danach auf den neuen Ordner
+        let aktiv = crate::history::data_dir().join("aktives-fahrzeug");
+        if crate::ablage::lesen(&aktiv).is_ok_and(|a| a.trim() == alt_key) {
+            neu.push((aktiv, v.key.clone()));
+        }
+        if let Err(e) = crate::ablage::ordner_umbenennen_mit(&from, &to, &neu) {
             v.key = alt_key;
             return Err(anyhow::Error::from(e).context(tr!("Umbenennen {a} → {b}", a = from.display(), b = to.display())));
         }
+        UMBENANNT.lock().unwrap_or_else(|e| e.into_inner()).push((alt_key, v.key.clone()));
         return Ok(v);
     }
     save(&v)?;
@@ -710,6 +740,20 @@ mod tests {
         assert!(dir("T-UM-2").join("berichte/r.pdf").exists(), "Dokument beim neuen Ordner");
         assert!(!dir(VIN).exists());
         assert!(!d.join(".umbenennen-laeuft").exists());
+        // 6. Kennzeichen-Ordner wird beim ersten Lesen der VIN umbenannt: die
+        //    Einstellung „aktives Fahrzeug“ zieht mit, ein anderes bleibt unberührt
+        let p = create("T-AK 1", "", "Aktiv").unwrap();
+        let aktiv = d.join("aktives-fahrzeug");
+        crate::ablage::schreiben(&aktiv, &p.key).unwrap();
+        let neu = resolve(Some("WVWZZZ1KZAW000004"), Some(&p.key)).unwrap();
+        assert_eq!(neu.key, "WVWZZZ1KZAW000004");
+        assert_eq!(crate::ablage::lesen(&aktiv).unwrap(), neu.key, "aktives Fahrzeug zeigt auf den neuen Ordner");
+        assert_eq!(neuer_schluessel(&p.key).as_deref(), Some(neu.key.as_str()));
+        let q = create("T-AK 2", "", "Nicht aktiv").unwrap();
+        update(Vehicle { vin: "WVWZZZ1KZAW000005".into(), ..q.clone() }).unwrap();
+        assert_eq!(crate::ablage::lesen(&aktiv).unwrap(), neu.key, "unberührt");
+        assert_eq!(neuer_schluessel("GIBT-ES-NICHT"), None);
+
         // c) normales Umbenennen hinterlässt keinen Vermerk
         crate::ablage::ordner_umbenennen(&dir("T-UM-2"), &dir(VIN)).unwrap();
         assert!(!d.join(".umbenennen-laeuft").exists());

@@ -631,17 +631,14 @@ fn vorher_sichern(vehicle: &str, g: &Geraet, teil: &str, werte: &[(u16, Vec<u8>)
     if kennungen.is_empty() {
         anyhow::bail!(tr!("keine lesbaren Werte zum Sichern"));
     }
-    let mut s = Sicherung {
+    let s = Sicherung {
         created: crate::report::now_local(),
         timestamp: crate::report::unix_now(),
         vehicle: vehicle.to_string(),
         geraete: vec![Geraet { kennungen, teil: if teil.is_empty() { g.teil.clone() } else { teil.to_string() }, ..g.clone() }],
         notiz: tr!("Werte vor dem Zurückschreiben ({a})", a = g.titel()),
     };
-    // nicht über eine andere Sicherung derselben Sekunde schreiben
-    while crate::ablage::existiert(ordner(vehicle).join(format!("{}.toml", s.timestamp))) {
-        s.timestamp += 1;
-    }
+    // derselben Sekunde: `speichern` vergibt einen freien Namen (echter Zeitstempel bleibt)
     let p = speichern(&s)?;
     // wirklich da? (sonst gilt die Sicherung als fehlgeschlagen)
     laden(&p).context(tr!("Sicherung kontrollieren"))?;

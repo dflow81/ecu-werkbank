@@ -169,6 +169,8 @@ impl App {
     }
 
     pub(super) fn set_active_vehicle(&mut self, key: Option<String>) {
+        // nur umbenannt (dasselbe Auto)? Dann ist das kein Fahrzeugwechsel
+        self.umbenennung_uebernehmen();
         self.active_vehicle = key;
         self.code_bk = None; // Codier-Helfer lädt die Sicherung des neuen Fahrzeugs
         let f = ecu_werkbank::history::data_dir().join("aktives-fahrzeug");

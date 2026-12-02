@@ -25,6 +25,10 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Umbenennen nach Absturz:** Bricht das Programm mitten im Umbenennen ab, werden Dokumente und Datenbank
   beim nächsten Zugriff automatisch wieder zusammengebracht.
 
+- **Aktives Fahrzeug nach Umbenennen:** Wird ein Fahrzeug beim ersten Lesen der VIN vom Kennzeichen- in den
+  VIN-Ordner umbenannt, zeigt die Einstellung „aktives Fahrzeug“ mit. Die GUI wertet das nicht mehr als
+  Fahrzeugwechsel, ein laufender Reparatur-Ablauf bleibt erhalten.
+
 ### Neu
 - **Reparaturbericht ohne VIN:** Lässt sich die Fahrgestellnummer nicht lesen, gibt es den Bericht nur auf
   ausdrückliche Freigabe (`--ohne-vin` bzw. Haken „ohne VIN“, gilt einmal). Das PDF kennzeichnet ihn als
