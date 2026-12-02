@@ -538,7 +538,17 @@ Weitere Hilfen in der GUI:
   und danach auf), 🚗 **Fahrtenschreiber** (startet bei laufendem Motor, speichert
   beim Abstellen CSV + PDF), 🕓 **Armaturen** (Rundinstrumente),
   📱 **Handy-Anzeige** (QR-Code mit der Handy-Kamera scannen oder die Adresse im
-  Handy-Browser öffnen — gleiches WLAN; nur lesend), **CSV dazuladen** (Aufzeichnungen übereinanderlegen).
+  Handy-Browser öffnen — gleiches WLAN; liest nur, einzige Eingabe sind die Marker-Knöpfe), **CSV dazuladen** (Aufzeichnungen übereinanderlegen).
+- **Ereignismarker bei Probefahrten:** Während der Messung setzen 📍 **Ruckeln**,
+  **Warnlampe**, **Lastwechsel** oder ein eigener Text einen Marker — auch über Knöpfe
+  auf der Handy-Anzeige, im Terminal mit Enter (`obd-live`/`kwp-block` mit `--csv`).
+  Grenzwert-Warnungen werden selbst markiert. Die Marker stehen in der CSV-Spalte
+  „Ereignis“ und als senkrechte Linien in Grafik und PDF.
+- **Fahrtvergleich:** 🔀 **Mit zweiter Fahrt vergleichen…** legt zwei Aufzeichnungen
+  so übereinander, dass dasselbe Ereignis (z. B. „Ruckeln“ vor und nach der Reparatur)
+  bei t = 0 liegt; das Ereignis je Fahrt ist wählbar. Im Terminal:
+  `ecu-werkbank csv-vergleich vorher.csv nachher.csv --ereignis Ruckeln` (PDF mit A und B
+  im selben Diagramm).
 
 ### Handy-Anzeige — ohne App, im Browser
 
@@ -766,6 +776,7 @@ Ordner nach Kennzeichen; sobald die VIN bekannt ist, wird er umbenannt.
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 kwp-block --address 0x01 --block 1,2 --count 0 --csv fahrt.csv
 ./target/release/ecu-werkbank -f "B XY 123" csv-pdf ~/.local/share/ecu-werkbank/fahrzeuge/*/aufzeichnungen/fahrt.csv
 ./target/release/ecu-werkbank csv-mdf fahrt.csv                     # als MDF4 (.mf4) für Mess-/Auswerteprogramme
+./target/release/ecu-werkbank csv-vergleich vorher.csv nachher.csv --ereignis Ruckeln   # zwei Fahrten am Marker
 ./target/release/ecu-werkbank fahrzeuge                               # Übersicht aller Fahrzeuge
 ```
 

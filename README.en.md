@@ -530,8 +530,18 @@ More helpers in the GUI:
 - **Scope**: ⚠ **warn at limit** (sound + message, records the 30 s before and after),
   🚗 **trip recorder** (starts with the engine running, saves CSV + PDF when switched off),
   🕓 **gauges** (round instruments), 📱 **phone display** (scan the QR code with the phone
-  camera or open the address in the phone browser — same Wi-Fi; read only), **load CSV**
-  (overlay recordings).
+  camera or open the address in the phone browser — same Wi-Fi; read only except for the marker
+  buttons), **load CSV** (overlay recordings).
+- **Event markers on test drives:** While measuring, 📍 **Judder**, **Warning lamp**,
+  **Load change** or your own text set a marker — also via buttons on the phone display, in
+  the terminal with Enter (`obd-live`/`kwp-block` with `--csv`). Limit warnings are marked
+  automatically. Markers are stored in the CSV column “Ereignis” and shown as vertical lines
+  in the graph and the PDF.
+- **Trip comparison:** 🔀 **Compare with second trip…** overlays two recordings so that the
+  same event (e.g. “Judder” before and after the repair) lies at t = 0; the event can be
+  chosen per trip. In the terminal:
+  `ecu-werkbank csv-vergleich before.csv after.csv --ereignis Judder` (PDF with A and B in
+  the same chart).
 
 ### Phone display — no app, in the browser
 
@@ -754,6 +764,7 @@ VIN is known, it is renamed.
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 kwp-block --address 0x01 --block 1,2 --count 0 --csv fahrt.csv
 ./target/release/ecu-werkbank -f "B XY 123" csv-pdf ~/.local/share/ecu-werkbank/fahrzeuge/*/aufzeichnungen/fahrt.csv
 ./target/release/ecu-werkbank csv-mdf fahrt.csv                     # as MDF4 (.mf4) for measurement/analysis software
+./target/release/ecu-werkbank csv-vergleich before.csv after.csv --ereignis Judder     # two trips aligned at a marker
 ./target/release/ecu-werkbank fahrzeuge                               # overview of all vehicles
 ```
 

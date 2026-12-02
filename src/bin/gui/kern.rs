@@ -10,7 +10,7 @@ impl App {
         let tabsel = std::env::var("VAG_TAB").unwrap_or_default();
         let (tab, _vorbelegen) = match tabsel.as_str() {
             "messwerte" => (Tab::Scope, true),
-            "scope" | "armaturen" | "handy" => (Tab::Scope, false),
+            "scope" | "armaturen" | "handy" | "vergleich" => (Tab::Scope, false),
             "codierung" => (Tab::Codierung, false),
             "service" => (Tab::Service, false),
             "tp20" | "blockscan" | "tp20-live" => (Tab::Tp20, false),
@@ -202,6 +202,10 @@ impl App {
             scope_kwp_ch: HashMap::new(),
             scope_csv: None,
             scope_file: None,
+            scope_ereignisse: Vec::new(),
+            scope_ereignis_offen: Vec::new(),
+            scope_ereignis_text: String::new(),
+            scope_vergleich: None,
             scope_gauges: tabsel == "armaturen",
             ansicht_name: String::new(),
             scope_alarm_on: true,

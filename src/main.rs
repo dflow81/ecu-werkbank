@@ -1341,6 +1341,19 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Zwei Aufzeichnungen am selben markierten Ereignis ausrichten und als PDF übereinanderlegen
+    CsvVergleich {
+        /// erste Fahrt (A), z. B. vor der Reparatur
+        a: PathBuf,
+        /// zweite Fahrt (B)
+        b: PathBuf,
+        /// Ereignis, an dem ausgerichtet wird (Textteil, z. B. Ruckeln); leer = erstes Ereignis
+        #[arg(long, default_value = "")]
+        ereignis: String,
+        /// Ausgabe (Standard: vergleich-<A>.pdf neben A)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// CSV-Aufzeichnung als MDF4 (.mf4) für Mess- und Auswerteprogramme
     CsvMdf {
         /// CSV-Datei (von --csv oder aus der GUI)
@@ -2493,6 +2506,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::CsvPdf { file, out } => csv_pdf(&file, out.as_deref(), cli.fahrzeug.as_deref()),
+        Command::CsvVergleich { a, b, ereignis, out } => csv_vergleich(&a, &b, &ereignis, out.as_deref()),
         Command::CsvMdf { file, out } => {
             let cols = ecu_werkbank::csvlog::read(&file)?;
             let out = out.unwrap_or_else(|| file.with_extension("mf4"));
@@ -2795,8 +2809,48 @@ fn csv_pdf(file: &std::path::Path, out: Option<&std::path::Path>, fahrzeug: Opti
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::chart::to_pdf(ecu_werkbank::trs!("Messwert-Aufzeichnung"), &meta, &cols))?;
+    let ereignisse = ecu_werkbank::csvlog::read_ereignisse(file)?;
+    ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::chart::to_pdf_mit(ecu_werkbank::trs!("Messwert-Aufzeichnung"), &meta, &cols, &ereignisse))?;
     println!("{}", tr!("{a} Kurve(n) → {b}", a = cols.len(), b = out.display()));
+    Ok(())
+}
+
+/// Zwei Aufzeichnungen am selben Ereignis ausrichten und als PDF übereinanderlegen.
+fn csv_vergleich(a: &std::path::Path, b: &std::path::Path, ereignis: &str, out: Option<&std::path::Path>) -> Result<()> {
+    use ecu_werkbank::{csvlog, fahrtvergleich};
+    let (ca, ea) = (csvlog::read(a)?, csvlog::read_ereignisse(a)?);
+    let (cb, eb) = (csvlog::read(b)?, csvlog::read_ereignisse(b)?);
+    let zeit = |ev: &[csvlog::Ereignis], datei: &std::path::Path| -> Result<f64> {
+        if ereignis.trim().is_empty() && ev.is_empty() {
+            return Ok(0.0); // ohne Marker: ab Beginn
+        }
+        match fahrtvergleich::finden(ev, ereignis) {
+            Some(e) => {
+                println!("{}", tr!("{a}: „{b}“ bei {c} s", a = datei.display(), b = e.text, c = csvlog::num(e.t)));
+                Ok(e.t)
+            }
+            None => {
+                let da: Vec<&str> = ev.iter().map(|e| e.text.as_str()).collect();
+                anyhow::bail!(tr!("Kein Ereignis „{a}“ in {b} (vorhanden: {c}).", a = ereignis, b = datei.display(), c = if da.is_empty() { "–".to_string() } else { da.join(", ") }))
+            }
+        }
+    };
+    let (ta, tb) = (zeit(&ea, a)?, zeit(&eb, b)?);
+    let cols = fahrtvergleich::ueberlagern(&ca, ta, &cb, tb);
+    if cols.is_empty() {
+        anyhow::bail!(tr!("Die beiden Aufzeichnungen haben keine gemeinsamen Messwerte (gleicher Name und Einheit)."));
+    }
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let meta = vec![
+        ("Datum".to_string(), ecu_werkbank::report::now_local()),
+        ("A".to_string(), name(a)),
+        ("B".to_string(), name(b)),
+        (tr!("Ausgerichtet an"), if ereignis.trim().is_empty() && ea.is_empty() { tr!("Beginn") } else { tr!("„{a}“ (t = 0)", a = if ereignis.trim().is_empty() { ea.first().map(|e| e.text.clone()).unwrap_or_default() } else { ereignis.to_string() }) }),
+    ];
+    let out = out.map(std::path::Path::to_path_buf).unwrap_or_else(|| a.with_file_name(format!("vergleich-{}.pdf", a.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())));
+    let ev = fahrtvergleich::ereignisse_ueberlagern(&ea, ta, &eb, tb);
+    ecu_werkbank::ablage::schreiben(&out, ecu_werkbank::chart::to_pdf_mit(ecu_werkbank::trs!("Fahrtvergleich"), &meta, &cols, &ev))?;
+    println!("{}", tr!("{a} gemeinsame Messwerte → {b}", a = cols.len() / 2, b = out.display()));
     Ok(())
 }
 

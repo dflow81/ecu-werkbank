@@ -10,6 +10,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   „🔁 Offene erneut prüfen“ fragt nur die offenen Geräte erneut ab und ergänzt den gespeicherten Scan (mit neuem
   PDF) — nur am selben Auto, die Fahrgestellnummer wird vorher geprüft.
 - Simulation: `--demo-muster "aus=0x03"` lässt ein Steuergerät gar nicht antworten.
+- **Ereignismarker bei Probefahrten:** 📍 Ruckeln, Warnlampe, Lastwechsel oder eigener Text während der Messung,
+  auch über Knöpfe auf der Handy-Anzeige und im Terminal (Enter bei `obd-live`/`kwp-block` mit `--csv`);
+  Grenzwert-Warnungen werden selbst markiert. CSV-Spalte „Ereignis“, senkrechte Linien in Grafik und PDF.
+- **Fahrtvergleich:** zwei Aufzeichnungen am selben Ereignis (t = 0) übereinanderlegen — GUI „🔀 Mit zweiter Fahrt
+  vergleichen…“ und `csv-vergleich A.csv B.csv --ereignis Ruckeln` (PDF, A und B im selben Diagramm).
 - **Plugin-Importer:** Ein Plugin kann mit `[[importer]]` ein eigenes Dateiformat (eigene Endung) lesen.
   Sein Rhai-Skript `fn umwandeln(text)` liefert ein Datenpaket, das wie jedes andere streng geprüft wird.
   Ohne Zugriff aufs Auto oder aufs Dateisystem, mit Rechenzeit- und Größengrenze. Eingebaute Formate

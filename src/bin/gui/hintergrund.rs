@@ -710,6 +710,50 @@ mod tests {
         ecu_werkbank::sim::reset();
     }
 
+    /// Scope: Ereignis markieren, Aufzeichnung mit Markern laden, zwei Fahrten am Ereignis vergleichen.
+    #[test]
+    fn ereignisse_und_fahrtvergleich() {
+        use ecu_werkbank::csvlog::{CsvLog, EREIGNIS};
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-ereignis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        let mut app = App::new();
+        // live: Marker nur bei laufender Messung
+        app.scope_ereignis("Ruckeln");
+        assert!(app.scope_ereignisse.is_empty());
+        app.scope_running = true;
+        app.scope_ereignis("Ruckeln");
+        assert_eq!(app.scope_ereignisse.len(), 1);
+        assert_eq!(app.scope_ereignis_offen, ["Ruckeln"]);
+        assert!(app.status.contains("CSV aufzeichnen"), "{}", app.status);
+        app.scope_running = false;
+        // zwei Fahrten: Ruckeln bei 10 s bzw. 25 s
+        let fahrt = |name: &str, t_ev: f64, ev: &str| {
+            let p = wurzel.join(name);
+            let mut log = CsvLog::create(&p).unwrap();
+            for i in 0..40 {
+                let t = i as f64;
+                let e = if (t - t_ev).abs() < 1e-9 { ev } else { "" };
+                log.write_at(t, &[("Drehzahl [1/min]".into(), format!("{}", 800 + i * 10)), (EREIGNIS.into(), e.into())]).unwrap();
+            }
+            p
+        };
+        let a = fahrt("a.csv", 10.0, "Ruckeln");
+        let b = fahrt("b.csv", 25.0, "Ruckeln");
+        app.scope_csv_laden(&a);
+        assert_eq!(app.scope_ereignisse.len(), 1, "{}", app.status);
+        app.scope_vergleich_start(&b);
+        let namen: Vec<&str> = app.scope_series.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(namen, ["Drehzahl (A)", "Drehzahl (B)"], "{}", app.status);
+        assert!(app.scope_ereignisse.iter().all(|e| e.t.abs() < 1e-9), "beide Ereignisse bei t = 0");
+        assert_eq!(app.scope_series[1].points.front().map(|p| p[0]), Some(-25.0));
+        // B am Beginn statt am Ereignis
+        app.scope_vergleich.as_mut().unwrap().b_wahl = None;
+        app.scope_vergleich_anwenden();
+        assert_eq!(app.scope_series[1].points.front().map(|p| p[0]), Some(0.0));
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
     #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};

@@ -1,7 +1,9 @@
 //! Handy-Anzeige: kleiner Webserver im lokalen Netz, der die Live-Werte als
 //! Seite zeigt (Browser auf dem Handy öffnen, gleiche WLAN).
 //!
-//! Nur lesend, keine Steuerung. Läuft in einem eigenen Thread, bis `stop`.
+//! Nur lesend, keine Steuerung des Autos. Einzige Eingabe: bei laufender Messung
+//! ein Ereignis aus einer festen Liste markieren (kommt in die Aufzeichnung).
+//! Läuft in einem eigenen Thread, bis `stop`.
 //! Die Adresse enthält einen zufälligen Schlüssel (`/<schlüssel>/`): wer ihn
 //! nicht kennt (andere Geräte im WLAN), bekommt nur „404“.
 
@@ -27,6 +29,10 @@ pub struct LiveData {
     pub title: String,
     pub tiles: Vec<Tile>,
     pub alarm: String,
+    /// Marker-Knöpfe auf dem Handy (leer = keine, z. B. weil keine Messung läuft)
+    pub marker: Vec<String>,
+    /// Vom Handy gesetzte Marker, die das Programm noch abholen muss
+    pub markiert: Vec<String>,
 }
 
 pub type Shared = Arc<Mutex<LiveData>>;
@@ -80,7 +86,7 @@ fn json(d: &LiveData) -> String {
             serde_json::json!({ "name": t.name, "unit": t.unit, "value": value, "state": state })
         })
         .collect();
-    serde_json::json!({ "title": d.title, "alarm": d.alarm, "tiles": tiles }).to_string()
+    serde_json::json!({ "title": d.title, "alarm": d.alarm, "tiles": tiles, "marker": d.marker }).to_string()
 }
 
 const PAGE: &str = r#"<!doctype html><html lang="@LANG@"><head><meta charset="utf-8">
@@ -94,10 +100,15 @@ h1{font-size:16px;font-weight:600;margin:12px 16px;color:#9cf}
 .t.gut{border-color:#2a8a45}.t.hinweis{border-color:#d98c0d}.t.warnung{border-color:#c0271f;background:#2a1414}
 .n{font-size:13px;color:#aaa}.v{font-size:34px;font-weight:700;margin-top:4px}.u{font-size:14px;color:#aaa;margin-left:4px}
 #s{font-size:11px;color:#666;margin:0 16px 16px}
-</style></head><body><h1 id="h">ECUWerkbank</h1><div id="alarm"></div><div id="g"></div><div id="s">@VERBINDE@</div>
+#m{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 12px}
+#m button{font-size:16px;padding:12px 14px;border-radius:10px;border:0;background:#5a2a78;color:#fff}
+</style></head><body><h1 id="h">ECUWerkbank</h1><div id="alarm"></div><div id="m"></div><div id="g"></div><div id="s">@VERBINDE@</div>
 <script>
+let mk='';
+async function marke(i,b){try{const r=await fetch('marker?n='+i,{method:'POST',cache:'no-store'});b.textContent=(r.ok?'✓ ':'✗ ')+b.dataset.n;}catch(e){b.textContent='✗ '+b.dataset.n;}setTimeout(()=>{b.textContent='📍 '+b.dataset.n;},1500);}
+function knoepfe(m){const k=JSON.stringify(m||[]);if(k===mk)return;mk=k;document.getElementById('m').replaceChildren(...(m||[]).map((n,i)=>{const b=document.createElement('button');b.dataset.n=n;b.textContent='📍 '+n;b.onclick=()=>marke(i,b);return b;}));}
 async function tick(){try{const r=await fetch('api',{cache:'no-store'});const d=await r.json();
-document.getElementById('h').textContent=d.title||'ecu-werkbank';
+document.getElementById('h').textContent=d.title||'ecu-werkbank';knoepfe(d.marker);
 const a=document.getElementById('alarm');a.style.display=d.alarm?'block':'none';a.textContent=d.alarm;
 const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 document.getElementById('g').replaceChildren(...d.tiles.map(t=>{const k=el('div','t');if(['gut','hinweis','warnung'].includes(t.state))k.classList.add(t.state);
@@ -150,9 +161,24 @@ pub fn serve(port: u16, data: Shared) -> Result<Server> {
                         }
                     }
                     let req = String::from_utf8_lossy(&buf);
+                    let methode = req.split_whitespace().next().unwrap_or("");
                     let path = req.split_whitespace().nth(1).unwrap_or("/");
                     let (status, ctype, body) = match path.strip_prefix(pfad.as_str()) {
                         Some(r) if r.starts_with("api") => ("200 OK", "application/json", json(&data.lock().unwrap_or_else(|e| e.into_inner()))),
+                        Some(r) if r.starts_with("marker") => match (methode, marker_nummer(r)) {
+                            ("POST", Some(n)) => {
+                                let mut d = data.lock().unwrap_or_else(|e| e.into_inner());
+                                // nur ein Knopf, den das Programm gerade anbietet
+                                match d.marker.get(n).cloned() {
+                                    Some(m) => {
+                                        d.markiert.push(m);
+                                        ("200 OK", "text/plain", "ok".to_string())
+                                    }
+                                    None => ("409 Conflict", "text/plain", "keine Messung".to_string()),
+                                }
+                            }
+                            _ => ("400 Bad Request", "text/plain", "400".to_string()),
+                        },
                         Some(_) => ("200 OK", "text/html; charset=utf-8", seite()),
                         None => ("404 Not Found", "text/plain", "404".to_string()),
                     };
@@ -167,6 +193,11 @@ pub fn serve(port: u16, data: Shared) -> Result<Server> {
         }
     });
     Ok(Server { url: crate::platzhalter!("http://{a}:{port}/{s}/", a = local_ip(), port = port, s = schluessel), stop })
+}
+
+/// Nummer aus `marker?n=2`.
+fn marker_nummer(r: &str) -> Option<usize> {
+    r.strip_prefix("marker?n=")?.parse().ok()
 }
 
 /// Zufälliger Schlüssel (16 Hex-Zeichen) aus dem Zufall des Betriebssystems
@@ -188,23 +219,36 @@ mod tests {
             title: "B XY 123".into(),
             tiles: vec![Tile { name: "Drehzahl".into(), unit: "1/min".into(), value: Some(812.5), state: "gut".into() }],
             alarm: String::new(),
+            ..Default::default()
         }));
-        let srv = serve(0, data).unwrap();
+        let srv = serve(0, data.clone()).unwrap();
         let hinten = srv.url.rsplit(':').next().unwrap();
         let (port, schluessel) = hinten.trim_end_matches('/').split_once('/').unwrap();
         let port: u16 = port.parse().unwrap();
-        let get = |p: &str| {
+        let anfrage = |m: &str, p: &str| {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            write!(s, "GET {p} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            write!(s, "{m} {p} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
             let mut out = String::new();
             s.read_to_string(&mut out).unwrap();
             out
         };
+        let get = |p: &str| anfrage("GET", p);
         assert!(get("/").contains("404"), "ohne Schlüssel nichts");
         assert!(get("/api").contains("404"));
         assert!(get(&format!("/{schluessel}/")).contains("ECUWerkbank live"));
         let j = get(&format!("/{schluessel}/api"));
         assert!(j.contains("\"value\":812.5") && j.contains("\"title\":\"B XY 123\""), "{j}");
+        // Marker: nur angebotene Knöpfe, nur POST, nur mit Schlüssel
+        let m = format!("/{schluessel}/marker?n=0");
+        assert!(anfrage("POST", &m).contains("409"), "ohne Messung keine Marker");
+        data.lock().unwrap().marker = vec!["Ruckeln".into(), "Warnlampe".into()];
+        assert!(anfrage("POST", &m).contains("200 OK"));
+        assert!(anfrage("POST", &format!("/{schluessel}/marker?n=1")).contains("200 OK"));
+        assert!(anfrage("POST", &format!("/{schluessel}/marker?n=7")).contains("409"));
+        assert!(anfrage("GET", &m).contains("400"), "GET setzt nichts");
+        assert!(anfrage("POST", "/marker?n=0").contains("404"));
+        assert_eq!(data.lock().unwrap().markiert, ["Ruckeln", "Warnlampe"]);
+        assert!(get(&format!("/{schluessel}/api")).contains("\"marker\":[\"Ruckeln\",\"Warnlampe\"]"));
         srv.stop();
     }
 
@@ -214,6 +258,7 @@ mod tests {
             title: "ECUWerkbank".into(),
             tiles: vec![Tile { name: "<img src=x onerror=alert(1)> \"Druck\"\nzwei".into(), unit: "</span>".into(), value: Some(f64::NAN), state: "x onclick".into() }],
             alarm: "a\tb".into(),
+            ..Default::default()
         };
         let j: serde_json::Value = serde_json::from_str(&json(&d)).expect("gültiges JSON");
         assert_eq!(j["tiles"][0]["name"], "<img src=x onerror=alert(1)> \"Druck\"\nzwei");

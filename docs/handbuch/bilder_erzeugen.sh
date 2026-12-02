@@ -99,7 +99,17 @@ SEITEN=("$@")
 [ ${#SEITEN[@]} -gt 0 ] || SEITEN=(start steuergeraete obd tp20 favoriten grundeinstellung batterie
     scope armaturen handy-qr diagnose fahrzeuge service historie software sicherung testlauf sicherheit
     canmonitor skripte ident lexikon datenbank datenbank-vorschau datenbank-inhalt namen editor
-    mitschnitt rueckfrage pdf)
+    mitschnitt rueckfrage vergleich pdf)
+# Fahrtvergleich: zwei kurze Simulationsfahrten mit Marker (Eingabe über ein Pseudo-Terminal)
+if printf '%s\n' "${SEITEN[@]}" | grep -qx vergleich && [ ! -s "$ARBEIT/fahrt-nachher.csv" ]; then
+    marke=Ruckeln; [ "${VAG_SPRACHE:-de}" = en ] && marke=Judder
+    fahrt() {  # <datei> <sekunden bis zum Marker>
+        (sleep "$2"; printf '%s\n' "$marke"; sleep 6) | script -qec \
+            "'$CLI' -t golf6 obd-live --count 24 --interval 500 --pids 0C,0D,04 --csv '$1'" /dev/null >/dev/null
+    }
+    fahrt "$ARBEIT/fahrt-vorher.csv" 4
+    fahrt "$ARBEIT/fahrt-nachher.csv" 7
+fi
 for seite in "${SEITEN[@]}"; do
     case "$seite" in pdf|handy) continue ;; esac
     tab="$seite"; warten=6
@@ -110,6 +120,7 @@ for seite in "${SEITEN[@]}"; do
         tp20|favoriten|grundeinstellung) warten=16 ;;
         scope|armaturen|canmonitor) warten=10 ;;
     esac
+    export VAG_CSV_A="$ARBEIT/fahrt-vorher.csv" VAG_CSV_B="$ARBEIT/fahrt-nachher.csv"
     ppm="$ARBEIT/bilder/$seite.ppm"
     rm -f "$ppm"
     VAG_FAHRZEUG="$VIN" VAG_TRANSPORT=golf6 VAG_HELL=1 VAG_FENSTER=1000x880 VAG_TAB="$tab" \

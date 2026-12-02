@@ -12,14 +12,27 @@ impl App {
                 s.error = None;
             }
             self.scope_series.retain(|s| s.kind != ChanKind::File);
+            self.scope_ereignisse.clear();
+            self.scope_ereignis_offen.clear();
+            self.scope_vergleich = None;
             self.scope_start = std::time::Instant::now();
             self.scope_last = std::time::Instant::now() - std::time::Duration::from_secs(10);
         } else {
             self.scope_kwp_ch.clear();
+            // zuletzt gesetzte Marker nicht verlieren: eigene Zeile nur mit dem Ereignis
+            if let (Some(l), false) = (self.scope_csv.as_mut(), self.scope_ereignis_offen.is_empty()) {
+                let t = self.scope_start.elapsed().as_secs_f64();
+                let _ = l.write_at(t, &[(ecu_werkbank::csvlog::EREIGNIS.into(), self.scope_ereignis_offen.join(ecu_werkbank::csvlog::EREIGNIS_TRENNER))]);
+            }
+            self.scope_ereignis_offen.clear();
             if let Some(l) = self.scope_csv.take() {
                 self.status = tr!("CSV gespeichert: {a} Zeile(n) in {b}", a = l.rows(), b = l.path().display());
             }
         }
+        // Handy: Marker-Knöpfe nur bei laufender Messung
+        let status = self.status.clone();
+        self.web_update();
+        self.status = status;
     }
 
     /// Bekannte ältere Steuergeräte (TP 2.0): aus der Suche und dem letzten Scan des Fahrzeugs.
@@ -182,12 +195,107 @@ impl App {
         }
         match read_csv_series(p) {
             Ok(v) => {
+                self.scope_ereignisse = ecu_werkbank::csvlog::read_ereignisse(p).unwrap_or_default();
                 self.status = tr!("{a} Kurve(n) aus {b} geladen.", a = v.len(), b = p.display());
+                if !self.scope_ereignisse.is_empty() {
+                    self.status.push_str(&tr!(" {a} Ereignis(se) markiert.", a = self.scope_ereignisse.len()));
+                }
                 self.scope_series = v;
                 self.scope_file = Some(p.display().to_string());
+                self.scope_vergleich = None;
                 self.scope_window = 0.0;
             }
             Err(e) => self.status = tr!("CSV laden: {e}", e = format!("{:#}", e)),
+        }
+    }
+
+    /// Ereignis bei laufender Messung markieren (kommt in die nächste CSV-Zeile).
+    pub(super) fn scope_ereignis(&mut self, text: &str) {
+        let text = text.trim();
+        if !self.scope_running || text.is_empty() {
+            return;
+        }
+        let t = self.scope_start.elapsed().as_secs_f64();
+        self.scope_ereignisse.push(ecu_werkbank::csvlog::Ereignis { t, text: text.to_string() });
+        self.scope_ereignis_offen.push(text.to_string());
+        self.status = tr!("Markiert: {a} bei {b} s", a = text, b = ecu_werkbank::csvlog::num(t));
+        if self.scope_csv.is_none() {
+            self.status.push_str(&tr!(" (nur in der Grafik — für die Datei „⏺ CSV aufzeichnen“ einschalten)"));
+        }
+    }
+
+    /// Fahrtvergleich beginnen: angezeigte Aufzeichnung (A) und eine zweite Datei (B).
+    pub(super) fn scope_vergleich_start(&mut self, b: &std::path::Path) {
+        use ecu_werkbank::{csvlog, fahrtvergleich};
+        let Some(a) = self.scope_file.clone().map(PathBuf::from).filter(|p| p.is_file()) else {
+            self.status = tr!("Erst eine Aufzeichnung laden („📂 CSV laden…“).");
+            return;
+        };
+        let lesen = |p: &std::path::Path| -> anyhow::Result<_> { Ok((p.to_path_buf(), csvlog::read(p)?, csvlog::read_ereignisse(p)?)) };
+        match (lesen(&a), lesen(b)) {
+            (Ok(a), Ok(b)) => {
+                // gleich benanntes Ereignis vorschlagen, sonst die ersten beiden
+                let a_wahl = (!a.2.is_empty()).then_some(0);
+                let b_wahl = a_wahl
+                    .and_then(|i| fahrtvergleich::finden(&b.2, &a.2[i].text))
+                    .and_then(|e| b.2.iter().position(|x| x == e))
+                    .or((!b.2.is_empty()).then_some(0));
+                self.scope_vergleich = Some(FahrtVergleich { a, b, a_wahl, b_wahl });
+                self.scope_vergleich_anwenden();
+            }
+            (Err(e), _) | (_, Err(e)) => self.status = tr!("CSV laden: {e}", e = format!("{e:#}")),
+        }
+    }
+
+    /// Beide Fahrten am gewählten Ereignis ausrichten und als Kurven zeigen.
+    pub(super) fn scope_vergleich_anwenden(&mut self) {
+        use ecu_werkbank::fahrtvergleich;
+        let Some(v) = &self.scope_vergleich else { return };
+        let ta = v.a_wahl.and_then(|i| v.a.2.get(i)).map_or(0.0, |e| e.t);
+        let tb = v.b_wahl.and_then(|i| v.b.2.get(i)).map_or(0.0, |e| e.t);
+        let cols = fahrtvergleich::ueberlagern(&v.a.1, ta, &v.b.1, tb);
+        if cols.is_empty() {
+            self.status = tr!("Die beiden Aufzeichnungen haben keine gemeinsamen Messwerte (gleicher Name und Einheit).");
+            return;
+        }
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.scope_ereignisse = fahrtvergleich::ereignisse_ueberlagern(&v.a.2, ta, &v.b.2, tb);
+        self.status = tr!("Vergleich: {a} gemeinsame Messwerte, ausgerichtet bei t = 0.", a = cols.len() / 2);
+        self.scope_file = Some(tr!("Vergleich A: {a}, B: {b}", a = name(&v.a.0), b = name(&v.b.0)));
+        self.scope_series = series_aus(cols);
+        self.scope_window = 0.0;
+    }
+
+    /// Bedienung des Fahrtvergleichs (Ereignis je Fahrt wählen).
+    fn ui_vergleich(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = &mut self.scope_vergleich else { return };
+        let mut neu = false;
+        let mut ende = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr!("Fahrtvergleich — ausrichten an:"));
+            let text = |ev: &[ecu_werkbank::csvlog::Ereignis], w: Option<usize>| match w.and_then(|i| ev.get(i)) {
+                Some(e) => format!("{} ({} s)", e.text, ecu_werkbank::csvlog::num(e.t)),
+                None => tr!("Beginn"),
+            };
+            for (kennung, (pfad, _, ev), wahl) in [("A", &v.a, &mut v.a_wahl), ("B", &v.b, &mut v.b_wahl)] {
+                let datei = pfad.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                ui.label(format!("{kennung}:")).on_hover_text(datei);
+                egui::ComboBox::from_id_source(("vergleich", kennung)).selected_text(text(ev, *wahl)).width(180.0).show_ui(ui, |ui| {
+                    neu |= ui.selectable_value(wahl, None, tr!("Beginn")).clicked();
+                    for (i, e) in ev.iter().enumerate() {
+                        neu |= ui.selectable_value(wahl, Some(i), format!("{} ({} s)", e.text, ecu_werkbank::csvlog::num(e.t))).clicked();
+                    }
+                });
+            }
+            ende = ui.button(tr!("✖ Vergleich beenden")).clicked();
+        });
+        if neu {
+            self.scope_vergleich_anwenden();
+        }
+        if ende {
+            if let Some(v) = self.scope_vergleich.take() {
+                self.scope_csv_laden(&v.a.0);
+            }
         }
     }
 
@@ -378,7 +486,7 @@ impl App {
         }
 
         if let Some(log) = self.scope_csv.as_mut() {
-            let cols: Vec<(String, String)> = self
+            let mut cols: Vec<(String, String)> = self
                 .scope_series
                 .iter()
                 .map(|s| {
@@ -386,8 +494,10 @@ impl App {
                     (s.label(), v.unwrap_or_default())
                 })
                 .collect();
-            if let Err(e) = log.write_at(t, &cols) {
-                self.status = tr!("CSV-Fehler: {e}", e = format!("{:#}", e));
+            cols.push((ecu_werkbank::csvlog::EREIGNIS.into(), self.scope_ereignis_offen.join(ecu_werkbank::csvlog::EREIGNIS_TRENNER)));
+            match log.write_at(t, &cols) {
+                Ok(()) => self.scope_ereignis_offen.clear(),
+                Err(e) => self.status = tr!("CSV-Fehler: {e}", e = format!("{:#}", e)),
             }
         }
         self.scope_alarms(t);
@@ -416,6 +526,9 @@ impl App {
             }
         }
         if !hits.is_empty() {
+            let status = self.status.clone();
+            self.scope_ereignis(&tr!("⚠ Grenzwert: {a}", a = hits.join(", ")));
+            self.status = status;
             self.scope_alarm_text = format!("⚠ {}  —  {}", hits.join(";  "), ecu_werkbank::report::now_local());
             notify("ECUWerkbank: Grenzwert", &hits.join("\n"));
             if self.scope_csv.is_none() {
@@ -430,7 +543,7 @@ impl App {
                     times.sort_by(f64::total_cmp);
                     times.dedup();
                     for ts in times {
-                        let cols: Vec<(String, String)> = self
+                        let mut cols: Vec<(String, String)> = self
                             .scope_series
                             .iter()
                             .map(|s| {
@@ -438,6 +551,9 @@ impl App {
                                 (s.label(), v.unwrap_or_default())
                             })
                             .collect();
+                        // frühere Marker im Vorlauf mitschreiben
+                        let ev: Vec<&str> = self.scope_ereignisse.iter().filter(|e| e.t <= ts && e.t > ts - self.scope_interval_ms as f64 / 1000.0).map(|e| e.text.as_str()).collect();
+                        cols.push((ecu_werkbank::csvlog::EREIGNIS.into(), ev.join(ecu_werkbank::csvlog::EREIGNIS_TRENNER)));
                         let _ = log.write_at(ts, &cols);
                     }
                     self.scope_csv = Some(log);
@@ -547,10 +663,18 @@ impl App {
                 .into(),
             })
             .collect();
-        let mut d = self.web_data.lock().unwrap();
-        d.title = title;
-        d.tiles = tiles;
-        d.alarm = self.scope_alarm_text.clone();
+        let vom_handy = {
+            let mut d = self.web_data.lock().unwrap();
+            d.title = title;
+            d.tiles = tiles;
+            d.alarm = self.scope_alarm_text.clone();
+            // Marker-Knöpfe nur bei laufender Messung
+            d.marker = if self.scope_running { vec![tr!("Ruckeln"), tr!("Warnlampe"), tr!("Lastwechsel"), tr!("Markierung")] } else { Vec::new() };
+            std::mem::take(&mut d.markiert)
+        };
+        for m in vom_handy {
+            self.scope_ereignis(&tr!("{a} (Handy)", a = m));
+        }
     }
 
     /// Gespeicherte Ansichten: Messwerte + Darstellung laden, speichern, löschen.
@@ -630,6 +754,18 @@ impl App {
             if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("Alle entfernen"))).clicked() {
                 self.scope_series.clear();
                 self.scope_file = None;
+                self.scope_ereignisse.clear();
+                self.scope_vergleich = None;
+            }
+            let geladen = !self.scope_running && self.scope_vergleich.is_none() && self.scope_file.as_deref().is_some_and(|f| std::path::Path::new(f).is_file());
+            if ui
+                .add_enabled(geladen, egui::Button::new(tr!("🔀 Mit zweiter Fahrt vergleichen…")))
+                .on_hover_text(tr!("Zweite Aufzeichnung laden und beide am selben markierten Ereignis (z. B. „Ruckeln“) übereinanderlegen"))
+                .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
+                    self.scope_vergleich_start(&p);
+                }
             }
             ui.separator();
             platz(ui, 140.0);
@@ -656,6 +792,26 @@ impl App {
             ui.checkbox(&mut self.scope_normalize, tr!("normiert (0–100 %)"))
                 .on_hover_text(tr!("Jede Kurve auf ihren eigenen Bereich skalieren — so lassen sich Werte mit verschiedenen Einheiten vergleichen."));
         });
+        if self.scope_running {
+            let mut merken = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("Ereignis markieren:"));
+                for t in [tr!("Ruckeln"), tr!("Warnlampe"), tr!("Lastwechsel")] {
+                    if ui.button(format!("📍 {t}")).clicked() {
+                        merken = Some(t);
+                    }
+                }
+                let feld = ui.add(egui::TextEdit::singleline(&mut self.scope_ereignis_text).desired_width(140.0).hint_text(tr!("eigener Text")));
+                let enter = feld.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button(tr!("📍 Merken")).clicked() || enter) && !self.scope_ereignis_text.trim().is_empty() {
+                    merken = Some(std::mem::take(&mut self.scope_ereignis_text));
+                }
+            });
+            if let Some(t) = merken {
+                self.scope_ereignis(&t);
+            }
+        }
+        self.ui_vergleich(ui);
         ui.horizontal_wrapped(|ui| {
             ui.toggle_value(&mut self.scope_gauges, tr!("🕓 Armaturen")).on_hover_text(tr!("Instrumente statt Grafik — Rechtsklick auf ein Instrument wählt Rundinstrument, große Zahl oder Balken"));
             ui.checkbox(&mut self.scope_alarm_on, tr!("⚠ Warnen bei Grenzwert"))
@@ -971,6 +1127,8 @@ impl App {
         let t_end = self.scope_series.iter().filter_map(|s| s.points.back().map(|p| p[0])).fold(0.0, f64::max);
         let t_start = if self.scope_window > 0.0 { t_end - self.scope_window } else { f64::NEG_INFINITY };
         let normalize = self.scope_normalize;
+        let ereignisse = self.scope_ereignisse.clone();
+        let mut y_oben = f64::NEG_INFINITY;
         let lines: Vec<egui_plot::Line> = self
             .scope_series
             .iter()
@@ -984,9 +1142,11 @@ impl App {
                     .filter(|p| p[0] >= t_start)
                     .map(|p| if normalize { [p[0], (p[1] - min) / span * 100.0] } else { *p })
                     .collect();
+                y_oben = pts.iter().map(|p| p[1]).fold(y_oben, f64::max);
                 egui_plot::Line::new(egui_plot::PlotPoints::from(pts)).name(s.label()).width(2.0_f32)
             })
             .collect();
+        let y_oben = if y_oben.is_finite() { y_oben } else { 0.0 };
         egui_plot::Plot::new("scope")
             .legend(egui_plot::Legend::default())
             .x_axis_label("t [s]")
@@ -996,8 +1156,31 @@ impl App {
                 for l in lines {
                     pui.line(l);
                 }
+                // Beschriftung am höchsten Wert (nicht an der Grafik-Oberkante: das
+                // vergrößerte bei automatischem Bereich die Achse mit jedem Bild)
+                let farbe = egui::Color32::from_rgb(170, 90, 200);
+                for (t, text) in ereignis_gruppen(&ereignisse, t_start) {
+                    pui.vline(egui_plot::VLine::new(t).color(farbe).width(1.5_f32));
+                    pui.text(egui_plot::Text::new(egui_plot::PlotPoint::new(t, y_oben), format!(" {text}")).color(farbe).anchor(egui::Align2::LEFT_BOTTOM));
+                }
             });
     }
+}
+
+/// Ereignisse zur selben Zeit (z. B. „A: Ruckeln“ und „B: Ruckeln“ nach dem Ausrichten)
+/// zu einer Beschriftung zusammenfassen; nur ab `t_start`.
+fn ereignis_gruppen(ev: &[ecu_werkbank::csvlog::Ereignis], t_start: f64) -> Vec<(f64, String)> {
+    let mut out: Vec<(f64, String)> = Vec::new();
+    for e in ev.iter().filter(|e| e.t >= t_start) {
+        match out.iter_mut().find(|(t, _)| (*t - e.t).abs() < 1e-6) {
+            Some((_, text)) => {
+                text.push_str(" / ");
+                text.push_str(&e.text);
+            }
+            None => out.push((e.t, e.text.clone())),
+        }
+    }
+    out
 }
 
 /// Text als QR-Code zeichnen (schwarz auf weiß, mit Ruhezone), Kantenlänge `groesse`.

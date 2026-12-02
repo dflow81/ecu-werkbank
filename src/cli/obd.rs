@@ -52,6 +52,10 @@ pub(super) fn obd_live(
         pids.to_vec()
     };
     let mut log = csv.map(ecu_werkbank::csvlog::CsvLog::create).transpose()?;
+    let marker = log.as_ref().and_then(|_| ecu_werkbank::csvlog::marker_von_tastatur());
+    if marker.is_some() {
+        println!("{}", tr!("Ereignis markieren: Text tippen (z. B. Ruckeln) und Enter — nur Enter = „Markierung“."));
+    }
     let mut n = 0u32;
     loop {
         let mut cols = Vec::new();
@@ -72,6 +76,9 @@ pub(super) fn obd_live(
         }
         println!("{}", shown.join("  |  "));
         if let Some(l) = log.as_mut() {
+            for e in ecu_werkbank::csvlog::marker_anhaengen(&mut cols, marker.as_ref()) {
+                println!("📍 {e}");
+            }
             l.write(&cols)?;
         }
         n += 1;

@@ -257,6 +257,19 @@ p("<b>💾 Als MDF4</b> speichert die sichtbaren Kurven als <font face='DV-M'>.m
   "Einheit. Eine CSV-Aufzeichnung wandelt <font face='DV-M'>ecu-werkbank csv-mdf fahrt.csv</font> um.")
 bild("scope", "Messen → Live-Grafik mit einem Messwertblock des Motors (Simulation).", 120)
 bild("armaturen", "Dieselben Werte als Armaturen.", 120)
+h2("Probefahrt: Ereignisse markieren und Fahrten vergleichen")
+p("Ruckelt das Auto oder geht eine Warnlampe an, drückst du während der Messung <b>📍 Ruckeln</b>, "
+  "<b>📍 Warnlampe</b>, <b>📍 Lastwechsel</b> oder schreibst einen eigenen Text. Bei eingeschalteter Handy-Anzeige "
+  "stehen dieselben Knöpfe auf dem Handy — praktisch für den Beifahrer. Grenzwert-Warnungen werden von selbst "
+  "markiert. Die Marker kommen in die CSV (Spalte „Ereignis“) und erscheinen als senkrechte Linien in der Grafik "
+  "und im PDF. Im Terminal markiert Enter (vorher Text tippen) bei <font face='DV-M'>obd-live</font> und "
+  "<font face='DV-M'>kwp-block</font> mit <font face='DV-M'>--csv</font>.")
+p("<b>🔀 Mit zweiter Fahrt vergleichen…</b> lädt zu einer geladenen Aufzeichnung eine zweite und legt beide so "
+  "übereinander, dass das gewählte Ereignis bei t = 0 liegt — z. B. „Ruckeln“ vor und nach der Reparatur. Oben "
+  "wählst du das Ereignis je Fahrt (oder den Beginn). Im Terminal: "
+  "<font face='DV-M'>csv-vergleich vorher.csv nachher.csv --ereignis Ruckeln</font> schreibt ein PDF, in dem A "
+  "und B im selben Diagramm stehen.")
+bild("vergleich", "Fahrtvergleich: zwei Simulationsfahrten, am Marker „Ruckeln“ ausgerichtet.", 120)
 h2("Live-Werte auf dem Handy (QR-Code)")
 schritte("In der Live-Grafik die gewünschten Werte starten.",
          "Haken bei <b>📱 Handy-Anzeige</b> setzen — es öffnet sich ein Fenster mit einem QR-Code.",

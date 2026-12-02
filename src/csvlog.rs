@@ -87,6 +87,72 @@ pub struct Column {
     pub soll: Option<crate::limits::Range>,
 }
 
+/// Name der Textspalte mit Ereignismarkern („Ruckeln“, „Warnlampe“ …) einer Aufzeichnung.
+pub const EREIGNIS: &str = "Ereignis";
+
+/// Trennt mehrere Marker in derselben Zeile.
+pub const EREIGNIS_TRENNER: &str = " · ";
+
+/// Ein markiertes Ereignis einer Aufzeichnung.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ereignis {
+    /// Zeit [s] wie die erste Spalte
+    pub t: f64,
+    pub text: String,
+}
+
+/// Ereignismarker über die Tastatur (Terminal-Aufzeichnung): jede eingegebene Zeile ist ein
+/// Marker, eine leere Zeile (nur Enter) heißt „Markierung“. None, wenn keine Tastatur da ist.
+pub fn marker_von_tastatur() -> Option<std::sync::mpsc::Receiver<String>> {
+    use std::io::{BufRead, IsTerminal};
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for zeile in std::io::stdin().lock().lines() {
+            let Ok(z) = zeile else { break };
+            let t = z.trim();
+            let t = if t.is_empty() { tr!("Markierung") } else { t.to_string() };
+            if tx.send(t).is_err() {
+                break;
+            }
+        }
+    });
+    Some(rx)
+}
+
+/// Bisher eingegebene Marker abholen und als Spalte [`EREIGNIS`] anhängen.
+pub fn marker_anhaengen(cols: &mut Vec<(String, String)>, marker: Option<&std::sync::mpsc::Receiver<String>>) -> Vec<String> {
+    let ev: Vec<String> = marker.map(|r| r.try_iter().collect()).unwrap_or_default();
+    cols.push((EREIGNIS.to_string(), ev.join(EREIGNIS_TRENNER)));
+    ev
+}
+
+/// Ereignismarker einer CSV-Aufzeichnung (Spalte [`EREIGNIS`]); leer, wenn es keine gibt.
+pub fn read_ereignisse(path: &Path) -> Result<Vec<Ereignis>> {
+    let text = std::fs::read_to_string(path).with_context(|| tr!("CSV lesen: {a}", a = path.display()))?;
+    Ok(ereignisse(&text))
+}
+
+/// Wie [`read_ereignisse`], aus dem Text.
+pub fn ereignisse(text: &str) -> Vec<Ereignis> {
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else { return Vec::new() };
+    let sep = if header.contains(';') { ';' } else { ',' };
+    let Some(i) = felder(header, sep).iter().position(|n| n.trim() == EREIGNIS) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in lines {
+        let f = felder(line, sep);
+        let t = f.first().map(|x| x.trim()).map(|x| if sep == ';' { x.replace(',', ".") } else { x.to_string() }).and_then(|x| x.parse::<f64>().ok());
+        let (Some(t), Some(zelle)) = (t, f.get(i)) else { continue };
+        for teil in zelle.split(EREIGNIS_TRENNER).map(str::trim).filter(|x| !x.is_empty()) {
+            out.push(Ereignis { t, text: teil.to_string() });
+        }
+    }
+    out
+}
+
 /// CSV im ecu-werkbank-Format lesen (erste Spalte Zeit; `;` + Dezimalkomma oder `,` + Punkt).
 pub fn read(path: &Path) -> Result<Vec<Column>> {
     let text = std::fs::read_to_string(path).with_context(|| tr!("CSV lesen: {a}", a = path.display()))?;
@@ -200,6 +266,22 @@ mod tests {
         assert_eq!(cols.len(), 1); // Textspalte hat keine Zahlen
         assert_eq!((cols[0].name.as_str(), cols[0].unit.as_str(), cols[0].points.len()), ("Drehzahl", "1/min", 2));
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn ereignisse_lesen() {
+        let p = std::env::temp_dir().join(format!("ecu-werkbank-test-ereignis-{}.csv", std::process::id()));
+        let mut log = CsvLog::create(&p).unwrap();
+        let c = |n: &str, v: &str| (n.to_string(), v.to_string());
+        log.write_at(0.0, &[c("Drehzahl [1/min]", "800"), c(EREIGNIS, "")]).unwrap();
+        log.write_at(1.5, &[c("Drehzahl [1/min]", "2000"), c(EREIGNIS, &format!("Ruckeln{EREIGNIS_TRENNER}Lastwechsel; stark"))]).unwrap();
+        log.write_at(2.0, &[c("Drehzahl [1/min]", "2100"), c(EREIGNIS, "")]).unwrap();
+        let cols = read(&p).unwrap();
+        let ev = read_ereignisse(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(cols.len(), 1, "Textspalte ist keine Kurve");
+        assert_eq!(ev, vec![Ereignis { t: 1.5, text: "Ruckeln".into() }, Ereignis { t: 1.5, text: "Lastwechsel; stark".into() }]);
+        assert!(ereignisse("Zeit [s];Drehzahl\n0;800\n").is_empty());
     }
 
     #[test]

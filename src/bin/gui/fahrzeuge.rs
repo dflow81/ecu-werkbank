@@ -244,7 +244,7 @@ impl App {
             return;
         };
         let path = dir.join(ecu_werkbank::vehicle::stamped("scope", "pdf"));
-        match ecu_werkbank::ablage::schreiben(&path, ecu_werkbank::chart::to_pdf("Messwert-Aufzeichnung", &meta, &cols)) {
+        match ecu_werkbank::ablage::schreiben(&path, ecu_werkbank::chart::to_pdf_mit("Messwert-Aufzeichnung", &meta, &cols, &self.scope_ereignisse)) {
             Ok(()) => {
                 self.status = tr!("Scope-PDF gespeichert: {a} ({b} Kurve(n))", a = path.display(), b = cols.len());
                 self.pdf_last = Some(path);

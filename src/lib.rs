@@ -37,6 +37,7 @@ pub mod dtc_db;
 pub mod elm327;
 pub mod favoriten;
 pub mod fehlergeruest;
+pub mod fahrtvergleich;
 pub mod fehlertexte;
 pub mod grundeinstellung;
 pub mod guide;

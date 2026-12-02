@@ -258,6 +258,18 @@ p("<b>💾 As MDF4</b> saves the visible curves as <font face='DV-M'>.mf4</font>
   "<font face='DV-M'>ecu-werkbank csv-mdf drive.csv</font> converts a CSV recording.")
 bild("scope", "Measure → Live graph with a measuring block of the engine (simulation).", 120)
 bild("armaturen", "The same values as gauges.", 120)
+h2("Test drive: mark events and compare trips")
+p("If the car judders or a warning lamp comes on, press <b>📍 Judder</b>, <b>📍 Warning lamp</b>, "
+  "<b>📍 Load change</b> during the measurement or type your own text. With the phone display switched on, the "
+  "same buttons appear on the phone — handy for the passenger. Limit warnings are marked automatically. Markers "
+  "go into the CSV (column “Ereignis”) and appear as vertical lines in the graph and in the PDF. In the terminal, "
+  "Enter (type text first) marks an event with <font face='DV-M'>obd-live</font> and "
+  "<font face='DV-M'>kwp-block</font> with <font face='DV-M'>--csv</font>.")
+p("<b>🔀 Compare with second trip…</b> loads a second recording next to the loaded one and overlays both so that "
+  "the chosen event lies at t = 0 — e.g. “Judder” before and after the repair. At the top you choose the event per "
+  "trip (or the start). In the terminal: <font face='DV-M'>csv-vergleich before.csv after.csv --ereignis Judder</font> "
+  "writes a PDF with A and B in the same chart.")
+bild("vergleich", "Trip comparison: two simulated trips, aligned at the marker “Judder”.", 120)
 h2("Live values on the phone (QR code)")
 schritte("Start the values you want in the live graph.",
          "Tick <b>📱 Phone display</b> — a window with a QR code opens.",

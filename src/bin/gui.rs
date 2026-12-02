@@ -516,6 +516,14 @@ struct App {
     scope_kwp_ch: HashMap<u8, Channel>,
     scope_csv: Option<CsvLog>,
     scope_file: Option<String>,
+    /// Ereignismarker der angezeigten Aufzeichnung (live oder aus der CSV)
+    scope_ereignisse: Vec<ecu_werkbank::csvlog::Ereignis>,
+    /// Marker, die noch in die nächste CSV-Zeile gehören
+    scope_ereignis_offen: Vec<String>,
+    /// eigener Text für einen Marker
+    scope_ereignis_text: String,
+    /// Fahrtvergleich: zwei Aufzeichnungen und die gewählten Ereignisse
+    scope_vergleich: Option<FahrtVergleich>,
     scope_gauges: bool,
     /// Name für „Als Ansicht speichern“
     ansicht_name: String,
@@ -992,6 +1000,13 @@ impl eframe::App for App {
                     None => self.scope_add_kwp_block_series(),
                 }
                 self.scope_start_stop();
+            }
+            "vergleich" => {
+                // Bildschirmfoto: Fahrtvergleich aus zwei Aufzeichnungen (VAG_CSV_A, VAG_CSV_B)
+                if let (Ok(a), Ok(b)) = (std::env::var("VAG_CSV_A"), std::env::var("VAG_CSV_B")) {
+                    self.scope_csv_laden(std::path::Path::new(&a));
+                    self.scope_vergleich_start(std::path::Path::new(&b));
+                }
             }
             "pdf" => {
                 if let Ok(out) = std::env::var("VAG_PDF_OUT") {
@@ -1592,14 +1607,28 @@ impl Series {
 
 /// CSV-Aufzeichnung als Kurven laden.
 fn read_csv_series(path: &std::path::Path) -> anyhow::Result<Vec<Series>> {
-    Ok(ecu_werkbank::csvlog::read(path)?
-        .into_iter()
+    Ok(series_aus(ecu_werkbank::csvlog::read(path)?))
+}
+
+/// Kurven einer Datei als Scope-Kurven.
+fn series_aus(cols: Vec<ecu_werkbank::csvlog::Column>) -> Vec<Series> {
+    cols.into_iter()
         .map(|c| {
             let mut s = Series::new(&c.name, &c.unit, ChanKind::File);
             s.points = c.points.into_iter().collect();
+            s.soll = c.soll;
             s
         })
-        .collect())
+        .collect()
+}
+
+/// Zwei Fahrten zum Vergleich (Scope): Kurven, Ereignisse, gewähltes Ereignis je Fahrt
+/// (None = Beginn der Aufzeichnung).
+struct FahrtVergleich {
+    a: (PathBuf, Vec<ecu_werkbank::csvlog::Column>, Vec<ecu_werkbank::csvlog::Ereignis>),
+    b: (PathBuf, Vec<ecu_werkbank::csvlog::Column>, Vec<ecu_werkbank::csvlog::Ereignis>),
+    a_wahl: Option<usize>,
+    b_wahl: Option<usize>,
 }
 
 

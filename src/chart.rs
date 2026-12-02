@@ -5,7 +5,7 @@
 //! Alles als Vektorgrafik, bleibt beim Zoomen scharf.
 
 use crate::tr;
-use crate::csvlog::Column;
+use crate::csvlog::{Column, Ereignis};
 use crate::pdf::{self, Doc, Font};
 
 const MARGIN: f32 = 50.0;
@@ -87,13 +87,20 @@ fn stats(c: &Column) -> (f64, f64, f64) {
     (min, max, avg)
 }
 
+/// „X (A)“ gefolgt von „X (B)“ mit gleicher Einheit → (X, B).
+fn paar<'a>(a: &'a Column, b: Option<&'a Column>) -> Option<(&'a str, &'a Column)> {
+    let b = b?;
+    let basis = a.name.strip_suffix(" (A)")?;
+    (b.name.strip_suffix(" (B)") == Some(basis) && a.unit == b.unit).then_some((basis, b))
+}
+
 fn label(c: &Column) -> String {
     if c.unit.is_empty() { c.name.clone() } else { format!("{} [{}]", c.name, c.unit) }
 }
 
 /// Ein Diagramm in den Rahmen (x, y unten links, w, h) zeichnen.
 #[allow(clippy::too_many_arguments)]
-fn draw_chart(doc: &mut Doc, x: f32, y: f32, w: f32, h: f32, series: &[(&Column, (f32, f32, f32))], normalize: bool, t_range: (f64, f64), y_label: &str) {
+fn draw_chart(doc: &mut Doc, x: f32, y: f32, w: f32, h: f32, series: &[(&Column, (f32, f32, f32))], normalize: bool, t_range: (f64, f64), y_label: &str, ereignisse: &[Ereignis]) {
     let (t0, t1) = t_range;
     let (vmin, vmax) = if normalize {
         (0.0, 100.0)
@@ -146,6 +153,16 @@ fn draw_chart(doc: &mut Doc, x: f32, y: f32, w: f32, h: f32, series: &[(&Column,
         }
     }
 
+    // Ereignisse: senkrechte Linie mit Nummer (Liste auf Seite 1)
+    for (n, e) in ereignisse.iter().enumerate() {
+        if e.t < t0 - 1e-9 || e.t > t1 + 1e-9 {
+            continue;
+        }
+        let px = sx(e.t);
+        doc.polyline(&[(px, y), (px, y + h)], 0.9, EREIGNIS_FARBE);
+        doc.text_rgb(px + 2.0, y + h - 9.0, 7.0, Font::Bold, &format!("{}", n + 1), EREIGNIS_FARBE);
+    }
+
     // Kurven
     for (c, rgb) in series {
         let (mi, ma, _) = stats(c);
@@ -161,8 +178,16 @@ fn draw_chart(doc: &mut Doc, x: f32, y: f32, w: f32, h: f32, series: &[(&Column,
     }
 }
 
+/// Farbe der Ereignis-Linien.
+const EREIGNIS_FARBE: (f32, f32, f32) = (0.55, 0.20, 0.65);
+
 /// PDF mit allen Kurven erstellen.
 pub fn to_pdf(title: &str, meta: &Meta, cols: &[Column]) -> Vec<u8> {
+    to_pdf_mit(title, meta, cols, &[])
+}
+
+/// Wie [`to_pdf`], dazu markierte Ereignisse (Liste und Linien in jedem Diagramm).
+pub fn to_pdf_mit(title: &str, meta: &Meta, cols: &[Column], ereignisse: &[Ereignis]) -> Vec<u8> {
     let mut doc = Doc::new();
     doc.new_page();
     let farben = pdf::farben();
@@ -197,7 +222,9 @@ pub fn to_pdf(title: &str, meta: &Meta, cols: &[Column]) -> Vec<u8> {
             y = pdf::A4_H - MARGIN;
         }
         let (mi, ma, av) = stats(c);
-        doc.rect(cx[0], y - 1.0, 10.0, 6.0, color(i));
+        // Fahrtvergleich: A immer blau, B immer orange (wie in den Diagrammen)
+        let farbe = if c.name.ends_with(" (A)") { color(0) } else if c.name.ends_with(" (B)") { color(1) } else { color(i) };
+        doc.rect(cx[0], y - 1.0, 10.0, 6.0, farbe);
         doc.text(cx[1], y, 9.5, Font::Regular, &label(c));
         doc.text(cx[2], y, 9.5, Font::Regular, &fmt(mi));
         doc.text(cx[3], y, 9.5, Font::Regular, &fmt(ma));
@@ -211,10 +238,28 @@ pub fn to_pdf(title: &str, meta: &Meta, cols: &[Column]) -> Vec<u8> {
         y -= 14.0;
     }
 
+    if !ereignisse.is_empty() {
+        y -= 10.0;
+        doc.text_rgb(MARGIN, y, 11.0, Font::Bold, crate::trs!("Ereignisse"), accent);
+        y -= 15.0;
+        for (n, e) in ereignisse.iter().enumerate() {
+            if y < 80.0 {
+                doc.new_page();
+                y = pdf::A4_H - MARGIN;
+            }
+            doc.text_rgb(MARGIN, y, 9.5, Font::Bold, &format!("{}", n + 1), EREIGNIS_FARBE);
+            doc.text(MARGIN + 18.0, y, 9.5, Font::Regular, &format!("{} s", fmt(e.t)));
+            doc.text(MARGIN + 80.0, y, 9.5, Font::Regular, &crate::report::clip(&e.text, 400.0, 9.5));
+            y -= 13.0;
+        }
+    }
+
     let chart_w = pdf::A4_W - 2.0 * MARGIN - 30.0;
     let chart_x = MARGIN + 30.0;
-    // Übersicht (normiert), wenn mehrere Kurven
-    if cols.len() > 1 {
+    // Übersicht (normiert), wenn mehrere Kurven — nicht beim Fahrtvergleich (dort zeigen
+    // die Diagramme A und B übereinander, eine bunte Übersicht passte nicht zu den Farben)
+    let vergleich = cols.iter().any(|c| c.name.ends_with(" (A)"));
+    if cols.len() > 1 && !vergleich {
         let h = 200.0;
         if y - h - 60.0 < 50.0 {
             doc.new_page();
@@ -224,19 +269,31 @@ pub fn to_pdf(title: &str, meta: &Meta, cols: &[Column]) -> Vec<u8> {
         doc.text_rgb(MARGIN, y, 13.0, Font::Bold, crate::trs!("Übersicht (normiert, je Kurve 0–100 %)"), accent);
         y -= 20.0 + h;
         let series: Vec<(&Column, (f32, f32, f32))> = cols.iter().enumerate().map(|(i, c)| (c, color(i))).collect();
-        draw_chart(&mut doc, chart_x, y, chart_w, h, &series, true, (t0, t1), "");
+        draw_chart(&mut doc, chart_x, y, chart_w, h, &series, true, (t0, t1), "", ereignisse);
         y -= 34.0;
     }
 
-    // Einzeldiagramme
+    // Einzeldiagramme — ein Paar „X (A)“/„X (B)“ (Fahrtvergleich) teilt sich eines
     let h = 150.0;
-    for (i, c) in cols.iter().enumerate() {
+    let mut i = 0;
+    while i < cols.len() {
         if y - h - 40.0 < 50.0 {
             doc.new_page();
             y = pdf::A4_H - MARGIN - 10.0;
         }
         y -= h + 14.0;
-        draw_chart(&mut doc, chart_x, y, chart_w, h, &[(c, color(i))], false, (t0, t1), &label(c));
+        let c = &cols[i];
+        match paar(c, cols.get(i + 1)) {
+            Some((basis, b)) => {
+                let titel = tr!("{a} — A blau, B orange", a = if c.unit.is_empty() { basis.to_string() } else { format!("{basis} [{}]", c.unit) });
+                draw_chart(&mut doc, chart_x, y, chart_w, h, &[(c, color(0)), (b, color(1))], false, (t0, t1), &titel, ereignisse);
+                i += 2;
+            }
+            None => {
+                draw_chart(&mut doc, chart_x, y, chart_w, h, &[(c, color(i))], false, (t0, t1), &label(c), ereignisse);
+                i += 1;
+            }
+        }
         y -= 32.0;
     }
 
@@ -281,5 +338,13 @@ mod tests {
         let pdf = to_pdf("Messwerte", &vec![("Fahrzeug".into(), "B-XY-123".into())], &cols);
         assert!(pdf.starts_with(b"%PDF"));
         assert!(String::from_utf8_lossy(&pdf).matches("/Type /Page ").count() >= 2);
+    }
+
+    #[test]
+    fn pdf_mit_ereignissen() {
+        let c = Column { name: "Drehzahl".into(), unit: "1/min".into(), points: (0..100).map(|i| [i as f64, 800.0 + i as f64]).collect(), soll: None };
+        let ev = vec![Ereignis { t: 12.5, text: "Ruckeln".into() }, Ereignis { t: 500.0, text: "außerhalb".into() }];
+        let pdf = to_pdf_mit("Fahrt", &Meta::new(), &[c], &ev);
+        assert!(pdf.starts_with(b"%PDF"));
     }
 }
