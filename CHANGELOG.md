@@ -10,6 +10,10 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   „🔁 Offene erneut prüfen“ fragt nur die offenen Geräte erneut ab und ergänzt den gespeicherten Scan (mit neuem
   PDF) — nur am selben Auto, die Fahrgestellnummer wird vorher geprüft.
 - Simulation: `--demo-muster "aus=0x03"` lässt ein Steuergerät gar nicht antworten.
+- **Anonym teilen:** Scan, Protokoll oder CSV als Text für Forum oder Support — ohne laufende Nummer der
+  Fahrgestellnummer, Kennzeichen, Notizen, Seriennummern/Wegfahrsperren-Nummern, Werkstattdaten, E-Mail-Adressen
+  und Benutzernamen in Pfaden. Mit Vorschau, was ersetzt wird. GUI Historie → „🕶 Anonym teilen …“,
+  Terminal `anonym [Datei] [--vorschau] [--out …]`.
 - **Sicherung ansehen:** vor dem Einspielen zeigen, was im Archiv steckt (je Fahrzeug neu / gleich / anders,
   eigene Texte, Labels, Datenquellen). Einzelne Fahrzeuge gezielt einspielen oder lesbar in einen eigenen Ordner
   legen — GUI „🔍 Sicherung ansehen …“, Terminal `datensicherung-inhalt` und

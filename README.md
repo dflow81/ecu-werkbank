@@ -808,6 +808,20 @@ einmal da war (**wiederkehrend**). Das steht auch im PDF.
 In der GUI: **Fahrzeug → Historie & Trends** — oben Kilometer- und Fehlerverlauf, darunter
 zwei Scans wählen, Unterschiede sehen, als PDF speichern.
 
+**Anonym teilen (Forum, Support):** „🕶 Anonym teilen …“ unter dem gewählten Scan bzw.
+`ecu-werkbank anonym` macht daraus einen Text ohne private Daten. Ersetzt werden die laufende
+Nummer der Fahrgestellnummer (Hersteller, Modell und Baujahr bleiben), Kennzeichen (auch als
+„M-AB-123“), Notizen, Seriennummern und Wegfahrsperren-Nummern, Werkstattdaten aus dem
+Firmenkopf, E-Mail-Adressen und Benutzernamen in Pfaden. Teilenummern, Fehlercodes, Messwerte
+und km bleiben. Vorher steht da, was ersetzt wird; das Original bleibt unverändert.
+Protokolle, CSV-Aufzeichnungen und Text-Berichte gehen genauso, PDFs nicht.
+
+```bash
+./target/release/ecu-werkbank -f "B XY 123" anonym --vorschau        # nur zeigen, was ersetzt würde
+./target/release/ecu-werkbank -f "B XY 123" anonym --out scan-anonym.txt
+./target/release/ecu-werkbank anonym testlauf.txt --out testlauf-anonym.txt
+```
+
 ## Komplett-Sicherung für den Notfall (Ersatzteil-Pass)
 
 Für den Fall, dass ein Steuergerät kaputtgeht: **ein Klick sichert alles, was

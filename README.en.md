@@ -793,6 +793,20 @@ was there before (**recurring**). This is also in the PDF.
 In the GUI: **Vehicle → History & trends** — at the top mileage and fault history, below
 choose two scans, see the differences, save as PDF.
 
+**Share anonymously (forum, support):** “🕶 Share anonymously …” below the selected scan or
+`ecu-werkbank anonym` turns it into a text without private data. Replaced are the serial part
+of the VIN (make, model and model year stay), licence plates (also written as “M-AB-123”),
+notes, serial and immobilizer numbers, workshop data from the company header, e-mail
+addresses and user names in paths. Part numbers, fault codes, measured values and mileage
+stay. You see beforehand what will be replaced; the original stays unchanged. Logs, CSV
+recordings and text reports work the same way, PDFs do not.
+
+```bash
+./target/release/ecu-werkbank -f "B XY 123" anonym --vorschau        # only show what would be replaced
+./target/release/ecu-werkbank -f "B XY 123" anonym --out scan-anonym.txt
+./target/release/ecu-werkbank anonym testlauf.txt --out testlauf-anonym.txt
+```
+
 ## Complete backup for emergencies (spare part pass)
 
 In case a control unit breaks: **one click backs up everything you need for the

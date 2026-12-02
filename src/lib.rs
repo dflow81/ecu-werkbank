@@ -4,6 +4,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod akte;
+pub mod anonym;
 pub mod can;
 pub mod anpassung;
 pub mod autoerkennung;

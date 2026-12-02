@@ -1351,6 +1351,21 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Scan oder Textdatei anonymisiert ausgeben (für Forum/Support): Fahrgestellnummer (laufende
+    /// Nummer), Kennzeichen, Notizen, Seriennummern, Werkstattdaten und Benutzernamen in Pfaden werden ersetzt
+    Anonym {
+        /// Textdatei (Protokoll, CSV, Text-Bericht); ohne: neuester Scan des Fahrzeugs
+        datei: Option<PathBuf>,
+        /// Scan aus der Historie (Datei aus `history`) statt des neuesten
+        #[arg(long, conflicts_with = "datei")]
+        scan: Option<PathBuf>,
+        /// in diese Datei schreiben (sonst auf den Bildschirm)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// nur zeigen, was ersetzt würde
+        #[arg(long)]
+        vorschau: bool,
+    },
     /// Zwei Aufzeichnungen am selben markierten Ereignis ausrichten und als PDF übereinanderlegen
     CsvVergleich {
         /// erste Fahrt (A), z. B. vor der Reparatur
@@ -2536,6 +2551,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::CsvPdf { file, out } => csv_pdf(&file, out.as_deref(), cli.fahrzeug.as_deref()),
+        Command::Anonym { datei, scan, out, vorschau } => anonym(datei.as_deref(), scan.as_deref(), out.as_deref(), vorschau, cli.fahrzeug.as_deref()),
         Command::CsvVergleich { a, b, ereignis, out } => csv_vergleich(&a, &b, &ereignis, out.as_deref()),
         Command::CsvMdf { file, out } => {
             let cols = ecu_werkbank::csvlog::read(&file)?;
@@ -2846,6 +2862,46 @@ fn csv_pdf(file: &std::path::Path, out: Option<&std::path::Path>, fahrzeug: Opti
 }
 
 /// Zwei Aufzeichnungen am selben Ereignis ausrichten und als PDF übereinanderlegen.
+fn anonym(datei: Option<&std::path::Path>, scan: Option<&std::path::Path>, out: Option<&std::path::Path>, vorschau: bool, fahrzeug: Option<&str>) -> Result<()> {
+    use ecu_werkbank::{anonym, history};
+    let b = anonym::bekannt();
+    let e = match (datei, scan) {
+        (Some(d), _) => anonym::datei(d, &b)?,
+        (None, Some(s)) => anonym::scan(&history::load(s)?, &b),
+        (None, None) => {
+            let key = match active_vehicle(fahrzeug)? {
+                Some(k) => k,
+                None => match history::vehicles().as_slice() {
+                    [(v, _, _)] => v.key.clone(),
+                    [] => anyhow::bail!(tr!("Noch keine Scans in der Historie.")),
+                    _ => anyhow::bail!(tr!("Mehrere Fahrzeuge — bitte --fahrzeug angeben (siehe `ecu-werkbank history`).")),
+                },
+            };
+            let (_, r) = history::letzter(&key).ok_or_else(|| anyhow::anyhow!(tr!("Für {key} gibt es noch keinen Scan.", key = key)))?;
+            anonym::scan(&r, &b)
+        }
+    };
+    // Vorschau mit den Originalen nur auf den Fehlerkanal, nie in die Ausgabe
+    eprintln!("{}", tr!("Ersetzt:"));
+    for z in e.vorschau() {
+        eprintln!("  {z}");
+    }
+    if vorschau {
+        return Ok(());
+    }
+    match out {
+        Some(o) => {
+            if datei.is_some_and(|d| d == o) {
+                anyhow::bail!(tr!("Bitte eine andere Ausgabe-Datei wählen — das Original bleibt unverändert."));
+            }
+            ecu_werkbank::ablage::schreiben(o, &e.text)?;
+            eprintln!("{}", tr!("Anonymisiert gespeichert: {a} — bitte vor dem Weitergeben noch einmal durchlesen.", a = o.display()));
+        }
+        None => print!("{}", e.text),
+    }
+    Ok(())
+}
+
 fn csv_vergleich(a: &std::path::Path, b: &std::path::Path, ereignis: &str, out: Option<&std::path::Path>) -> Result<()> {
     use ecu_werkbank::{csvlog, fahrtvergleich};
     let (ca, ea) = (csvlog::read(a)?, csvlog::read_ereignisse(a)?);

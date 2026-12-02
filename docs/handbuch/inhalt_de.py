@@ -409,6 +409,11 @@ p("Unter dem gewählten Scan steht seine <b>Abdeckung</b>: wie viele Steuergerä
   "<b>🔁 Offene erneut prüfen</b> fragt nur diese Geräte noch einmal ab und ergänzt den Scan; dazu entsteht ein "
   "neues PDF. Vorher prüft ECUWerkbank die Fahrgestellnummer — an einem anderen Auto wird nichts ergänzt. "
   "Im Terminal: <font face='DV-M'>report --nachholen</font>.")
+p("<b>🕶 Anonym teilen</b> macht aus dem Scan einen Text für Forum oder Support: Die laufende Nummer der "
+  "Fahrgestellnummer, Kennzeichen, Notizen, Seriennummern, Werkstattdaten und Benutzernamen in Pfaden werden "
+  "ersetzt; Teilenummern, Fehlercodes und Messwerte bleiben. Das Fenster zeigt vorher, was ersetzt wird. "
+  "<b>Andere Textdatei</b> bereinigt genauso ein Protokoll oder eine CSV-Aufzeichnung. "
+  "Im Terminal: <font face='DV-M'>anonym</font>.")
 h2("Softwarestände und Codier-Sicherung")
 p("<b>Softwarestände</b> listet Teilenummer, Software- und Hardwarestand jedes Steuergeräts und vergleicht mit "
   "dem letzten Mal — so siehst du, ob in der Werkstatt etwas getauscht oder neu programmiert wurde.")

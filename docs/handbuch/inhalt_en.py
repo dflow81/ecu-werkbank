@@ -408,6 +408,11 @@ p("Below the selected scan you see its <b>coverage</b>: how many control units w
   "was not readable and which known control units did not respond at all. <b>🔁 Check open ones again</b> queries "
   "only those units again and completes the scan; a new PDF is created. ECUWerkbank checks the VIN first — on a "
   "different car nothing is completed. In the terminal: <font face='DV-M'>report --nachholen</font>.")
+p("<b>🕶 Share anonymously</b> turns the scan into a text for a forum or support: the serial part of the VIN, "
+  "licence plates, notes, serial numbers, workshop data and user names in paths are replaced; part numbers, "
+  "fault codes and measured values stay. The window shows beforehand what will be replaced. "
+  "<b>Other text file</b> cleans up a log or a CSV recording the same way. "
+  "In the terminal: <font face='DV-M'>anonym</font>.")
 h2("Software versions and coding backup")
 p("<b>Software versions</b> lists part number, software and hardware version of every control unit and compares "
   "with last time — so you see whether something was replaced or reprogrammed at the workshop.")

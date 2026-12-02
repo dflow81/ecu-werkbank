@@ -801,6 +801,18 @@ mod tests {
     }
 
     #[test]
+    fn anonym_fenster() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        let b = ecu_werkbank::anonym::Bekannt { kennzeichen: vec!["M AB 123".into()], ..Default::default() };
+        let e = ecu_werkbank::anonym::text("Kennzeichen M-AB-123\nVIN WVWZZZ1KZAM000999\n", &b);
+        assert!(!e.text.contains("000999") && !e.text.contains("M-AB-123"), "{}", e.text);
+        app.anonym = Some(("Test".into(), "t.txt".into(), e));
+        let _ = ctx.run(Default::default(), |ctx| app.ui_anonym(ctx));
+        assert!(app.anonym.is_some(), "Fenster bleibt offen");
+    }
+
+    #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};
         let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());

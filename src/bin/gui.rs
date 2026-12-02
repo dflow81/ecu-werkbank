@@ -527,6 +527,8 @@ struct App {
     scope_ereignis_text: String,
     /// Fahrtvergleich: zwei Aufzeichnungen und die gewählten Ereignisse
     scope_vergleich: Option<FahrtVergleich>,
+    /// Anonymisierter Export: (Titel, Vorschlag für den Dateinamen, Ergebnis)
+    anonym: Option<(String, String, ecu_werkbank::anonym::Ergebnis)>,
     scope_gauges: bool,
     /// Name für „Als Ansicht speichern“
     ansicht_name: String,
@@ -864,6 +866,14 @@ impl eframe::App for App {
                 self.dbs_eigene_texte_oeffnen("messwert");
             }
             "historie" => self.hist_refresh(),
+            "anonym" => {
+                // Bildschirmfoto: neuester Scan anonymisiert
+                self.hist_refresh();
+                if let Some((_, r)) = self.hist_scans.last() {
+                    let e = ecu_werkbank::anonym::scan(r, &ecu_werkbank::anonym::bekannt());
+                    self.anonym = Some((tr!("Scan vom {a}", a = r.created), "scan-anonym.txt".into(), e));
+                }
+            }
             "blockscan" => {
                 self.tp_addr = "0x01".into();
                 if let Ok(v) = kwp::blockscan(&self.backend(), 0x01, 1, 255, |_| {}) {

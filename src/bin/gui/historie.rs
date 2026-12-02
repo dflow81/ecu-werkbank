@@ -53,6 +53,7 @@ impl App {
 
     pub(super) fn ui_historie(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::history;
+        self.ui_anonym(&ui.ctx().clone());
         ui.heading(tr!("Fahrzeug-Historie"));
         ui.label(tr!("Jedes Fehler-PDF speichert den Scan automatisch im Fahrzeugordner. Zwei Scans wählen, darunter stehen die Unterschiede."));
         ui.horizontal_wrapped(|ui| {
@@ -183,6 +184,14 @@ impl App {
                         .on_hover_text(tr!("Fragt nur die offenen Steuergeräte erneut ab und ergänzt diesen Scan. Nur am selben Auto (Fahrgestellnummer wird geprüft)."))
                         .clicked();
                 }
+                if ui
+                    .button(tr!("🕶 Anonym teilen …"))
+                    .on_hover_text(tr!("Diesen Scan als Text ohne Fahrgestellnummer, Kennzeichen, Notizen und Seriennummern — für Forum oder Support. Mit Vorschau."))
+                    .clicked()
+                {
+                    let e = ecu_werkbank::anonym::scan(r, &ecu_werkbank::anonym::bekannt());
+                    self.anonym = Some((tr!("Scan vom {a}", a = r.created), "scan-anonym.txt".into(), e));
+                }
             });
             for (t, z) in r.abdeckung().into_iter().filter(|(_, z)| *z != ecu_werkbank::report::Abdeckung::Gelesen) {
                 ui.weak(format!("   {}  —  {}", t.trim(), z.text()));
@@ -256,5 +265,75 @@ impl App {
                 }
             }
         });
+    }
+}
+
+impl App {
+    /// Fenster „Anonym teilen“: was ersetzt wurde, der fertige Text, Kopieren/Speichern.
+    pub(super) fn ui_anonym(&mut self, ctx: &egui::Context) {
+        let Some((titel, dateiname, e)) = &self.anonym else { return };
+        let mut offen = true;
+        let mut andere = false;
+        let mut meldung = None;
+        egui::Window::new(tr!("🕶 Anonym teilen"))
+            .open(&mut offen)
+            .default_width(640.0)
+            .default_height(560.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.strong(titel);
+                ui.label(tr!("Für Forum oder Support: Fahrgestellnummer (laufende Nummer), Kennzeichen, Notizen, Seriennummern, Werkstattdaten und Benutzernamen in Pfaden werden ersetzt. Teilenummern, Fehlercodes, Messwerte und km bleiben."));
+                ui.add_space(4.0);
+                ui.strong(tr!("Ersetzt wird:"));
+                for z in e.vorschau() {
+                    ui.label(format!("  {z}"));
+                }
+                ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Bitte vor dem Weitergeben selbst durchlesen — Namen oder Telefonnummern in freiem Text erkennt das Programm nicht immer."));
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&e.text).monospace().size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr!("📋 Kopieren")).clicked() {
+                        ui.output_mut(|o| o.copied_text = e.text.clone());
+                        meldung = Some(tr!("Anonymisierter Text in der Zwischenablage."));
+                    }
+                    if ui.button(tr!("💾 Speichern …")).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Textdateien"), &["txt"]).set_file_name(dateiname).save_file() {
+                            meldung = Some(match std::fs::write(&p, &e.text) {
+                                Ok(()) => tr!("Anonymisiert gespeichert: {a} — bitte vor dem Weitergeben noch einmal durchlesen.", a = p.display()),
+                                Err(err) => format!("{err:#}"),
+                            });
+                        }
+                    }
+                    if ui
+                        .button(tr!("📄 Andere Textdatei …"))
+                        .on_hover_text(tr!("Ein Protokoll, eine CSV-Aufzeichnung oder einen Text-Bericht genauso bereinigen."))
+                        .clicked()
+                    {
+                        andere = true;
+                    }
+                });
+            });
+        if andere {
+            if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Textdateien"), &["txt", "csv", "log", "asc", "toml", "json"]).pick_file() {
+                match ecu_werkbank::anonym::datei(&p, &ecu_werkbank::anonym::bekannt()) {
+                    Ok(e) => {
+                        let stamm = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                        let endung = p.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "txt".into());
+                        let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                        self.anonym = Some((name, format!("{stamm}-anonym.{endung}"), e));
+                    }
+                    Err(err) => meldung = Some(format!("{err:#}")),
+                }
+            }
+        }
+        if let Some(m) = meldung {
+            self.status = m;
+        }
+        if !offen {
+            self.anonym = None;
+        }
     }
 }
