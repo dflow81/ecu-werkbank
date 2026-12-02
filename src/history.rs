@@ -329,7 +329,7 @@ pub struct Diff {
 
 impl Diff {
     pub fn is_empty(&self) -> bool {
-        self.new.is_empty() && self.gone.is_empty() && self.still.is_empty()
+        self.new.is_empty() && self.gone.is_empty() && self.still.is_empty() && self.ungeprueft.is_empty()
     }
 }
 
@@ -347,10 +347,11 @@ impl Comparison {
         if self.diff.is_empty() {
             s += "  keine Fehler – weder damals noch heute\n";
         }
-        for (label, items) in [("NEU", &self.diff.new), ("BEHOBEN", &self.diff.gone), ("weiterhin", &self.diff.still)] {
+        for (label, items) in [("NEU", &self.diff.new), ("BEHOBEN", &self.diff.gone), ("weiterhin", &self.diff.still), ("UNGEPRÜFT", &self.diff.ungeprueft)] {
             for it in items {
                 let rec = if it.recurring { "  (wiederkehrend)" } else { "" };
-                s += &format!("  {label:<9} {}  {}  [{}]{rec}\n", it.code, it.text, it.module);
+                let nicht = if std::ptr::eq(items, &self.diff.ungeprueft) { "  (Steuergerät nicht lesbar)" } else { "" };
+                s += &format!("  {label:<9} {}  {}  [{}]{rec}{nicht}\n", it.code, it.text, it.module);
             }
         }
         s
@@ -534,6 +535,14 @@ mod tests {
         assert_ne!(a, c);
         assert_eq!(crate::backup::load(&a).unwrap().created, "A");
         assert_eq!(crate::backup::load(&c).unwrap().created, "B");
+        // Anpassungs- und Softwarestand-Sicherungen ebenso
+        let a = |n: &str| crate::anpassung::Sicherung { created: n.into(), timestamp: 1_800_000_000, vehicle: "TEST-ZS".into(), geraete: vec![], notiz: String::new() };
+        let (x, y) = (crate::anpassung::speichern(&a("A")).unwrap(), crate::anpassung::speichern(&a("B")).unwrap());
+        assert_ne!(x, y);
+        assert_eq!(crate::anpassung::liste("TEST-ZS").iter().map(|(_, s)| s.created.as_str()).collect::<Vec<_>>(), ["B", "A"], "neueste zuerst");
+        let st = |n: &str| crate::swinfo::Stand { created: n.into(), timestamp: 1_800_000_000, vin: None, module: vec![] };
+        assert_ne!(crate::swinfo::save("TEST-ZS", &st("A")).unwrap(), crate::swinfo::save("TEST-ZS", &st("B")).unwrap());
+        assert_eq!(crate::swinfo::list("TEST-ZS").iter().map(|s| s.created.as_str()).collect::<Vec<_>>(), ["A", "B"], "älteste zuerst");
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&d);
     }

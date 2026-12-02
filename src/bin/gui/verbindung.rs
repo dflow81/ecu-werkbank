@@ -359,6 +359,7 @@ impl App {
     pub(super) fn rp_verwerfen(&mut self) {
         self.rp_before = None;
         self.rp_confirm_clear = false;
+        self.rp_ohne_vin = false;
         self.rp_cleared.clear();
     }
 
@@ -392,7 +393,7 @@ impl App {
                     self.status = tr!("Vorher-Stand gesichert: {a} Fehler ({b}).", a = r.total_dtcs(), b = p.display());
                     if r.vin.as_deref().and_then(ecu_werkbank::bindung::gueltige_vin).is_none() {
                         // ohne VIN gibt es später weder Löschen noch Vergleich — gleich sagen, nicht erst nach der Reparatur
-                        self.status.push_str(&tr!(" Achtung: keine lesbare Fahrgestellnummer — Löschen und Reparaturbericht sind gesperrt. Zündung an und Schritt 1 wiederholen."));
+                        self.status.push_str(&tr!(" Achtung: keine lesbare Fahrgestellnummer — Löschen ist gesperrt, der Bericht nur mit Haken „ohne VIN“. Besser: Zündung an und Schritt 1 wiederholen."));
                     }
                     self.rp_before = Some(r);
                     self.rp_cleared.clear();
@@ -405,11 +406,15 @@ impl App {
             self.status = tr!("Reparatur-Modus: kein Vorher-Stand — bitte zuerst Schritt 1.");
             return;
         };
-        // gehört der Nachher-Scan zum selben Auto?
-        if let Err(e) = ecu_werkbank::repair::gehoert_zusammen(&before, &r) {
-            self.status = tr!("Reparatur-Modus: {e}", e = format!("{e:#}"));
-            return;
-        }
+        // gehört der Nachher-Scan zum selben Auto? (Haken „ohne VIN“ gilt nur einmal)
+        let ohne_vin = std::mem::take(&mut self.rp_ohne_vin);
+        let zuordnung = match ecu_werkbank::repair::zuordnen(&before, &r, ohne_vin) {
+            Ok(z) => z,
+            Err(e) => {
+                self.status = tr!("Reparatur-Modus: {e}", e = format!("{e:#}"));
+                return;
+            }
+        };
         r.reparatur = self.rp_arbeiten.trim().to_string();
         r.comparison = ecu_werkbank::history::compare_with_previous(&r);
         if let Err(e) = ecu_werkbank::history::save(&r) {
@@ -428,7 +433,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &self.rp_arbeiten, &readiness)) {
+        if let Err(e) = ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::repair::bericht_pdf(&before, &r, &self.rp_arbeiten, &readiness, zuordnung)) {
             self.status = tr!("Reparaturbericht nicht gespeichert ({a}): {e}", a = p.display(), e = e);
             return;
         }
@@ -612,6 +617,8 @@ impl App {
                 if ui.add_enabled(!busy, egui::Button::new(tr!("5. Nachher prüfen » Reparaturbericht"))).clicked() {
                     self.rp_scan(2);
                 }
+                ui.checkbox(&mut self.rp_ohne_vin, tr!("ohne VIN"))
+                    .on_hover_text(tr!("Nur wenn sicher dasselbe Auto: Bericht auch ohne lesbare Fahrgestellnummer, im PDF als „nicht bestätigt“ gekennzeichnet. Gilt für einen Versuch. Löschen bleibt gesperrt."));
             });
             for (m, r) in &self.rp_cleared {
                 ui.weak(format!("  {m}: {}", match r { Ok(()) => tr!("gelöscht").to_string(), Err(e) => e.clone() }));

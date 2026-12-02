@@ -620,6 +620,7 @@ suitable fields.
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 report            # state before …
 ./target/release/ecu-werkbank -i can0 fehler-loeschen --ja            # … repair, clear, test drive …
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht --arbeiten "Ignition coil cyl. 3 replaced"
+#   VIN not readable but certainly the same car: --ohne-vin (PDF: “not confirmed”)
 ./target/release/ecu-werkbank -i can0 verbindung                      # check adapter/bitrate/control units
 ./target/release/ecu-werkbank lernen mit-aktion.log --vergleich ohne-aktion.log --out gelernt.toml
 ./target/release/ecu-werkbank -t demo --demo-muster "kauf=manipuliert" kaufcheck   # demo: manipulated car

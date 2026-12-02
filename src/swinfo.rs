@@ -220,8 +220,8 @@ pub fn save(vehicle: &str, s: &Stand) -> Result<std::path::PathBuf> {
     let dir = crate::vehicle::dir(vehicle).join("software");
     std::fs::create_dir_all(&dir)?;
     let p = dir.join(format!("{}.toml", s.timestamp));
-    crate::ablage::schreiben(&p, toml::to_string(s)?).with_context(|| tr!("Schreiben: {a}", a = p.display()))?;
-    Ok(p)
+    // gleicher Zeitstempel: nie überschreiben (`-2`, `-3` …)
+    crate::ablage::neu_anlegen(&p, toml::to_string(s)?).with_context(|| tr!("Schreiben: {a}", a = p.display()))
 }
 
 /// Alle gespeicherten Stände eines Fahrzeugs, älteste zuerst.
@@ -235,13 +235,13 @@ pub fn teilenummer_fuer(vehicle: &str, geraet: u16) -> Option<String> {
 
 pub fn list(vehicle: &str) -> Vec<Stand> {
     let dir = crate::vehicle::dir(vehicle).join("software");
-    let mut v: Vec<Stand> = crate::ablage::liste(&dir)
+    let mut v: Vec<(u32, Stand)> = crate::ablage::liste(&dir)
         .into_iter()
-        .filter_map(|p| crate::ablage::lesen(p).ok())
-        .filter_map(|t| toml::from_str(&t).ok())
+        .filter_map(|p| crate::ablage::lesen(&p).ok().and_then(|t| toml::from_str(&t).ok()).map(|s| (crate::ablage::folge(&p), s)))
         .collect();
-    v.sort_by_key(|s| s.timestamp);
-    v
+    // gleicher Zeitstempel: in der Reihenfolge des Speicherns
+    v.sort_by_key(|(n, s)| (s.timestamp, *n));
+    v.into_iter().map(|(_, s)| s).collect()
 }
 
 /// Unterschiede alt → neu: (Steuergerät, Beschreibung).

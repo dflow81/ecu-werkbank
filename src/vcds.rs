@@ -391,7 +391,11 @@ pub fn importieren(pfad: &std::path::Path) -> Result<Ergebnis> {
         }
     }
     let scan = als_scan(&p, &v.key);
-    let schon_da = crate::ablage::existiert(crate::history::history_dir(&v.key).join(format!("{}.toml", scan.timestamp)));
+    // schon im Verlauf = derselbe Scan (Zeitstempel, VIN, Steuergeräte), egal
+    // unter welchem Namen (`1700.toml`, `1700-2.toml` …). Ein eigener Scan aus
+    // derselben Sekunde blockiert den Import nicht.
+    let inhalt = |r: &crate::report::ScanReport| serde_json::to_value(&r.modules).ok();
+    let schon_da = crate::history::list(&v.key).iter().any(|(_, s)| s.timestamp == scan.timestamp && s.vin == scan.vin && inhalt(s) == inhalt(&scan));
     if !schon_da {
         crate::history::save(&scan)?;
     }
@@ -522,6 +526,15 @@ Kein Fehlercode gefunden.\r
         // zweimal importieren: kein doppelter Scan
         assert!(!importieren(&datei).unwrap().neu_im_verlauf);
         assert_eq!(crate::history::list(&v.key).len(), 1);
+        // eigener Scan in derselben Sekunde unter dem einfachen Namen: Import
+        // kommt trotzdem (als `-2`), ein weiterer Import erkennt ihn wieder
+        let (pfad, importiert) = crate::history::list(&v.key).remove(0);
+        crate::ablage::entfernen(&pfad).unwrap();
+        let eigen = crate::history::save(&crate::report::ScanReport { note: "eigener".into(), modules: vec![], ..importiert.clone() }).unwrap();
+        assert_eq!(eigen, pfad);
+        assert!(importieren(&datei).unwrap().neu_im_verlauf);
+        assert!(!importieren(&datei).unwrap().neu_im_verlauf, "Import unter `-2` wird erkannt");
+        assert_eq!(crate::history::list(&v.key).len(), 2);
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&dir);
     }

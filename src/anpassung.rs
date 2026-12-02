@@ -202,8 +202,8 @@ pub fn speichern(s: &Sicherung) -> Result<PathBuf> {
     let d = ordner(&s.vehicle);
     std::fs::create_dir_all(&d).with_context(|| tr!("Ordner anlegen: {a}", a = d.display()))?;
     let p = d.join(format!("{}.toml", s.timestamp));
-    crate::ablage::schreiben(&p, toml::to_string(s)?).with_context(|| tr!("Schreiben: {a}", a = p.display()))?;
-    Ok(p)
+    // gleicher Zeitstempel: nie überschreiben (`-2`, `-3` …)
+    crate::ablage::neu_anlegen(&p, toml::to_string(s)?).with_context(|| tr!("Schreiben: {a}", a = p.display()))
 }
 
 pub fn laden(p: &Path) -> Result<Sicherung> {
@@ -218,7 +218,7 @@ pub fn liste(vehicle: &str) -> Vec<(PathBuf, Sicherung)> {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .filter_map(|p| laden(&p).ok().map(|s| (p, s)))
         .collect();
-    v.sort_by_key(|(_, s)| std::cmp::Reverse(s.timestamp));
+    v.sort_by_key(|(p, s)| std::cmp::Reverse((s.timestamp, crate::ablage::folge(p))));
     v
 }
 

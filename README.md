@@ -629,6 +629,7 @@ Motor ist, legst du einmal je Fahrzeug fest (`motorcheck.toml` im Fahrzeugordner
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 report            # vorher-Stand …
 ./target/release/ecu-werkbank -i can0 fehler-loeschen --ja            # … reparieren, löschen, Probefahrt …
 ./target/release/ecu-werkbank -f "B XY 123" -i can0 reparaturbericht --arbeiten "Zündspule Zyl. 3 erneuert"
+#   VIN nicht lesbar, aber sicher dasselbe Auto: --ohne-vin (PDF: „nicht bestätigt“)
 ./target/release/ecu-werkbank -i can0 verbindung                      # Adapter/Bitrate/Steuergeräte prüfen
 ./target/release/ecu-werkbank lernen mit-aktion.log --vergleich ohne-aktion.log --out gelernt.toml
 ./target/release/ecu-werkbank -t demo --demo-muster "kauf=manipuliert" kaufcheck   # Demo: manipuliertes Auto

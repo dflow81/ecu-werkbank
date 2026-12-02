@@ -479,9 +479,105 @@ mod tests {
         u.write_data_by_id(ecu_werkbank::sim::DEMO_SERVICE_DID, &[0x12, 0x34])
     }
 
+    /// Simulator, Adapter-Sperre und Umgebungsvariablen sind prozessweit.
+    static SIM_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Reparatur-Auftrag der GUI abwarten und auswerten (wie je Bild).
+    fn rp_abwarten(app: &mut App, ctx: &egui::Context) {
+        for _ in 0..3000 {
+            app.poll_repair(ctx);
+            if app.rp_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("Reparatur-Scan nicht fertig geworden");
+    }
+
+    /// Reparatur-Ablauf der GUI mit dem Demo-Simulator, ohne Fenster:
+    /// Vorher-Stand, Wechsel verwirft, Bericht, Speicherfehler, „ohne VIN“ einmalig.
+    #[test]
+    fn reparatur_ablauf_mit_simulator() {
+        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        ecu_werkbank::sim::reset();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-rep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        app.active_vehicle = None;
+        app.verbindung_nr();
+
+        // 1. Vorher-Stand: erst nach dem Speichern gültig
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_some(), "{}", app.status);
+        assert!(app.status.contains("Vorher-Stand gesichert"), "{}", app.status);
+
+        // Fahrzeugwechsel: Vorher-Stand und Lösch-Bestätigung weg
+        app.rp_confirm_clear = true;
+        app.rp_ohne_vin = true;
+        app.active_vehicle = Some("T-ANDERS".into());
+        app.verbindung_nr();
+        assert!(app.rp_before.is_none() && !app.rp_confirm_clear && !app.rp_ohne_vin);
+        app.active_vehicle = None;
+        app.verbindung_nr();
+
+        // Nachher-Scan läuft, währenddessen Wechsel: Ergebnis verworfen, kein Bericht
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_some());
+        app.rp_scan(2);
+        app.active_vehicle = Some("T-ANDERS".into());
+        app.verbindung_nr();
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_none());
+        assert!(app.pdf_last.is_none(), "kein Bericht nach einem Wechsel");
+        // der verworfene Scan hält den Adapter, bis er fertig ist (wie in echt)
+        for _ in 0..3000 {
+            if ecu_werkbank::bussperre::belegt_von(&Backend::Demo).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.pdf_last.is_none() && app.rp_before.is_none());
+        app.active_vehicle = None;
+        app.verbindung_nr();
+
+        // vollständiger Ablauf: Bericht wird gespeichert
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        app.rp_arbeiten = "Test".into();
+        app.rp_ohne_vin = true;
+        app.rp_scan(2);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.status.contains("Reparaturbericht gespeichert"), "{}", app.status);
+        let pdf = app.pdf_last.clone().expect("Bericht");
+        assert!(ecu_werkbank::ablage::existiert(&pdf) || pdf.exists());
+        assert!(app.rp_before.is_none() && !app.rp_ohne_vin, "Ablauf abgeschlossen, Haken nur einmal");
+
+        // Speicherfehler beim Vorher-Stand: kein Reparaturmodus, Meldung mit Pfad
+        let kaputt = wurzel.join("keinordner");
+        std::fs::write(&kaputt, b"x").unwrap();
+        std::env::set_var("VAG_DATA_DIR", &kaputt);
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_none(), "{}", app.status);
+        assert!(app.status.contains("keinordner"), "{}", app.status);
+
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+        ecu_werkbank::sim::reset();
+    }
+
     #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};
+        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         sim::reset();
         let be = Backend::Demo;
         let stand = std::sync::Arc::new(AtomicU64::new(1));

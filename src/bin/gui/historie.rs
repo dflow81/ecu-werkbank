@@ -175,6 +175,7 @@ impl App {
                 (tr!("Neu"), &cmp.diff.new, red),
                 (tr!("Behoben"), &cmp.diff.gone, green),
                 (tr!("Weiterhin vorhanden"), &cmp.diff.still, egui::Color32::GRAY),
+                (tr!("Nicht nachgeprüft (Steuergerät nicht lesbar)"), &cmp.diff.ungeprueft, egui::Color32::from_rgb(220, 170, 60)),
             ] {
                 if items.is_empty() {
                     continue;

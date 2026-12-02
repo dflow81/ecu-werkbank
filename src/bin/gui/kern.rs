@@ -272,6 +272,7 @@ impl App {
             rp_job: None,
             rp_nr: 0,
             rp_confirm_clear: false,
+            rp_ohne_vin: false,
             rp_cleared: Vec::new(),
             pdf_job: None,
             rep_cache: HashMap::new(),

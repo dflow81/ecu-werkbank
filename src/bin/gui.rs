@@ -597,6 +597,8 @@ struct App {
     /// `verbindung_nr`, zu der der laufende Reparatur-Scan bzw. der Vorher-Stand gehört
     rp_nr: u64,
     rp_confirm_clear: bool,
+    /// Bericht einmalig auch ohne lesbare VIN (gilt nur für den nächsten Nachher-Scan)
+    rp_ohne_vin: bool,
     rp_cleared: Vec<(String, Result<(), String>)>,
 
     // Fehlerspeicher-Protokoll (PDF)
@@ -1401,7 +1403,7 @@ fn fehler_uebersicht(ui: &mut egui::Ui, u: &ecu_werkbank::history::Uebersicht) {
                     ui.weak(format!("[{}]{}", it.module, ecu_werkbank::i18n::t(extra)));
                 });
             };
-            if d.new.is_empty() && d.gone.is_empty() && d.still.is_empty() {
+            if d.is_empty() {
                 ui.horizontal(|ui| {
                     dot(ui, stufe_color(Stufe::Gut));
                     ui.label(tr!("Keine Fehler gespeichert."));
@@ -1415,6 +1417,9 @@ fn fehler_uebersicht(ui: &mut egui::Ui, u: &ecu_werkbank::history::Uebersicht) {
             }
             for it in &d.gone {
                 zeile(ui, Stufe::Gut, trn!("weg"), it, "");
+            }
+            for it in &d.ungeprueft {
+                zeile(ui, Stufe::Hinweis, trn!("nicht geprüft"), it, trn!("  — Steuergerät zuletzt nicht lesbar"));
             }
             let oft: Vec<_> = u.haeufig.iter().filter(|(_, n)| *n >= 3).collect();
             if !oft.is_empty() {

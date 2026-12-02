@@ -683,10 +683,11 @@ impl ScanReport {
         if let Some(c) = &self.comparison {
             l.y -= 12.0;
             l.heading(&tr!("Vergleich mit Scan vom {a}", a = c.since));
-            let groups: [(&str, &Vec<crate::history::DiffItem>, (f32, f32, f32)); 3] = [
-                ("Neu", &c.diff.new, red),
-                ("Behoben", &c.diff.gone, green),
-                ("Weiterhin vorhanden", &c.diff.still, (0.35, 0.35, 0.35)),
+            let groups: [(&str, &Vec<crate::history::DiffItem>, (f32, f32, f32)); 4] = [
+                (crate::trs!("Neu"), &c.diff.new, red),
+                (crate::trs!("Behoben"), &c.diff.gone, green),
+                (crate::trs!("Weiterhin vorhanden"), &c.diff.still, (0.35, 0.35, 0.35)),
+                (crate::trs!("Nicht nachgeprüft (Steuergerät nicht lesbar)"), &c.diff.ungeprueft, crate::limits::Stufe::Hinweis.rgb()),
             ];
             if c.diff.is_empty() {
                 l.ensure(14.0);

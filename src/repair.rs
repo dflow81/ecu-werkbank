@@ -51,20 +51,38 @@ pub fn vorher_festhalten(r: &mut ScanReport) -> Result<std::path::PathBuf> {
     crate::history::save(r).context(crate::trs!("Vorher-Stand konnte nicht gesichert werden"))
 }
 
+/// Wie sicher gehören Vorher- und Nachher-Scan zum selben Auto?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zuordnung {
+    /// gleicher Fahrzeugordner und gleiche, gültige VIN in beiden Scans
+    Bestaetigt,
+    /// gleicher Fahrzeugordner, aber mindestens eine VIN fehlt — nur auf
+    /// ausdrückliche Freigabe; im Bericht als „nicht bestätigt“ gekennzeichnet
+    OhneVin,
+}
+
 /// Gehört der Nachher-Scan zum selben Fahrzeug wie der Vorher-Scan?
 /// Der Fahrzeugordner muss passen und beide Scans brauchen eine passende VIN.
 pub fn gehoert_zusammen(before: &ScanReport, after: &ScanReport) -> Result<()> {
+    zuordnen(before, after, false).map(|_| ())
+}
+
+/// Wie [`gehoert_zusammen`]; mit `ohne_vin` darf eine **fehlende** VIN
+/// ausdrücklich übergangen werden (Bericht nur lesend, Kennzeichnung im PDF).
+/// Anderer Fahrzeugordner oder **abweichende** VIN: nie.
+pub fn zuordnen(before: &ScanReport, after: &ScanReport, ohne_vin: bool) -> Result<Zuordnung> {
     if before.vehicle != after.vehicle {
         anyhow::bail!(tr!("Der Nachher-Scan gehört zu {a}, der Vorher-Stand zu {b} — kein Vergleich.", a = after.vehicle, b = before.vehicle));
     }
     use crate::bindung::gueltige_vin;
-    let (Some(vorher), Some(nachher)) = (before.vin.as_deref().and_then(gueltige_vin), after.vin.as_deref().and_then(gueltige_vin)) else {
-        anyhow::bail!(tr!("Fahrzeugidentität nicht bestätigt: Vorher- und Nachher-Scan brauchen eine lesbare Fahrgestellnummer — kein Vergleich."));
-    };
-    if !vorher.eq_ignore_ascii_case(nachher) {
-        anyhow::bail!(tr!("Fahrgestellnummer nachher {a}, vorher {b} — kein Vergleich.", a = nachher, b = vorher));
+    match (before.vin.as_deref().and_then(gueltige_vin), after.vin.as_deref().and_then(gueltige_vin)) {
+        (Some(vorher), Some(nachher)) if !vorher.eq_ignore_ascii_case(nachher) => {
+            anyhow::bail!(tr!("Fahrgestellnummer nachher {a}, vorher {b} — kein Vergleich.", a = nachher, b = vorher))
+        }
+        (Some(_), Some(_)) => Ok(Zuordnung::Bestaetigt),
+        _ if ohne_vin => Ok(Zuordnung::OhneVin),
+        _ => anyhow::bail!(tr!("Fahrzeugidentität nicht bestätigt: Vorher- und Nachher-Scan brauchen eine lesbare Fahrgestellnummer — kein Vergleich. Nur bei sicher gleichem Auto: `--ohne-vin` bzw. Haken „ohne VIN“ (Bericht wird als nicht bestätigt gekennzeichnet).")),
     }
-    Ok(())
 }
 
 /// Fehlerspeicher löschen — aber nur, wenn das angeschlossene Auto nachweislich
@@ -169,7 +187,7 @@ pub fn bewerten(before: &ScanReport, after: &ScanReport, readiness: &Readiness) 
 }
 
 /// Reparaturbericht als PDF.
-pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, readiness: &Readiness) -> Vec<u8> {
+pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, readiness: &Readiness, zuordnung: Zuordnung) -> Vec<u8> {
     let b = bewerten(before, after, readiness);
     let d = &b.diff;
     let mut l = Layout::new();
@@ -189,6 +207,11 @@ pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, read
         }
         l.doc.text_rgb(MARGIN, l.y, 10.0, Font::Regular, k, (0.4, 0.4, 0.4));
         l.doc.text(MARGIN + 120.0, l.y, 10.0, Font::Bold, &v);
+        l.y -= 15.0;
+    }
+    if zuordnung == Zuordnung::OhneVin {
+        l.doc.text_rgb(MARGIN, l.y, 10.0, Font::Regular, crate::trs!("Zuordnung"), (0.4, 0.4, 0.4));
+        l.doc.text_rgb(MARGIN + 120.0, l.y, 10.0, Font::Bold, crate::trs!("nicht über die Fahrgestellnummer bestätigt (vom Nutzer freigegeben)"), Stufe::Warnung.rgb());
         l.y -= 15.0;
     }
     l.y -= 6.0;
@@ -274,7 +297,7 @@ mod tests {
         assert!(res.iter().all(|(_, r)| r.is_ok()), "{res:?}");
         let after = crate::report::scan(&be, &db, true, |_| {}).unwrap();
         assert_eq!(after.total_dtcs(), 0);
-        assert!(bericht_pdf(&before, &after, "Zündspule Zyl. 3 getauscht", &Readiness::Geprueft(vec![])).starts_with(b"%PDF"));
+        assert!(bericht_pdf(&before, &after, "Zündspule Zyl. 3 getauscht", &Readiness::Geprueft(vec![]), Zuordnung::Bestaetigt).starts_with(b"%PDF"));
         crate::sim::reset();
     }
 
@@ -320,7 +343,8 @@ mod tests {
         // noch vorhanden hat Vorrang
         let noch = scan(vec![modul(0x01, Some(vec!["P0300"])), modul(0x17, None)]);
         assert_eq!(bewerten(&vorher, &noch, &rd).urteil, Urteil::NochFehler);
-        assert!(bericht_pdf(&vorher, &scan(vec![]), "", &rd).starts_with(b"%PDF"));
+        assert!(bericht_pdf(&vorher, &scan(vec![]), "", &rd, Zuordnung::Bestaetigt).starts_with(b"%PDF"));
+        assert!(bericht_pdf(&vorher, &scan(vec![]), "", &rd, Zuordnung::OhneVin).starts_with(b"%PDF"));
     }
 
     #[test]
@@ -337,7 +361,14 @@ mod tests {
             let ohne_gueltige_vin = ScanReport { vin, ..a.clone() };
             assert!(gehoert_zusammen(&a, &ohne_gueltige_vin).is_err());
             assert!(gehoert_zusammen(&ohne_gueltige_vin, &a).is_err());
+            // fehlende VIN: nur mit ausdrücklicher Freigabe, dann „nicht bestätigt“
+            assert_eq!(zuordnen(&a, &ohne_gueltige_vin, true).unwrap(), Zuordnung::OhneVin);
+            assert_eq!(zuordnen(&ohne_gueltige_vin, &ohne_gueltige_vin, true).unwrap(), Zuordnung::OhneVin);
         }
+        assert_eq!(zuordnen(&a, &a, true).unwrap(), Zuordnung::Bestaetigt);
+        // abweichende VIN oder anderer Ordner: auch mit Freigabe nie
+        assert!(zuordnen(&a, &andere_vin, true).is_err());
+        assert!(zuordnen(&a, &anderer, true).is_err());
     }
 
     #[test]

@@ -17,6 +17,18 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Gleicher Zeitstempel:** Zwei Scans oder Codiersicherungen in derselben Sekunde überschreiben sich nicht mehr.
   Der Vergleich nimmt den richtigen Vorgänger.
 - **Wartung:** Anzeige und Kalender rechnen die Fälligkeit gleich (Kalendermonate), am Tag selbst „heute fällig“.
+- Auch **Anpassungs- und Softwarestand-Sicherungen** aus derselben Sekunde bleiben beide erhalten.
+- **VCDS-Import** erkennt einen schon importierten Scan unter jedem Namen; ein eigener Scan aus derselben
+  Sekunde verhindert den Import nicht mehr.
+- **Vergleiche** (Text, PDF, Historie, Übersicht) zeigen Fehler, deren Steuergerät nicht lesbar war, als
+  „nicht nachgeprüft“ statt sie wegzulassen.
+- **Umbenennen nach Absturz:** Bricht das Programm mitten im Umbenennen ab, werden Dokumente und Datenbank
+  beim nächsten Zugriff automatisch wieder zusammengebracht.
+
+### Neu
+- **Reparaturbericht ohne VIN:** Lässt sich die Fahrgestellnummer nicht lesen, gibt es den Bericht nur auf
+  ausdrückliche Freigabe (`--ohne-vin` bzw. Haken „ohne VIN“, gilt einmal). Das PDF kennzeichnet ihn als
+  „nicht bestätigt“. Eine **abweichende** VIN lässt sich nie übergehen, Löschen bleibt ohne VIN gesperrt.
 
 ## 1.3.1 — 01.12.2026
 

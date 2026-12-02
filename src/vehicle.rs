@@ -690,6 +690,30 @@ mod tests {
         assert!(crate::ablage::existiert(dir(VIN).join("historie/1.toml")));
         assert_eq!(load(VIN).unwrap().vin, VIN);
         assert!(!dir(&alt).exists() && !crate::ablage::ordner_da(dir(&alt)), "alter Ordner leer");
+
+        // 5. Abbruch (Absturz, Strom weg) mitten im Umbenennen: beim nächsten
+        //    Zugriff werden Dokumente und Datenbank wieder zusammengebracht
+        let rel = |k: &str| format!("{}/", dir(k).strip_prefix(&d).unwrap().iter().map(|c| c.to_str().unwrap()).collect::<Vec<_>>().join("/"));
+        let vermerk = |von: &str, nach: &str| std::fs::write(d.join(".umbenennen-laeuft"), format!("{}\n{}\n{}\n", std::process::id(), rel(von), rel(nach))).unwrap();
+        // a) Dokumente schon verschoben, Datenbank nicht festgeschrieben → zurück
+        std::fs::rename(dir(VIN), dir("T-UM-X")).unwrap();
+        vermerk(VIN, "T-UM-X");
+        assert!(crate::ablage::existiert(dir(VIN).join("historie/1.toml")));
+        assert!(dir(VIN).join("berichte/r.pdf").exists(), "Dokument zurück beim Ordner der Datenbank");
+        assert!(!dir("T-UM-X").exists());
+        assert!(!d.join(".umbenennen-laeuft").exists(), "Vermerk erledigt");
+        // b) Datenbank festgeschrieben, Dokumente noch am alten Ort → nachziehen
+        crate::ablage::ordner_umbenennen(&dir(VIN), &dir("T-UM-2")).unwrap();
+        std::fs::rename(dir("T-UM-2"), dir(VIN)).unwrap();
+        vermerk(VIN, "T-UM-2");
+        assert!(crate::ablage::existiert(dir("T-UM-2").join("historie/1.toml")));
+        assert!(dir("T-UM-2").join("berichte/r.pdf").exists(), "Dokument beim neuen Ordner");
+        assert!(!dir(VIN).exists());
+        assert!(!d.join(".umbenennen-laeuft").exists());
+        // c) normales Umbenennen hinterlässt keinen Vermerk
+        crate::ablage::ordner_umbenennen(&dir("T-UM-2"), &dir(VIN)).unwrap();
+        assert!(!d.join(".umbenennen-laeuft").exists());
+        assert!(dir(VIN).join("berichte/r.pdf").exists());
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&d);
     }

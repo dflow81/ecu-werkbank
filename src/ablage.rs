@@ -161,9 +161,99 @@ fn mit_ablage<T>(f: impl FnOnce(&Db) -> anyhow::Result<T>) -> io::Result<T> {
     mit_db(|db| {
         plugins_zurueckholen(db)?;
         uebernehmen(db)?;
+        if let Err(e) = umbenennen_wiederaufnehmen(db) {
+            // nicht alles blockieren — beim nächsten Zugriff erneut versuchen
+            eprintln!("Umbenennen fortsetzen: {e:#}");
+        }
         f(db)
     })
     .map_err(fehler)
+}
+
+/// Vermerk eines laufenden Umbenennens (im Datenordner, keine Ablage-Datei):
+/// Prozessnummer, alter und neuer Ordner (relativ, mit `/` am Ende).
+const UMBENENNEN_VERMERK: &str = ".umbenennen-laeuft";
+
+fn vermerk_pfad() -> PathBuf {
+    crate::history::data_dir().join(UMBENENNEN_VERMERK)
+}
+
+fn vermerk_schreiben(von: &str, nach: &str) -> io::Result<()> {
+    use std::io::Write;
+    let p = vermerk_pfad();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut f = std::fs::File::create(&p)?;
+    write!(f, "{}\n{von}\n{nach}\n", std::process::id())?;
+    f.sync_all()
+}
+
+/// Läuft der Prozess, der den Vermerk geschrieben hat, vielleicht noch?
+fn vermerk_aktiv(pid: u32) -> bool {
+    if pid == std::process::id() {
+        // eigener Prozess: Umbenennen läuft nur unter der Datenbank-Sperre,
+        // ein hier gefundener Vermerk ist also liegen geblieben
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if !Path::new(&format!("/proc/{pid}")).exists() {
+        return false;
+    }
+    // sonst (oder Prozess lebt): nur ein frischer Vermerk gilt als aktiv
+    std::fs::metadata(vermerk_pfad()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|a| a < std::time::Duration::from_secs(60))
+}
+
+/// Nach einem Abbruch mitten im Umbenennen (zwischen Verschieben der Dokumente
+/// und Festschreiben der Datenbank) Dokumente und Datenbank wieder
+/// zusammenbringen. Maßgeblich ist die Datenbank: stehen ihre Einträge beim
+/// neuen Ordner, kommen die Dokumente dorthin, sonst zurück zum alten.
+fn umbenennen_wiederaufnehmen(db: &Db) -> anyhow::Result<Option<String>> {
+    let p = vermerk_pfad();
+    let Ok(text) = std::fs::read_to_string(&p) else { return Ok(None) };
+    let z: Vec<&str> = text.lines().collect();
+    let (Some(pid), Some(&a), Some(&b)) = (z.first().and_then(|s| s.trim().parse::<u32>().ok()), z.get(1), z.get(2)) else {
+        let _ = std::fs::remove_file(&p);
+        return Ok(None);
+    };
+    if a.is_empty() || b.is_empty() || vermerk_aktiv(pid) {
+        return Ok(None);
+    }
+    let zahl = |praefix: &str| -> anyhow::Result<usize> {
+        let mut st = db.con.prepare("SELECT pfad FROM ablage")?;
+        let n = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|k| k.ok()).filter(|k| k.starts_with(praefix)).count();
+        Ok(n)
+    };
+    let basis = crate::history::data_dir();
+    let (von, nach) = (basis.join(a.trim_end_matches('/')), basis.join(b.trim_end_matches('/')));
+    let (bei_alt, bei_neu) = (zahl(a)?, zahl(b)?);
+    let mut meldung = None;
+    let ziehen = |q: &Path, z: &Path| -> io::Result<bool> {
+        if q.exists() && !z.exists() {
+            if let Some(d) = z.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::rename(q, z)?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    if bei_neu > 0 && bei_alt == 0 {
+        // festgeschrieben: Dokumente gehören zum neuen Ordner
+        if ziehen(&von, &nach)? {
+            meldung = Some(format!("{} → {}", von.display(), nach.display()));
+        }
+    } else if bei_alt > 0 && bei_neu == 0 {
+        // nicht festgeschrieben: Dokumente zurück zum alten Ordner
+        if ziehen(&nach, &von)? {
+            meldung = Some(format!("{} → {}", nach.display(), von.display()));
+        }
+    }
+    std::fs::remove_file(&p)?;
+    if let Some(m) = &meldung {
+        eprintln!("Abgebrochenes Umbenennen fortgesetzt: {m}");
+    }
+    Ok(meldung)
 }
 
 /// Wie `std::fs::read_to_string`.
@@ -392,8 +482,14 @@ pub fn ordner_umbenennen_mit(von: &Path, nach: &Path, neu: &[(PathBuf, String)])
                 params![k, inhalt, crate::report::now_local()],
             )?;
         }
+        // Vermerk für den Fall eines Abbruchs (Absturz, Strom weg) zwischen
+        // Verschieben und Festschreiben — siehe `umbenennen_wiederaufnehmen`
+        vermerk_schreiben(&a, &b)?;
         // Dateien verschieben, solange die Transaktion noch offen ist (Fehler → Rollback beim Verlassen)
-        verschieben(von, nach)?;
+        if let Err(e) = verschieben(von, nach) {
+            let _ = std::fs::remove_file(vermerk_pfad());
+            return Err(e.into());
+        }
         #[cfg(test)]
         let commit = if FESTSCHREIBEN_SCHEITERT.with(|f| f.replace(false)) { Err(anyhow::anyhow!("Test: Festschreiben scheitert")) } else { tx.commit().map_err(anyhow::Error::from) };
         #[cfg(not(test))]
@@ -401,10 +497,13 @@ pub fn ordner_umbenennen_mit(von: &Path, nach: &Path, neu: &[(PathBuf, String)])
         if let Err(e) = commit {
             // Datenbank bleibt beim alten Pfad → Dateien zurück
             if let Err(z) = verschieben(nach, von) {
+                // Vermerk bleibt: beim nächsten Zugriff wird es erneut versucht
                 anyhow::bail!("{e:#}; Dateien konnten nicht zurückverschoben werden ({z}) — sie liegen in {}", nach.display());
             }
+            let _ = std::fs::remove_file(vermerk_pfad());
             return Err(e);
         }
+        let _ = std::fs::remove_file(vermerk_pfad());
         Ok(())
     })
 }

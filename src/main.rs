@@ -1065,6 +1065,10 @@ enum Command {
         /// Durchgeführte Arbeiten
         #[arg(long, default_value = "")]
         arbeiten: String,
+        /// Bericht auch ohne lesbare Fahrgestellnummer (nur wenn sicher dasselbe
+        /// Auto; wird im PDF als „nicht bestätigt“ gekennzeichnet)
+        #[arg(long)]
+        ohne_vin: bool,
     },
     /// Verbindungs-Assistent: Adapter, Interface, Bitrate, Steuergeräte prüfen
     Verbindung,
@@ -2146,7 +2150,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Reparaturbericht { arbeiten } => reparaturbericht(&be, &db, &arbeiten, cli.fahrzeug.as_deref()),
+        Command::Reparaturbericht { arbeiten, ohne_vin } => reparaturbericht(&be, &db, &arbeiten, ohne_vin, cli.fahrzeug.as_deref()),
         Command::Verbindung => {
             println!("{}", tr!("Verbindung über {a}:\n", a = be.describe()));
             for (st, t) in ecu_werkbank::connect::check(&be) {
