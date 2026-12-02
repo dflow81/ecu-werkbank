@@ -185,8 +185,19 @@ fn vermerk_schreiben(von: &str, nach: &str) -> io::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     let mut f = std::fs::File::create(&p)?;
-    write!(f, "{}\n{von}\n{nach}\n", std::process::id())?;
+    // 4. Zeile: Festschreiben wird in der Datenbank vermerkt (siehe [`umbenannt_marke`])
+    write!(f, "{}\n{von}\n{nach}\n{VERMERK_V2}\n", std::process::id())?;
     f.sync_all()
+}
+
+/// Kennung im Vermerk: das Festschreiben steht als [`umbenannt_marke`] in der Datenbank.
+const VERMERK_V2: &str = "marke-in-datenbank";
+
+/// Eintrag in `uebernahme`, der **in derselben Transaktion** wie die neuen Pfade
+/// geschrieben wird: steht er da, ist das Umbenennen festgeschrieben — auch bei
+/// Ordnern ganz ohne Einträge in der Ablage (nur Dokumente).
+fn umbenannt_marke(von: &str, nach: &str) -> String {
+    format!("umbenannt:{von}=>{nach}")
 }
 
 /// Läuft der Prozess, der den Vermerk geschrieben hat, vielleicht noch?
@@ -226,7 +237,18 @@ fn umbenennen_wiederaufnehmen(db: &Db) -> anyhow::Result<Option<String>> {
     };
     let basis = crate::history::data_dir();
     let (von, nach) = (basis.join(a.trim_end_matches('/')), basis.join(b.trim_end_matches('/')));
-    let (bei_alt, bei_neu) = (zahl(a)?, zahl(b)?);
+    let marke = umbenannt_marke(a, b);
+    let v2 = z.get(3).is_some_and(|l| l.trim() == VERMERK_V2);
+    let festgeschrieben = if v2 {
+        Some(db.con.query_row("SELECT COUNT(*) FROM uebernahme WHERE datei = ?1", params![marke], |r| r.get::<_, i64>(0))? > 0)
+    } else {
+        // Vermerk einer älteren Version: aus den Einträgen schließen
+        match (zahl(a)?, zahl(b)?) {
+            (0, n) if n > 0 => Some(true),
+            (n, 0) if n > 0 => Some(false),
+            _ => None,
+        }
+    };
     let mut meldung = None;
     let ziehen = |q: &Path, z: &Path| -> io::Result<bool> {
         if q.exists() && !z.exists() {
@@ -238,17 +260,31 @@ fn umbenennen_wiederaufnehmen(db: &Db) -> anyhow::Result<Option<String>> {
         }
         Ok(false)
     };
-    if bei_neu > 0 && bei_alt == 0 {
-        // festgeschrieben: Dokumente gehören zum neuen Ordner
-        if ziehen(&von, &nach)? {
-            meldung = Some(format!("{} → {}", von.display(), nach.display()));
+    match festgeschrieben {
+        Some(true) => {
+            // festgeschrieben: Dokumente gehören zum neuen Ordner
+            if ziehen(&von, &nach)? {
+                meldung = Some(format!("{} → {}", von.display(), nach.display()));
+            }
         }
-    } else if bei_alt > 0 && bei_neu == 0 {
-        // nicht festgeschrieben: Dokumente zurück zum alten Ordner
-        if ziehen(&nach, &von)? {
-            meldung = Some(format!("{} → {}", nach.display(), von.display()));
+        Some(false) => {
+            // nicht festgeschrieben: Dokumente zurück zum alten Ordner
+            if ziehen(&nach, &von)? {
+                meldung = Some(format!("{} → {}", nach.display(), von.display()));
+            }
         }
+        None if von.exists() && nach.exists() => {
+            // unklar und Dokumente in beiden Ordnern: nichts raten, Vermerk behalten
+            eprintln!("Abgebrochenes Umbenennen {} → {}: Stand unklar, bitte beide Ordner prüfen.", von.display(), nach.display());
+            return Ok(None);
+        }
+        None => {} // nur ein Ordner da: nichts zusammenzuführen
     }
+    // Dokumente liegen jetzt beim Ordner der Datenbank (sonst Fehler oben, Vermerk bleibt)
+    if (festgeschrieben == Some(true) && von.exists()) || (festgeschrieben == Some(false) && nach.exists()) {
+        anyhow::bail!("Abgebrochenes Umbenennen: {} und {} sind beide belegt — bitte prüfen", von.display(), nach.display());
+    }
+    db.con.execute("DELETE FROM uebernahme WHERE datei = ?1", params![marke])?;
     std::fs::remove_file(&p)?;
     if let Some(m) = &meldung {
         eprintln!("Abgebrochenes Umbenennen fortgesetzt: {m}");
@@ -426,6 +462,18 @@ thread_local! {
     static FESTSCHREIBEN_SCHEITERT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Test: Festschreiben-Marke eines Umbenennens setzen (wie nach dem Commit, vor dem Aufräumen).
+#[cfg(test)]
+pub(crate) fn test_umbenannt_markieren(von: &Path, nach: &Path) {
+    let basis = crate::history::data_dir();
+    let rel = |p: &Path| format!("{}/", p.strip_prefix(&basis).unwrap().iter().filter_map(|c| c.to_str()).collect::<Vec<_>>().join("/"));
+    mit_db(|db| {
+        db.con.execute("INSERT OR REPLACE INTO uebernahme (datei, zeitpunkt) VALUES (?1, '')", params![umbenannt_marke(&rel(von), &rel(nach))])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Test: das nächste Festschreiben beim Umbenennen scheitern lassen (dieser Thread).
 #[cfg(test)]
 pub(crate) fn festschreiben_scheitern_lassen() {
@@ -482,6 +530,8 @@ pub fn ordner_umbenennen_mit(von: &Path, nach: &Path, neu: &[(PathBuf, String)])
                 params![k, inhalt, crate::report::now_local()],
             )?;
         }
+        // eindeutiger Abschlusszustand: diese Marke wird mit den Pfaden festgeschrieben
+        tx.execute("INSERT OR REPLACE INTO uebernahme (datei, zeitpunkt) VALUES (?1, ?2)", params![umbenannt_marke(&a, &b), crate::report::now_local()])?;
         // Vermerk für den Fall eines Abbruchs (Absturz, Strom weg) zwischen
         // Verschieben und Festschreiben — siehe `umbenennen_wiederaufnehmen`
         vermerk_schreiben(&a, &b)?;
@@ -503,7 +553,9 @@ pub fn ordner_umbenennen_mit(von: &Path, nach: &Path, neu: &[(PathBuf, String)])
             let _ = std::fs::remove_file(vermerk_pfad());
             return Err(e);
         }
+        // erledigt: erst Vermerk weg, dann Marke (bleibt sie liegen, stört sie nicht)
         let _ = std::fs::remove_file(vermerk_pfad());
+        let _ = db.con.execute("DELETE FROM uebernahme WHERE datei = ?1", params![umbenannt_marke(&a, &b)]);
         Ok(())
     })
 }

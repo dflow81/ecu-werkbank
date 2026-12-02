@@ -8,6 +8,11 @@
 //!   Werkzeuge → Skripte — also **nur lesen** am Auto.
 //! - **Decoder**: eine Rhai-Funktion rechnet die Rohbytes einer UDS-Kennung
 //!   (DID) in Text um. Ohne Zugriff aufs Auto, mit Rechenzeit-Grenze.
+//! - **Importer**: eine Rhai-Funktion wandelt eine Datei in einem eigenen
+//!   Format (eigene Endung) in ein Datenpaket um. Ohne Zugriff aufs Auto und
+//!   aufs Dateisystem, mit Rechenzeit-Grenze; das Ergebnis wird wie jedes
+//!   Datenpaket streng geprüft. Eingebaute Formate (.dbc, .toml …) bleiben
+//!   eingebaut.
 //!
 //! Bewusst nicht: Codierer und Flasher. Fremder Code kann nichts ans Auto
 //! schreiben — Schreiben geht nur über die eingebauten Seiten mit Rückfrage.
@@ -32,6 +37,11 @@
 //! adresse = "01"          # optional (hex): nur für dieses Steuergerät
 //! name = "Öltemperatur"
 //! skript = "decoder.rhai" # muss fn dekodieren(daten) enthalten
+//!
+//! [[importer]]
+//! name = "Werkstatt-Tabelle"
+//! endungen = ["wtab"]      # ohne Punkt; nicht dbc/toml/json/csv/txt/odx/pdx
+//! skript = "import.rhai"  # muss fn umwandeln(text) enthalten → Datenpaket (TOML-Text)
 //! ```
 
 use crate::labels::LabelDb;
@@ -47,6 +57,12 @@ use std::sync::{Arc, Mutex};
 pub const BESCHREIBUNG: &str = "plugin.toml";
 /// Höchstzahl Rechenschritte je Decoder-Aufruf (gegen Endlosschleifen).
 const DECODER_SCHRITTE: u64 = 200_000;
+/// Höchstzahl Rechenschritte je Import (größere Dateien brauchen mehr).
+const IMPORTER_SCHRITTE: u64 = 50_000_000;
+/// Größte Datei, die ein Plugin-Importer liest.
+const IMPORTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Endungen, die das Programm selbst liest — kein Plugin darf sie übernehmen.
+const EINGEBAUTE_ENDUNGEN: [&str; 9] = ["dbc", "toml", "json", "csv", "txt", "odx", "pdx", "odx-d", "odx-c"];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +126,16 @@ pub struct Decoder {
     pub skript: String,
 }
 
+/// Importer für ein eigenes Dateiformat.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Importer {
+    pub name: String,
+    /// Dateiendungen ohne Punkt (klein geschrieben verglichen)
+    pub endungen: Vec<String>,
+    pub skript: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Datei {
@@ -118,6 +144,8 @@ struct Datei {
     funktion: Vec<Funktion>,
     #[serde(default)]
     decoder: Vec<DecoderRoh>,
+    #[serde(default)]
+    importer: Vec<Importer>,
     /// Nur, um eine verständliche Ablehnung zu geben
     #[serde(default)]
     codierer: Option<toml::Value>,
@@ -132,6 +160,7 @@ pub struct Plugin {
     pub kopf: Kopf,
     pub funktionen: Vec<Funktion>,
     pub decoder: Vec<Decoder>,
+    pub importer: Vec<Importer>,
 }
 
 /// Ordner, in dem die Plugins liegen.
@@ -190,7 +219,21 @@ impl Plugin {
             };
             decoder.push(Decoder { did, adresse, name: r.name, skript: r.skript });
         }
-        Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder })
+        let mut importer = d.importer;
+        for i in &mut importer {
+            if i.name.trim().is_empty() {
+                bail!(tr!("Importer ohne Namen"));
+            }
+            innen(ordner, &i.skript)?;
+            i.endungen = i.endungen.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
+            if i.endungen.is_empty() {
+                bail!(tr!("Importer „{a}“: keine Dateiendung angegeben", a = i.name));
+            }
+            if let Some(e) = i.endungen.iter().find(|e| EINGEBAUTE_ENDUNGEN.contains(&e.as_str())) {
+                bail!(tr!("Importer „{a}“: .{b} liest das Programm selbst — bitte eine eigene Endung wählen", a = i.name, b = e));
+            }
+        }
+        Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder, importer })
     }
 
     /// Datenpakete des Plugins — jedes Ziel wird erneut geprüft (die Dateien
@@ -296,6 +339,59 @@ skript = "decoder.rhai"
         "// daten = Rohbytes der Kennung (Liste von Zahlen); Rückgabe = Text\nfn dekodieren(daten) {\n    if daten.len() < 2 { return \"\"; }\n    let u = (daten[0] * 256 + daten[1]) / 4;\n    `${u} 1/min`\n}\n",
     )?;
     Ok(o)
+}
+
+// ---------------------------------------------------------------- Importer
+
+/// Plugin-Importer für eine Datei (nach Endung). Gibt es mehrere, gilt der
+/// erste in Ordner-Reihenfolge.
+pub fn importer_fuer(pfad: &Path) -> Option<(Plugin, Importer)> {
+    let endung = pfad.extension()?.to_string_lossy().to_lowercase();
+    alle().0.into_iter().find_map(|p| {
+        let i = p.importer.iter().find(|i| i.endungen.contains(&endung))?.clone();
+        Some((p, i))
+    })
+}
+
+/// Endungen aller Plugin-Importer (für Dateiauswahl und Ablegen).
+pub fn importer_endungen() -> Vec<String> {
+    let mut v: Vec<String> = alle().0.iter().flat_map(|p| p.importer.iter().flat_map(|i| i.endungen.clone())).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn importer_engine() -> rhai::Engine {
+    let mut e = rhai::Engine::new();
+    e.set_max_operations(IMPORTER_SCHRITTE);
+    e.set_max_call_levels(64);
+    e.set_max_string_size(IMPORTER_MAX_BYTES as usize * 4);
+    e.set_max_array_size(1_000_000);
+    e.set_max_map_size(1_000_000);
+    e.on_print(|_| {});
+    e
+}
+
+/// Datei mit dem Importer eines Plugins in den Text eines Datenpakets (TOML)
+/// umwandeln. Kein Zugriff aufs Auto oder aufs Dateisystem; das Ergebnis muss
+/// ein gültiges Datenpaket sein (wird hier schon geprüft).
+pub fn importieren(p: &Plugin, i: &Importer, pfad: &Path) -> Result<String> {
+    let groesse = std::fs::metadata(pfad).with_context(|| tr!("{a} lesen", a = pfad.display()))?.len();
+    if groesse > IMPORTER_MAX_BYTES {
+        bail!(tr!("{a} ist zu groß für einen Plugin-Importer ({b} MB, höchstens {c} MB)", a = pfad.display(), b = groesse / 1024 / 1024, c = IMPORTER_MAX_BYTES / 1024 / 1024));
+    }
+    let roh = std::fs::read(pfad).with_context(|| tr!("{a} lesen", a = pfad.display()))?;
+    let text = String::from_utf8_lossy(&roh).to_string();
+    let code = std::fs::read_to_string(innen(&p.ordner, &i.skript)?)?;
+    let e = importer_engine();
+    let ast = e.compile(&code).map_err(|x| anyhow::anyhow!(tr!("Importer „{a}“ ({b}): {c}", a = i.name, b = p.kopf.name, c = x)))?;
+    let r: rhai::Dynamic = e
+        .call_fn(&mut rhai::Scope::new(), &ast, "umwandeln", (text,))
+        .map_err(|x| anyhow::anyhow!(tr!("Importer „{a}“ ({b}): {c}", a = i.name, b = p.kopf.name, c = x)))?;
+    let paket = r.into_string().map_err(|t| anyhow::anyhow!(tr!("Importer „{a}“ ({b}): umwandeln() muss Text liefern, nicht {c}", a = i.name, b = p.kopf.name, c = t)))?;
+    // nur Datenpakete — keine Label-Dateien, Kataloge oder anderes
+    crate::db::paket::Datenpaket::aus_text(&paket, false).with_context(|| tr!("Importer „{a}“ ({b}) lieferte kein gültiges Datenpaket", a = i.name, b = p.kopf.name))?;
+    Ok(paket)
 }
 
 // ---------------------------------------------------------------- Decoder
@@ -463,6 +559,73 @@ mod tests {
         // ohne Busfunktionen
         let ast = e.compile("fn dekodieren(d) { obd(0x0C) }").unwrap();
         assert!(e.call_fn::<rhai::Dynamic>(&mut rhai::Scope::new(), &ast, "dekodieren", (rhai::Array::new(),)).is_err());
+    }
+
+    const IMPORT_SKRIPT: &str = r#"
+// Format: je Zeile "Code;Text"  →  Datenpaket mit Fehlertexten
+fn umwandeln(text) {
+    let aus = "[quelle]\nname = \"Werkstatt-Tabelle\"\nlizenz = \"CC0-1.0\"\n";
+    for zeile in text.split("\n") {
+        let teile = zeile.split(";");
+        if teile.len() == 2 {
+            let code = teile[0];
+            code.trim();
+            let t = teile[1];
+            t.trim();
+            aus += "\n[[fehler]]\ncode = \"" + code + "\"\ntext = \"" + t + "\"\n";
+        }
+    }
+    aus
+}
+"#;
+
+    #[test]
+    fn importer_wandelt_eigenes_format_um() {
+        let (basis, o) = ordner_mit(
+            "imp",
+            "[plugin]\nname = \"Imp\"\n[[importer]]\nname = \"Tabelle\"\nendungen = [\".WTAB\"]\nskript = \"i.rhai\"\n",
+            &[("i.rhai", IMPORT_SKRIPT)],
+        );
+        let p = Plugin::laden(&o).unwrap();
+        assert_eq!(p.importer[0].endungen, ["wtab"], "ohne Punkt, klein");
+        let datei = basis.join("liste.wtab");
+        std::fs::write(&datei, "P0300;Zündaussetzer erkannt\nP0171;Gemisch zu mager\n").unwrap();
+        let paket = importieren(&p, &p.importer[0], &datei).unwrap();
+        assert!(paket.contains("P0300") && paket.contains("Gemisch zu mager"), "{paket}");
+        // übernimmt wie ein normales Datenpaket
+        let db = crate::db::Db::im_speicher().unwrap();
+        let pk = crate::db::paket::Datenpaket::aus_text(&paket, false).unwrap();
+        db.paket_importieren(&pk, crate::db::QuellArt::User).unwrap();
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn importer_ist_begrenzt() {
+        // eingebaute Endung: abgelehnt
+        let (basis, _) = ordner_mit("impdbc", "[plugin]\nname = \"D\"\n[[importer]]\nname = \"X\"\nendungen = [\"dbc\"]\nskript = \"i.rhai\"\n", &[("i.rhai", IMPORT_SKRIPT)]);
+        assert!(alle_in(&basis).1[0].1.contains("liest das Programm selbst"));
+        let _ = std::fs::remove_dir_all(basis);
+        // ohne Endung: abgelehnt
+        let (basis, _) = ordner_mit("impleer", "[plugin]\nname = \"L\"\n[[importer]]\nname = \"X\"\nendungen = []\nskript = \"i.rhai\"\n", &[("i.rhai", IMPORT_SKRIPT)]);
+        assert!(alle_in(&basis).1[0].1.contains("keine Dateiendung"));
+        let _ = std::fs::remove_dir_all(basis);
+        // Endlosschleife, falsches Ergebnis, kein Dateizugriff, keine Busfunktionen
+        for (skript, grund) in [
+            ("fn umwandeln(t) { loop { } }", "Imp2"),
+            ("fn umwandeln(t) { 42 }", "Text liefern"),
+            ("fn umwandeln(t) { \"kein toml [\" }", "kein gültiges Datenpaket"),
+            ("fn umwandeln(t) { \"[ecu]\" }", "kein gültiges Datenpaket"),
+            ("fn umwandeln(t) { obd(0x0C) }", "Imp2"),
+            ("fn umwandeln(t) { open_file(\"/etc/passwd\") }", "Imp2"),
+        ] {
+            let (basis, o) = ordner_mit("imp2", "[plugin]\nname = \"Imp2\"\n[[importer]]\nname = \"T\"\nendungen = [\"wtab\"]\nskript = \"i.rhai\"\n", &[("i.rhai", skript)]);
+            let p = Plugin::laden(&o).unwrap();
+            let datei = basis.join("x.wtab");
+            std::fs::write(&datei, "a;b\n").unwrap();
+            let e = format!("{:#}", importieren(&p, &p.importer[0], &datei).unwrap_err());
+            assert!(e.contains(grund), "{skript}: {e}");
+            let _ = std::fs::remove_dir_all(basis);
+        }
     }
 
     #[test]

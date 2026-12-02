@@ -219,7 +219,9 @@ pub(super) fn kaufcheck(be: &Backend, db: &LabelDb, out: Option<&std::path::Path
         None => v.sub("berichte")?.join(ecu_werkbank::vehicle::stamped("kaufcheck", "pdf")),
     };
     ecu_werkbank::ablage::schreiben(&out, e.to_pdf())?;
-    let _ = ecu_werkbank::history::save(&e.report);
+    if let Err(x) = ecu_werkbank::history::save(&e.report) {
+        eprintln!("{}", tr!("⚠ Scan nicht in der Historie gespeichert: {e}", e = format!("{x:#}")));
+    }
     println!("{}", tr!("PDF: {a}", a = out.display()));
     Ok(())
 }

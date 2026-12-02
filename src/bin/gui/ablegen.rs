@@ -29,6 +29,8 @@ pub(super) fn ziel_fuer(p: &std::path::Path) -> Ziel {
         },
         "json" | "odx" | "pdx" | "odx-d" => Ziel::Datenbank,
         "zip" => Ziel::Datensicherung,
+        // eigenes Format, das ein Plugin-Importer liest
+        e if !e.is_empty() && ecu_werkbank::plugins::importer_endungen().iter().any(|x| x == e) => Ziel::Datenbank,
         _ => Ziel::Unbekannt,
     }
 }

@@ -449,10 +449,11 @@ h2("Plugins")
 p("Ein <b>Plugin</b> ist ein Ordner im Plugin-Ordner (Werkzeuge → Skripte → <b>🧩 Plugins</b> → „📁 Plugin-Ordner“) "
   "mit einer Beschreibung <font face='DV-M'>plugin.toml</font>. Es kann <b>Funktionen</b> mitbringen (Skripte wie oben, "
   "die ▶-Knöpfe starten sie), <b>Decoder</b>, die die Rohbytes einer UDS-Kennung in Klartext umrechnen, und "
-  "<b>Daten</b> für die Fahrzeug-Datenbank („📦 Daten übernehmen“). <b>+ Vorlage anlegen</b> erzeugt ein Beispiel "
-  "zum Abwandeln.")
+  "<b>Daten</b> für die Fahrzeug-Datenbank („📦 Daten übernehmen“). Ein <b>Importer</b> liest ein eigenes Dateiformat "
+  "(eigene Endung) und wandelt es in ein Datenpaket um; solche Dateien gehen dann wie jede andere über Import oder "
+  "Ablegen. <b>+ Vorlage anlegen</b> erzeugt ein Beispiel zum Abwandeln.")
 kasten("Plugins können nur lesen",
-       "Funktionen eines Plugins haben dieselben lesenden Befehle wie Skripte, Decoder gar keinen Zugriff aufs Auto. "
+       "Funktionen eines Plugins haben dieselben lesenden Befehle wie Skripte, Decoder und Importer gar keinen Zugriff aufs Auto. "
        "Plugins zum <b>Codieren oder Flashen werden abgelehnt</b>, ebenso Dateien außerhalb des Plugin-Ordners. "
        "Trotzdem: nur Plugins aus vertrauenswürdiger Quelle einsetzen.")
 h2("Erweiterte Identifikation")

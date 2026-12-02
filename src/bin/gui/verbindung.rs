@@ -87,18 +87,16 @@ impl App {
             Ok(mut e) => {
                 e.report.note = self.kc_note.trim().to_string();
                 // Kauf-Check: Fahrzeug nur über die VIN zuordnen (nicht das aktive Fahrzeug!)
-                let path = e
-                    .report
-                    .assign_vehicle(None)
-                    .ok()
-                    .and_then(|v| v.sub("berichte").ok())
+                let mut probleme = Vec::new();
+                let path = merken(&mut probleme, &tr!("Fahrzeugordner"), e.report.assign_vehicle(None).and_then(|v| v.sub("berichte")))
                     .map(|d| d.join(ecu_werkbank::vehicle::stamped("kaufcheck", "pdf")));
-                let saved = path.and_then(|p| ecu_werkbank::ablage::schreiben(&p, e.to_pdf()).ok().map(|_| p));
-                let _ = ecu_werkbank::history::save(&e.report);
+                let saved = path.and_then(|p| merken(&mut probleme, &p.display().to_string(), ecu_werkbank::ablage::schreiben(&p, e.to_pdf())).map(|_| p));
+                merken(&mut probleme, &tr!("Scan"), ecu_werkbank::history::save(&e.report));
                 if let Some(p) = &saved {
                     self.pdf_last = Some(p.clone());
                 }
                 self.status = tr!("Gebrauchtwagen-Check: {a}", a = e.gesamt.text());
+                probleme_melden(&mut self.status, &probleme);
                 self.kc_result = Some((e.punkte.clone(), e.gesamt, e.urteil().to_string(), saved));
             }
             Err(err) => self.status = tr!("Gebrauchtwagen-Check: {err}", err = err),
@@ -120,18 +118,23 @@ impl App {
                 Some(Ok((mut r, s))) => {
                     self.fm_job = None;
                     // Fahrzeugordner (nach Fahrgestellnummer), Historie, PDF
-                    self.fm_pdf = r.assign_vehicle(self.active_vehicle.as_deref()).ok().and_then(|v| {
+                    let mut probleme = Vec::new();
+                    self.fm_pdf = None;
+                    if let Some(v) = merken(&mut probleme, &tr!("Fahrzeugordner"), r.assign_vehicle(self.active_vehicle.as_deref())) {
                         if self.active_vehicle.as_deref() != Some(v.key.as_str()) {
                             self.set_active_vehicle(Some(v.key.clone()));
                         }
-                        let p = v.sub("berichte").ok()?.join(ecu_werkbank::vehicle::stamped("fehlerspeicher", "pdf"));
-                        ecu_werkbank::ablage::schreiben(&p, r.to_pdf()).ok().map(|_| p)
-                    });
-                    let _ = ecu_werkbank::history::save(&r);
+                        if let Some(d) = merken(&mut probleme, &tr!("Berichte-Ordner"), v.sub("berichte")) {
+                            let p = d.join(ecu_werkbank::vehicle::stamped("fehlerspeicher", "pdf"));
+                            self.fm_pdf = merken(&mut probleme, &p.display().to_string(), ecu_werkbank::ablage::schreiben(&p, r.to_pdf())).map(|_| p);
+                        }
+                    }
+                    merken(&mut probleme, &tr!("Scan"), ecu_werkbank::history::save(&r));
                     if let Some(p) = &self.fm_pdf {
                         self.pdf_last = Some(p.clone());
                     }
                     self.status = tr!("{a} Steuergerät(e) gefunden, {b} Fehler.", a = r.modules.len(), b = r.total_dtcs());
+                    probleme_melden(&mut self.status, &probleme);
                     self.fm_result = Some((r, s));
                 }
                 Some(Err(e)) => {
@@ -352,6 +355,33 @@ impl App {
             let _ = tx.send(r.map_err(|e| format!("{e:#}")));
         });
         self.rp_job = Some((step, rx));
+    }
+
+    /// „Ja, löschen“ im Reparatur-Modus: Fehlerspeicher löschen — nur zum
+    /// Vorher-Stand dieser Verbindung und nur, wenn die VIN des angeschlossenen
+    /// Autos passt (geprüft im Auftrag, direkt vor dem Senden).
+    pub(super) fn rp_loeschen(&mut self) {
+        self.rp_confirm_clear = false;
+        if self.verbindung_nr() != self.rp_nr {
+            // Sicherheitsnetz: sollte nach einem Wechsel schon verworfen sein
+            self.rp_verwerfen();
+            self.status = tr!("Reparatur-Modus: Fahrzeug oder Verbindung gewechselt — Vorher-Stand verworfen, nichts gelöscht.");
+        } else if let Some(b) = self.rp_before.clone() {
+            let be = self.backend();
+            self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
+                // nur löschen, wenn das angeschlossene Auto das des Vorher-Stands ist
+                let r = ecu_werkbank::repair::loeschen_geprueft(&be, &b);
+                Box::new(move |app: &mut App| match r {
+                    Ok(r) => {
+                        app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
+                        app.rp_cleared = r;
+                    }
+                    Err(e) => app.status = format!("{e:#}"),
+                })
+            });
+        } else {
+            self.status = tr!("Reparatur-Modus: kein Vorher-Stand — bitte zuerst Schritt 1.");
+        }
     }
 
     /// Vorher-Stand, Lösch-Bestätigung und Lösch-Ergebnis verwerfen (neuer
@@ -586,25 +616,7 @@ impl App {
                 } else {
                     ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Löscht alle Fehler und die Readiness."));
                     if ui.button(tr!("Ja, löschen")).clicked() {
-                        self.rp_confirm_clear = false;
-                        if self.verbindung_nr() != self.rp_nr {
-                            // Sicherheitsnetz: sollte nach einem Wechsel schon verworfen sein
-                            self.rp_verwerfen();
-                            self.status = tr!("Reparatur-Modus: Fahrzeug oder Verbindung gewechselt — Vorher-Stand verworfen, nichts gelöscht.");
-                        } else if let Some(b) = self.rp_before.clone() {
-                            let be = self.backend();
-                            self.im_hintergrund_schreiben(tr!("Alle Fehler löschen"), move || {
-                                // nur löschen, wenn das angeschlossene Auto das des Vorher-Stands ist
-                                let r = ecu_werkbank::repair::loeschen_geprueft(&be, &b);
-                                Box::new(move |app: &mut App| match r {
-                                    Ok(r) => {
-                                        app.status = tr!("{ok} von {a} Steuergerät(en) gelöscht.", ok = r.iter().filter(|(_, x)| x.is_ok()).count(), a = r.len());
-                                        app.rp_cleared = r;
-                                    }
-                                    Err(e) => app.status = format!("{e:#}"),
-                                })
-                            });
-                        }
+                        self.rp_loeschen();
                     }
                     if ui.button(tr!("Abbrechen")).clicked() {
                         self.rp_confirm_clear = false;

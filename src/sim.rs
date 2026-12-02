@@ -204,6 +204,9 @@ struct Car {
     muster: Vec<(Param, crate::control::Muster, Instant)>,
     fehlerbild: Fehlerbild,
     manipuliert: bool,
+    /// Steuergeräte, deren Fehlerspeicher nicht lesbar ist (UDS: Anfrage-ID,
+    /// TP 2.0: Adresse) — z. B. Radio aus, Zündung im falschen Moment
+    stumm: Vec<u16>,
     /// Stellglied „Leerlauf-Solldrehzahl“ aktiv?
     idle_target: Option<f64>,
     idle_rpm: f64,
@@ -312,6 +315,12 @@ pub fn idle_target() -> Option<f64> {
 pub fn apply_spec(spec: &str) -> Result<()> {
     for part in spec.split(';').map(str::trim).filter(|x| !x.is_empty()) {
         let (k, v) = part.split_once('=').ok_or_else(|| anyhow::anyhow!("'{part}': Format param=muster"))?;
+        if k.trim().eq_ignore_ascii_case("stumm") {
+            let v = v.trim();
+            let g = u16::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).map_err(|_| anyhow::anyhow!("stumm={v}: Adresse hex, z. B. 0x23 (TP 2.0) oder 0x76C (UDS)"))?;
+            set_stumm(Some(g));
+            continue;
+        }
         if k.trim().eq_ignore_ascii_case("kauf") {
             set_manipuliert(v.trim().eq_ignore_ascii_case("manipuliert"));
             continue;
@@ -346,6 +355,7 @@ impl Car {
             muster: Vec::new(),
             fehlerbild: Fehlerbild::Keins,
             manipuliert: false,
+            stumm: Vec::new(),
             idle_target: None,
             idle_rpm: 800.0,
             idle_last: Instant::now(),
@@ -612,6 +622,17 @@ pub fn set_manipuliert(on: bool) {
     car().lock().unwrap().manipuliert = on;
 }
 
+/// Fehlerspeicher eines Steuergeräts nicht lesbar machen (UDS: Anfrage-ID wie
+/// 0x76C, TP 2.0: Adresse wie 0x23) bzw. mit `None` alle wieder lesbar.
+pub fn set_stumm(geraet: Option<u16>) {
+    let mut c = car().lock().unwrap();
+    match geraet {
+        Some(g) if !c.stumm.contains(&g) => c.stumm.push(g),
+        Some(_) => {}
+        None => c.stumm.clear(),
+    }
+}
+
 pub fn manipuliert() -> bool {
     car().lock().unwrap().manipuliert
 }
@@ -732,6 +753,9 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     }
     if sid == 0x14 || sid == 0x04 {
         c.loeschanfragen += 1;
+    }
+    if sid == 0x19 && c.stumm.contains(&tx) {
+        return Some(vec![0x7F, 0x19, 0x22]); // conditionsNotCorrect
     }
     if tx == 0x7E0 && sid <= 0x0A && modell() == Modell::Golf6 {
         c.obd_zuletzt = Some(Instant::now());
@@ -1034,6 +1058,9 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
     }
     if req.first() == Some(&0x14) {
         c.loeschanfragen += 1;
+    }
+    if req.first() == Some(&0x18) && c.stumm.contains(&u16::from(addr)) {
+        return vec![vec![0x7F, 0x18, 0x22]]; // conditionsNotCorrect
     }
     // Gateway: Verbauliste (0x9F) und Codierung (0x9A)
     if addr == 0x1F && req.first() == Some(&0x1A) && c.kwp.iter().any(|m| m.addr == 0x1F) {

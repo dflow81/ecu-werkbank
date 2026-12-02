@@ -161,7 +161,8 @@ im.save(sys.argv[1])" "$ARBEIT/logo.png"
         obd-live --pids 0C,0D,05,0B,11 --count 100 --interval 250 --csv "$ARBEIT/fahrt.csv" >/dev/null 2>&1
     "$CLI" csv-pdf "$ARBEIT/fahrt.csv" --out "$ARBEIT/messwerte.pdf" >/dev/null 2>&1
     pdf_bild "$ARBEIT/messwerte.pdf" pdf-messwerte
-    "$CLI" "${T[@]}" reparaturbericht --arbeiten "$( [ "${VAG_SPRACHE:-de}" = en ] && echo "Ignition coil cyl. 3 replaced" || echo "Zündspule Zyl. 3 erneuert")" >/dev/null 2>&1
+    # Beifahrertür nachher nicht lesbar: zeigt „nicht nachgeprüft“ im Bericht
+    "$CLI" "${T[@]}" --demo-muster "stumm=0x23" reparaturbericht --arbeiten "$( [ "${VAG_SPRACHE:-de}" = en ] && echo "Ignition coil cyl. 3 replaced" || echo "Zündspule Zyl. 3 erneuert")" >/dev/null 2>&1
     pdf_bild "$(neuestes_pdf)" pdf-reparaturbericht
     "$CLI" "${T[@]}" nachruestung --name AHK --phase vorher >/dev/null 2>&1
     "$CLI" "${T[@]}" nachruestung --name AHK --phase nachher >/dev/null 2>&1

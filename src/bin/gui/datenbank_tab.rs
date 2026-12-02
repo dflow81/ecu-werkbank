@@ -3,12 +3,11 @@
 
 use super::*;
 use ecu_werkbank::db::{self, eigen::mit_db};
-use ecu_werkbank::db::import::Art;
 use ecu_werkbank::db::inhalt::{CanBotschaft, Inhalt};
 use ecu_werkbank::db::textkatalog::Suchfeld;
 use ecu_werkbank::db::paket::{PaketAnpassung, PaketCodierung, PaketDid, PaketFehler, PaketFehlerart, PaketSteuergeraet, FEHLERART_PROTOKOLLE};
 
-type Vorschau = Vec<(PathBuf, Result<(Art, String, Inhalt), String>)>;
+type Vorschau = Vec<(PathBuf, Result<db::import::Vorschau, String>)>;
 
 /// Was gerade bearbeitet wird.
 enum Bearbeitung {
@@ -87,7 +86,7 @@ impl App {
         self.tab = Tab::Datenbank;
         self.im_hintergrund(tr!("Vorschau erstellen"), move || {
             let v: Vorschau = dateien.into_iter().map(|p| {
-                let r = db::import::vorschau(&p, &h, &l).map_err(|e| format!("{e:#}"));
+                let r = mit_db(|d| db::import::vorschau_gegen(d, &p, &h, &l)).map_err(|e| format!("{e:#}"));
                 (p, r)
             }).collect();
             Box::new(move |app: &mut App| {
@@ -97,8 +96,8 @@ impl App {
         });
     }
 
-    /// Dateien wirklich übernehmen (nach der Vorschau).
-    fn db_dateien_uebernehmen(&mut self, dateien: Vec<PathBuf>) {
+    /// Dateien wirklich übernehmen (nach der Vorschau) — nur in der geprüften Fassung.
+    fn db_dateien_uebernehmen(&mut self, dateien: Vec<(PathBuf, u64)>) {
         if dateien.is_empty() {
             return;
         }
@@ -106,9 +105,9 @@ impl App {
         self.im_hintergrund(tr!("Dateien in die Datenbank übernehmen"), move || {
             let zeilen: Vec<String> = dateien
                 .iter()
-                .map(|p| {
+                .map(|(p, fp)| {
                     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    match mit_db(|d| db::import::datei(d, p, &h, &l)) {
+                    match mit_db(|d| db::import::datei_wie_geprueft(d, p, &h, &l, *fp)) {
                         Ok((art, text)) => tr!("✓ {a} — {b}: {c}", a = name, b = art.text(), c = text),
                         Err(e) => tr!("✗ {a}: {e}", a = name, e = format!("{e:#}")),
                     }
@@ -212,7 +211,10 @@ impl App {
             ui.label(tr!("Lizenz:"));
             ui.add(egui::TextEdit::singleline(&mut self.dbs.lizenz).desired_width(100.0).hint_text(tr!("z. B. MIT"))).on_hover_text(tr!("Für DBC und CSV. Ohne Angabe bleiben die Daten nur bei dir."));
             if ui.button(tr!("📂 Datei importieren…")).clicked() {
-                if let Some(v) = rfd::FileDialog::new().add_filter(tr!("Fahrzeugdaten"), &["dbc", "toml", "json", "csv", "odx", "pdx"]).pick_files() {
+                let mut endungen: Vec<String> = ["dbc", "toml", "json", "csv", "odx", "pdx"].map(String::from).to_vec();
+                // eigene Formate der Plugin-Importer
+                endungen.extend(ecu_werkbank::plugins::importer_endungen());
+                if let Some(v) = rfd::FileDialog::new().add_filter(tr!("Fahrzeugdaten"), &endungen).pick_files() {
                     self.db_dateien_importieren(v);
                 }
             }
@@ -604,10 +606,13 @@ impl App {
                 ui.add_space(4.0);
                 let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
                 match r {
-                    Ok((art, text, inhalt)) => {
-                        ui.strong(format!("📄 {name} — {}: {text}", art.text()));
-                        inhalt_baum(ui, inhalt, &format!("v{n}"));
-                        gut.push(p.clone());
+                    Ok(v) => {
+                        ui.strong(format!("📄 {name} — {}: {}", v.art.text(), v.text));
+                        if let Some(t) = v.ersetzt_text() {
+                            ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {t}"));
+                        }
+                        inhalt_baum(ui, &v.inhalt, &format!("v{n}"));
+                        gut.push((p.clone(), v.fingerabdruck));
                     }
                     Err(e) => {
                         ui.colored_label(stufe_color(Stufe::Warnung), format!("✗ {name}: {e}"));

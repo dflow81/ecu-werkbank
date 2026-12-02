@@ -446,9 +446,11 @@ h2("Plugins")
 p("A <b>plugin</b> is a folder in the plugin folder (Tools → Scripts → <b>🧩 Plugins</b> → “📁 Plugin folder”) with a "
   "description <font face='DV-M'>plugin.toml</font>. It can bring <b>functions</b> (scripts as above, started with the ▶ "
   "buttons), <b>decoders</b> that convert the raw bytes of a UDS identifier into plain text, and <b>data</b> for the "
-  "vehicle database (“📦 Import data”). <b>+ Create template</b> creates an example to adapt.")
+  "vehicle database (“📦 Import data”). An <b>importer</b> reads an own file format (own extension) and converts it into "
+  "a data package; such files then go in like any other via import or drag and drop. <b>+ Create template</b> creates "
+  "an example to adapt.")
 kasten("Plugins can only read",
-       "Plugin functions have the same reading commands as scripts, decoders have no access to the car at all. "
+       "Plugin functions have the same reading commands as scripts, decoders and importers have no access to the car at all. "
        "Plugins for <b>coding or flashing are rejected</b>, as are files outside the plugin folder. Still: only use "
        "plugins from a trustworthy source.")
 h2("Extended identification")

@@ -445,7 +445,7 @@ pub fn create(kennzeichen: &str, vin: &str, bezeichnung: &str) -> Result<Vehicle
     if key == UNKNOWN {
         bail!(tr!("Bitte Kennzeichen oder Fahrgestellnummer angeben"));
     }
-    if dir(&key).exists() || crate::ablage::existiert(dir(&key).join("fahrzeug.toml")) {
+    if dir(&key).exists() || crate::ablage::ordner_da(dir(&key)) {
         bail!(tr!("Fahrzeug {key} gibt es schon", key = key));
     }
     let v = Vehicle {
@@ -579,8 +579,74 @@ pub fn stamped(prefix: &str, ext: &str) -> String {
     let p: Vec<&str> = d.split('.').collect();
     let date = if p.len() == 3 { format!("{}-{}-{}", p[2], p[1], p[0]) } else { d.to_string() };
     let secs = crate::report::unix_now() % 60;
-    format!("{prefix}-{date}_{}{secs:02}.{ext}", h.replace(':', ""))
+    let basis = format!("{prefix}-{date}_{}{secs:02}", h.replace(':', ""));
+    // zweiter Name in derselben Sekunde (Doppelklick, zwei Einspiel-Vorgänge …):
+    // `-2`, `-3` … statt die erste Datei zu überschreiben
+    let n = {
+        let mut g = STEMPEL.lock().unwrap_or_else(|e| e.into_inner());
+        let stempel = format!("{date}_{h}{secs:02}");
+        if g.0 != stempel {
+            *g = (stempel, std::collections::BTreeMap::new());
+        }
+        let n = g.1.entry(format!("{basis}.{ext}")).or_insert(0);
+        *n += 1;
+        *n
+    };
+    if n > 1 {
+        format!("{basis}-{n}.{ext}")
+    } else {
+        format!("{basis}.{ext}")
+    }
 }
+
+/// Fertige Datei `teil` unter einem freien Zeitstempel-Namen in `dir` ablegen.
+///
+/// Anders als [`stamped`] auch zwischen zwei Programmen sicher: der Name wird
+/// exklusiv belegt (fester Link, sonst leere Platzhalter-Datei) und erst dann
+/// gefüllt — zwei gleichzeitige Sicherungen bekommen `…_HHMMSS.zip` und `…_HHMMSS-2.zip`.
+pub fn ablegen_frei(teil: &std::path::Path, dir: &std::path::Path, prefix: &str, ext: &str) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
+    let erster = stamped(prefix, ext);
+    // Grundname ohne eine `-n`-Nummer aus diesem Programm
+    let stamm = erster.strip_suffix(&format!(".{ext}")).unwrap_or(&erster);
+    let stamm = match stamm.rsplit_once('-') {
+        Some((a, n)) if n.parse::<u32>().is_ok() && a.contains('_') && !n.contains('_') => a.to_string(),
+        _ => stamm.to_string(),
+    };
+    for n in 1..10_000u32 {
+        let ziel = dir.join(if n == 1 { format!("{stamm}.{ext}") } else { format!("{stamm}-{n}.{ext}") });
+        match std::fs::hard_link(teil, &ziel) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(teil);
+                return Ok(ziel);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            // Dateisystem ohne feste Links (FAT-Stick …): Namen mit leerer Datei belegen
+            Err(_) => match std::fs::OpenOptions::new().write(true).create_new(true).open(&ziel) {
+                Ok(_) => {
+                    if let Err(e) = std::fs::rename(teil, &ziel) {
+                        let _ = std::fs::remove_file(&ziel);
+                        return Err(e);
+                    }
+                    return Ok(ziel);
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            },
+        }
+    }
+    Err(std::io::Error::new(ErrorKind::AlreadyExists, format!("{stamm}.{ext}")))
+}
+
+/// Eindeutiger Name für eine Zwischendatei in `dir` (Programm-Nummer + Zähler).
+pub fn zwischendatei(dir: &std::path::Path, prefix: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".{prefix}.{}-{n}-{}.teil", std::process::id(), crate::report::unix_now()))
+}
+
+/// Schon vergebene Namen der laufenden Sekunde (für [`stamped`]).
+static STEMPEL: std::sync::Mutex<(String, std::collections::BTreeMap<String, u32>)> = std::sync::Mutex::new((String::new(), std::collections::BTreeMap::new()));
 
 /// Alte Ablage (historie/<VIN>, codierung/<VIN>) in die Fahrzeugordner verschieben.
 fn migrate_old_layout() {
@@ -754,12 +820,80 @@ mod tests {
         assert_eq!(crate::ablage::lesen(&aktiv).unwrap(), neu.key, "unberührt");
         assert_eq!(neuer_schluessel("GIBT-ES-NICHT"), None);
 
-        // c) normales Umbenennen hinterlässt keinen Vermerk
+        // c) Ordner nur mit Dokumenten (keine Einträge in der Datenbank) — der
+        //    Vermerk kennt den Abschluss aus der Marke in der Datenbank
+        std::fs::create_dir_all(dir("T-DOK-A").join("berichte")).unwrap();
+        std::fs::write(dir("T-DOK-A").join("berichte/d.pdf"), b"%PDF").unwrap();
+        let vermerk2 = |von: &str, nach: &str| std::fs::write(d.join(".umbenennen-laeuft"), format!("{}\n{}\n{}\nmarke-in-datenbank\n", std::process::id(), rel(von), rel(nach))).unwrap();
+        //    nicht festgeschrieben, Dokumente schon verschoben → zurück
+        std::fs::rename(dir("T-DOK-A"), dir("T-DOK-B")).unwrap();
+        vermerk2("T-DOK-A", "T-DOK-B");
+        let _ = crate::ablage::existiert(dir("T-DOK-A").join("x.toml")); // irgendein Zugriff
+        assert!(dir("T-DOK-A").join("berichte/d.pdf").exists() && !dir("T-DOK-B").exists(), "zurück beim alten Ordner");
+        assert!(!d.join(".umbenennen-laeuft").exists());
+        //    festgeschrieben, Dokumente noch am alten Ort → nachziehen
+        crate::ablage::test_umbenannt_markieren(&dir("T-DOK-A"), &dir("T-DOK-B"));
+        vermerk2("T-DOK-A", "T-DOK-B");
+        let _ = crate::ablage::existiert(dir("T-DOK-A").join("x.toml"));
+        assert!(dir("T-DOK-B").join("berichte/d.pdf").exists() && !dir("T-DOK-A").exists(), "beim neuen Ordner");
+        assert!(!d.join(".umbenennen-laeuft").exists());
+        //    älterer Vermerk ohne Marke und ohne Einträge, beide Ordner belegt: Vermerk bleibt
+        std::fs::create_dir_all(dir("T-DOK-A")).unwrap();
+        vermerk("T-DOK-A", "T-DOK-B");
+        let _ = crate::ablage::existiert(dir("T-DOK-A").join("x.toml"));
+        assert!(d.join(".umbenennen-laeuft").exists(), "unklarer Stand: Vermerk bleibt");
+        std::fs::remove_dir_all(dir("T-DOK-A")).unwrap();
+        let _ = crate::ablage::existiert(dir("T-DOK-A").join("x.toml"));
+        assert!(!d.join(".umbenennen-laeuft").exists(), "nur ein Ordner: erledigt");
+
+        // d) normales Umbenennen hinterlässt keinen Vermerk
         crate::ablage::ordner_umbenennen(&dir("T-UM-2"), &dir(VIN)).unwrap();
         assert!(!d.join(".umbenennen-laeuft").exists());
         assert!(dir(VIN).join("berichte/r.pdf").exists());
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ablegen_frei_ueberschreibt_nie() {
+        let d = std::env::temp_dir().join(format!("ecuwb-frei-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // „anderes Programm“: die Namen der nächsten Sekunden sind schon belegt
+        let probe = stamped("frei-test", "zip");
+        let stamm = probe.trim_end_matches(".zip").to_string();
+        for n in ["", "-2", "-3"] {
+            std::fs::write(d.join(format!("{stamm}{n}.zip")), "fremd").unwrap();
+        }
+        let mut namen = Vec::new();
+        for i in 0..4 {
+            let t = zwischendatei(&d, "frei-test");
+            std::fs::write(&t, format!("eigen {i}")).unwrap();
+            let p = ablegen_frei(&t, &d, "frei-test", "zip").unwrap();
+            assert!(!t.exists(), "Zwischendatei weg");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("eigen {i}"));
+            namen.push(p);
+        }
+        for n in ["", "-2", "-3"] {
+            assert_eq!(std::fs::read_to_string(d.join(format!("{stamm}{n}.zip"))).unwrap(), "fremd", "nicht überschrieben");
+        }
+        namen.sort();
+        namen.dedup();
+        assert_eq!(namen.len(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zeitstempel_namen_sind_eindeutig() {
+        // mehrere Namen in derselben Sekunde: nie zweimal derselbe
+        let namen: Vec<String> = (0..5).map(|_| stamped("test-eindeutig", "pdf")).collect();
+        let mut sortiert = namen.clone();
+        sortiert.sort();
+        sortiert.dedup();
+        assert_eq!(sortiert.len(), namen.len(), "{namen:?}");
+        assert!(namen.iter().all(|n| n.starts_with("test-eindeutig-") && n.ends_with(".pdf")));
+        // anderes Präfix: eigene Zählung
+        assert!(!stamped("test-anders", "pdf").contains("-2."));
     }
 
     #[test]

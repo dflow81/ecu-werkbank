@@ -28,7 +28,12 @@ pub fn run(be: &Backend, db: &LabelDb, active: Option<&str>, progress: impl FnMu
             tr!("{a} neue(r) Fehler seit {b} ({total} gesamt)", a = c.diff.new.len(), b = c.since, total = total),
         )),
         _ if total > 0 => pts.push((Stufe::Hinweis, tr!("{total} Fehler gespeichert (keine neuen)", total = total))),
+        // nicht „keine Fehler“, wenn ein Fehlerspeicher gar nicht gelesen wurde
+        _ if r.abdeckung_text().is_some() => {}
         _ => pts.push((Stufe::Gut, tr!("Keine Fehler gespeichert"))),
+    }
+    if let Some(t) = r.abdeckung_text() {
+        pts.push((Stufe::Hinweis, t));
     }
     // Wiederkehrende Fehler mit früherer Reparatur
     if let Some(c) = &r.comparison {

@@ -60,7 +60,10 @@ fn grundpunkte(r: &ScanReport) -> Vec<Punkt> {
         pts.push(p(crate::trs!("Steuergeräte"), Stufe::Gut, tr!("{a} Steuergerät(e) erreicht", a = r.modules.len())));
     }
     let total = r.total_dtcs();
-    if total == 0 {
+    let offen = r.abdeckung_text();
+    if total == 0 && offen.is_some() {
+        // nicht „keine Fehler“ melden, wenn ein Fehlerspeicher gar nicht gelesen wurde
+    } else if total == 0 {
         pts.push(p(crate::trs!("Fehlerspeicher"), Stufe::Gut, tr!("Keine Fehler gespeichert")));
     } else {
         let list: Vec<String> = r
@@ -70,6 +73,10 @@ fn grundpunkte(r: &ScanReport) -> Vec<Punkt> {
             .map(|m| format!("{} ({})", if m.name.is_empty() { m.addr_text() } else { m.name.clone() }, m.dtc_count()))
             .collect();
         pts.push(p(crate::trs!("Fehlerspeicher"), Stufe::Hinweis, tr!("{total} Fehler gespeichert: {a}", total = total, a = list.join(", "))));
+    }
+    if let Some(t) = offen {
+        // beim Gebrauchtwagen kann ein nicht lesbarer Speicher Mängel verbergen
+        pts.push(p(crate::trs!("Fehlerspeicher"), Stufe::Warnung, t));
     }
 
     // --- Fahrgestellnummern ---
@@ -474,5 +481,20 @@ mod tests {
         assert!(w("Fahrgestellnummer"), "{:?}", bad.punkte);
         assert_eq!(bad.gesamt, Stufe::Warnung);
         assert!(bad.to_pdf().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn nicht_lesbarer_speicher_ist_nicht_gruen() {
+        let m = |name: &str, dtcs: Option<Vec<crate::report::DtcEntry>>| crate::report::ModuleReport { name: name.into(), address: Some(0x01), dtcs, ..Default::default() };
+        let mut r = ScanReport { modules: vec![m("Motor", Some(vec![])), m("Airbag", None)], ..Default::default() };
+        let pts = grundpunkte(&r);
+        let fs: Vec<&Punkt> = pts.iter().filter(|x| x.bereich == "Fehlerspeicher").collect();
+        assert!(!fs.iter().any(|x| x.stufe == Stufe::Gut), "{fs:?}");
+        assert!(fs.iter().any(|x| x.stufe == Stufe::Warnung && x.text.contains("Airbag") && x.text.contains("1 von 2")), "{fs:?}");
+        // alles gelesen: wie bisher grün
+        r.modules[1].dtcs = Some(vec![]);
+        let pts = grundpunkte(&r);
+        assert!(pts.iter().any(|x| x.bereich == "Fehlerspeicher" && x.stufe == Stufe::Gut));
+        assert!(!pts.iter().any(|x| x.bereich == "Fehlerspeicher" && x.stufe == Stufe::Warnung));
     }
 }

@@ -40,7 +40,8 @@ struct Cli {
     /// (Standard: ./labels, sonst ~/.config/ecu-werkbank/labels)
     #[arg(short, long)]
     labels: Option<PathBuf>,
-    /// Nur mit -t demo: Verläufe der Simulation, z. B. "drehzahl=schwanken:2000:3000:10;geschwindigkeit=halten:0"
+    /// Nur mit -t demo/golf6: Verläufe der Simulation, z. B. "drehzahl=schwanken:2000:3000:10;geschwindigkeit=halten:0";
+    /// „stumm=0x23“ macht den Fehlerspeicher eines Steuergeräts nicht lesbar
     #[arg(long, global = true)]
     demo_muster: Option<String>,
     /// Aktives Fahrzeug (Kennzeichen, VIN oder Ordnername) — dort wird gespeichert
@@ -154,7 +155,8 @@ enum DbAktion {
     },
     /// Normdaten und die mitgelieferten Community-Daten übernehmen/aktualisieren
     Eingebaut,
-    /// Beliebige Datei übernehmen — die Art wird erkannt (DBC, Datenpaket, Textkatalog, Label, CSV, ODX/PDX)
+    /// Beliebige Datei übernehmen — die Art wird erkannt (DBC, Datenpaket, Textkatalog, Label, CSV, ODX/PDX,
+    /// eigene Formate über Plugin-Importer)
     Import {
         #[arg(long)]
         datei: Vec<PathBuf>,
@@ -2116,7 +2118,9 @@ fn main() -> Result<()> {
                 None => v.sub("berichte")?.join(ecu_werkbank::vehicle::stamped("fehlerspeicher", "pdf")),
             };
             ecu_werkbank::ablage::schreiben(&out, r.to_pdf())?;
-            let _ = ecu_werkbank::history::save(&r);
+            if let Err(e) = ecu_werkbank::history::save(&r) {
+                eprintln!("{}", tr!("⚠ Scan nicht in der Historie gespeichert: {e}", e = format!("{e:#}")));
+            }
             println!("{}", tr!("PDF: {a}", a = out.display()));
             Ok(())
         }

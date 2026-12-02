@@ -32,7 +32,10 @@ impl App {
                 Box::new(move |app: &mut App| match r {
                     Ok(st) => match ecu_werkbank::vehicle::resolve(st.vin.as_deref(), app.active_vehicle.as_deref()) {
                         Ok(v) => {
-                            let _ = ecu_werkbank::swinfo::save(&v.key, &st);
+                            if let Err(e) = ecu_werkbank::swinfo::save(&v.key, &st) {
+                                app.status = tr!("Softwarestände ausgelesen, aber nicht gespeichert: {e}", e = format!("{e:#}"));
+                                return;
+                            }
                             // neu laden lassen: zeigt den Stand des gewählten Fahrzeugs samt Vergleich
                             app.sw_last = None;
                             app.status = if app.active_vehicle.as_deref() == Some(v.key.as_str()) {
@@ -250,18 +253,24 @@ impl App {
                 let veh = st.scan.assign_vehicle(self.active_vehicle.as_deref()).ok();
                 self.nr_result = ecu_werkbank::retrofit::vergleich(&vorher, &st, &self.db);
                 st.scan.reparatur = tr!("Nachrüstung {a}{b}", a = self.nr_name.trim(), b = if self.nr_notiz.trim().is_empty() { String::new() } else { format!(": {}", self.nr_notiz.trim()) });
-                let _ = ecu_werkbank::history::save(&st.scan);
-                if let Some(v) = veh {
-                    st.codierung.vehicle = v.key.clone();
-                    let _ = ecu_werkbank::backup::save(&st.codierung);
-                    if let Ok(d) = v.sub("berichte") {
-                        let p = d.join(ecu_werkbank::vehicle::stamped("nachruestung", "pdf"));
-                        if ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::retrofit::pdf(self.nr_name.trim(), &vorher, &st, &self.nr_result, &self.nr_notiz)).is_ok() {
-                            self.status = tr!("Nachrüstprotokoll gespeichert: {a}", a = p.display());
-                            self.pdf_last = Some(p);
+                let mut probleme = Vec::new();
+                merken(&mut probleme, &tr!("Scan"), ecu_werkbank::history::save(&st.scan));
+                match veh {
+                    Some(v) => {
+                        st.codierung.vehicle = v.key.clone();
+                        merken(&mut probleme, &tr!("Codiersicherung"), ecu_werkbank::backup::save(&st.codierung));
+                        if let Some(d) = merken(&mut probleme, &tr!("Berichte-Ordner"), v.sub("berichte")) {
+                            let p = d.join(ecu_werkbank::vehicle::stamped("nachruestung", "pdf"));
+                            let pdf = ecu_werkbank::retrofit::pdf(self.nr_name.trim(), &vorher, &st, &self.nr_result, &self.nr_notiz);
+                            if merken(&mut probleme, &p.display().to_string(), ecu_werkbank::ablage::schreiben(&p, pdf)).is_some() {
+                                self.status = tr!("Nachrüstprotokoll gespeichert: {a}", a = p.display());
+                                self.pdf_last = Some(p);
+                            }
                         }
                     }
+                    None => probleme.push(tr!("Fahrzeugordner nicht verfügbar — Codiersicherung und Protokoll")),
                 }
+                probleme_melden(&mut self.status, &probleme);
                 self.nr_vorher = None;
             }
             Err(e) => self.status = tr!("Nachrüstung: {e}", e = e),

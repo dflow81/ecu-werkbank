@@ -5,6 +5,11 @@
 _name = "English"
 
 # --- 25 noch nicht übersetzt ---
+"Ersetzt die vorhandene Quelle „{a}“ (Version {b}, übernommen {c}). Bisher: {d} — danach: {e}" = "Replaces the existing source “{a}” (version {b}, imported {c}). Currently: {d} — afterwards: {e}"
+"Fehlerspeicher von {a} nicht lesbar ({b} von {c} gelesen) — dort sind Fehler möglich. Erneut prüfen." = "Fault memory of {a} not readable ({b} of {c} read) — faults may be stored there. Check again."
+"{a} hat sich seit der Vorschau geändert — nichts übernommen. Bitte erneut prüfen." = "{a} has changed since the preview — nothing imported. Please check again."
+"{a} hat sich während der Vorschau geändert — bitte erneut prüfen." = "{a} changed during the preview — please check again."
+"{a} von {b} Datei(en) nicht übernommen." = "{a} of {b} file(s) not imported."
 "1/3 Teilenummern und Softwarestände …" = "1/3 Part numbers and software versions …"
 "2/3 Codierung …" = "2/3 Coding …"
 "3/3 Anpassungen (dauert einige Minuten) …" = "3/3 Adaptations (takes a few minutes) …"
@@ -3500,3 +3505,24 @@ _name = "English"
 "nicht über die Fahrgestellnummer bestätigt (vom Nutzer freigegeben)" = "not confirmed by VIN (released by the user)"
 "⚠ Fahrzeug nicht über die Fahrgestellnummer bestätigt — Bericht wird so gekennzeichnet." = "⚠ Vehicle not confirmed by VIN — the report is marked accordingly."
 "Nur wenn sicher dasselbe Auto: Bericht auch ohne lesbare Fahrgestellnummer, im PDF als „nicht bestätigt“ gekennzeichnet. Gilt für einen Versuch. Löschen bleibt gesperrt." = "Only if it is certainly the same car: report even without a readable VIN, marked “not confirmed” in the PDF. Valid for one attempt. Clearing stays locked."
+
+# --- 1.3.3: Speicherfehler melden statt verschlucken ---
+" ⚠ Nicht gespeichert: {a}" = " ⚠ Not saved: {a}"
+"Berichte-Ordner" = "Reports folder"
+"Codiersicherung" = "Coding backup"
+"Fahrzeugordner" = "Vehicle folder"
+"Fahrzeugordner nicht verfügbar — Codiersicherung und Protokoll" = "Vehicle folder not available — coding backup and report"
+"Scan" = "Scan"
+"Softwarestände ausgelesen, aber nicht gespeichert: {e}" = "Software versions read, but not saved: {e}"
+"Wartungsplan nicht gespeichert: {e}" = "Maintenance plan not saved: {e}"
+"⚠ Scan nicht in der Historie gespeichert: {e}" = "⚠ Scan not saved in the history: {e}"
+
+# --- 1.3.3: Plugin-Importer ---
+"Importer ohne Namen" = "Importer without a name"
+"Importer „{a}“ ({b}) lieferte kein gültiges Datenpaket" = "Importer “{a}” ({b}) did not return a valid data package"
+"Importer „{a}“ ({b}): umwandeln() muss Text liefern, nicht {c}" = "Importer “{a}” ({b}): umwandeln() must return text, not {c}"
+"Importer „{a}“ ({b}): {c}" = "Importer “{a}” ({b}): {c}"
+"Importer „{a}“: .{b} liest das Programm selbst — bitte eine eigene Endung wählen" = "Importer “{a}”: the program reads .{b} itself — please choose an own extension"
+"Importer „{a}“: keine Dateiendung angegeben" = "Importer “{a}”: no file extension given"
+"{a} ist zu groß für einen Plugin-Importer ({b} MB, höchstens {c} MB)" = "{a} is too large for a plugin importer ({b} MB, at most {c} MB)"
+"über Plugin „{a}“ ({b}): {c}" = "via plugin “{a}” ({b}): {c}"

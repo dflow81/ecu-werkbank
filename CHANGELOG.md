@@ -2,6 +2,36 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Neu
+- **Plugin-Importer:** Ein Plugin kann mit `[[importer]]` ein eigenes Dateiformat (eigene Endung) lesen.
+  Sein Rhai-Skript `fn umwandeln(text)` liefert ein Datenpaket, das wie jedes andere streng geprüft wird.
+  Ohne Zugriff aufs Auto oder aufs Dateisystem, mit Rechenzeit- und Größengrenze. Eingebaute Formate
+  lassen sich nicht ersetzen. Die Datei geht dann über `db import`, die Dateiauswahl oder Ablegen.
+- Simulation: `--demo-muster "stumm=0x23"` macht den Fehlerspeicher eines Steuergeräts nicht lesbar.
+
+### Behoben
+- **Zwei gleichzeitige Datensicherungen** (z. B. GUI und Terminal) überschreiben sich nicht mehr: Jede schreibt
+  in eine eigene Zwischendatei und belegt ihren Namen exklusiv, auch über Programmgrenzen hinweg.
+- **CSV-Aufzeichnungen:** Werte landen immer in der Spalte mit ihrem Namen, auch wenn sich die Reihenfolge
+  ändert oder ein Kanal fehlt. Kanalnamen mit `;` werden beim Einlesen nicht mehr abgeschnitten.
+- **Gebrauchtwagen- und Schnell-Check** melden nicht mehr „Keine Fehler gespeichert“, wenn ein Fehlerspeicher
+  nicht lesbar war. Sie nennen die Steuergeräte und wie viele Fehlerspeicher gelesen wurden.
+- **Abgebrochenes Umbenennen** wird auch bei Ordnern ohne Datenbank-Einträge richtig fortgesetzt: Der Abschluss
+  steht jetzt als Marke in der Datenbank. Bei unklarem Stand bleibt der Vermerk erhalten.
+- `db import` liefert einen Fehlercode, wenn eine Datei nicht übernommen wurde.
+- **Import-Vorschau** zeigt, wenn eine vorhandene Quelle ersetzt würde (bisher/danach). Übernommen wird nur die
+  geprüfte Fassung; hat sich die Datei seit der Vorschau geändert, wird nichts übernommen.
+- **Speicherfehler werden gemeldet** statt verschluckt: Codiersicherung und Scan der Nachrüstung,
+  Gebrauchtwagen-Check, Andere Marken, Softwarestände, Wartungsplan; im Terminal als Warnung.
+- **Zwei Dateien aus derselben Sekunde** (Berichte, Datensicherungen, Sicherheitskopie der Datenbank vor dem
+  Einspielen) überschreiben sich nicht mehr, die zweite heißt `…-2`. Die Datensicherungs-Liste sortiert sie richtig.
+- **Neues Fahrzeug** unter einem Namen, zu dem es schon Einträge in der Datenbank gibt (z. B. nach einer
+  Wiederherstellung), wird abgelehnt statt mit ihnen vermischt.
+- GUI-Test für den Lösch-Knopf im Reparatur-Modus (anderes Auto: nichts gesendet).
+- Handbuch: neues Bild des Reparaturberichts (mit „nicht nachgeprüft“), Plugin-Importer beschrieben.
+
 ## 1.3.2 — 02.12.2026
 
 ### Behoben

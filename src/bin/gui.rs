@@ -115,6 +115,24 @@ fn platz(ui: &mut egui::Ui, breite: f32) {
     }
 }
 
+/// Speicherfehler sammeln statt verschlucken: `was` + Ursache, wenn `r` ein Fehler ist.
+fn merken<T, E: std::fmt::Display>(probleme: &mut Vec<String>, was: &str, r: Result<T, E>) -> Option<T> {
+    match r {
+        Ok(x) => Some(x),
+        Err(e) => {
+            probleme.push(format!("{was}: {e:#}"));
+            None
+        }
+    }
+}
+
+/// Gesammelte Speicherfehler an die Statuszeile hängen.
+fn probleme_melden(status: &mut String, probleme: &[String]) {
+    if !probleme.is_empty() {
+        status.push_str(&tr!(" ⚠ Nicht gespeichert: {a}", a = probleme.join("; ")));
+    }
+}
+
 fn dot(ui: &mut egui::Ui, c: egui::Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 5.0, c);

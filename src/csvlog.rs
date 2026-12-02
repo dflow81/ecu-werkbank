@@ -32,6 +32,11 @@ impl CsvLog {
     }
 
     /// Zeile mit vorgegebener Zeit `t` schreiben (z. B. Scope-Zeitachse).
+    ///
+    /// Die Spalten stehen nach der ersten Zeile fest. Jeder Wert kommt in die Spalte
+    /// mit seinem Namen — auch wenn spätere Zeilen eine andere Reihenfolge haben oder
+    /// Spalten fehlen (dann bleibt das Feld leer). Spalten, die erst später dazukommen,
+    /// haben keinen Platz in der Kopfzeile und werden nicht geschrieben.
     pub fn write_at(&mut self, t: f64, cols: &[(String, String)]) -> Result<()> {
         if self.header.is_none() {
             let names: Vec<String> = cols.iter().map(|(n, _)| n.clone()).collect();
@@ -43,10 +48,17 @@ impl CsvLog {
             writeln!(self.w, "{line}")?;
             self.header = Some(names);
         }
+        let header = self.header.as_ref().expect("Kopfzeile gesetzt");
         let mut line = num(t);
-        for (_, v) in cols {
+        let mut benutzt = vec![false; cols.len()];
+        for name in header {
+            // gleicher Name mehrfach: der Reihe nach zuordnen
+            let i = cols.iter().enumerate().position(|(i, (n, _))| !benutzt[i] && n == name);
             line.push(';');
-            line.push_str(&escape(v));
+            if let Some(i) = i {
+                benutzt[i] = true;
+                line.push_str(&escape(&cols[i].1));
+            }
         }
         writeln!(self.w, "{line}")?;
         // Sofort schreiben: bei Abbruch (Strg-C, Stecker gezogen) bleiben die Daten.
@@ -85,14 +97,14 @@ pub fn parse(text: &str) -> Result<Vec<Column>> {
     let mut lines = text.lines();
     let header = lines.next().ok_or_else(|| anyhow::anyhow!(tr!("leere Datei")))?;
     let sep = if header.contains(';') { ';' } else { ',' };
-    let names: Vec<&str> = header.split(sep).collect();
+    let names = felder(header, sep);
     if names.len() < 2 {
         anyhow::bail!(tr!("keine Messwert-Spalten gefunden"));
     }
     let mut cols: Vec<Column> = names[1..]
         .iter()
         .map(|c| {
-            let c = c.trim().trim_matches('"');
+            let c = c.trim();
             let (name, unit) = match c.rsplit_once(" [") {
                 Some((n, u)) => (n.to_string(), u.trim_end_matches(']').to_string()),
                 None => (c.to_string(), String::new()),
@@ -105,7 +117,7 @@ pub fn parse(text: &str) -> Result<Vec<Column>> {
         if sep == ';' { s.replace(',', ".").parse().ok() } else { s.parse().ok() }
     };
     for line in lines {
-        let f: Vec<&str> = line.split(sep).collect();
+        let f = felder(line, sep);
         let Some(t) = f.first().and_then(|x| num(x)) else { continue };
         for (i, c) in cols.iter_mut().enumerate() {
             if let Some(v) = f.get(i + 1).and_then(|x| num(x)) {
@@ -125,6 +137,32 @@ pub fn num(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     s.replace('.', ",")
+}
+
+/// Eine CSV-Zeile in Felder teilen — mit Anführungszeichen wie [`escape`] sie schreibt
+/// (`"a;b"`, `""` für ein Anführungszeichen im Feld).
+fn felder(line: &str, sep: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut f = String::new();
+    let mut in_q = false;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '"' if in_q && it.peek() == Some(&'"') => {
+                f.push('"');
+                it.next();
+            }
+            '"' if in_q => in_q = false,
+            '"' if f.trim().is_empty() => {
+                f.clear();
+                in_q = true;
+            }
+            c if c == sep && !in_q => out.push(std::mem::take(&mut f)),
+            c => f.push(c),
+        }
+    }
+    out.push(f);
+    out
 }
 
 fn escape(s: &str) -> String {
@@ -162,5 +200,23 @@ mod tests {
         assert_eq!(cols.len(), 1); // Textspalte hat keine Zahlen
         assert_eq!((cols[0].name.as_str(), cols[0].unit.as_str(), cols[0].points.len()), ("Drehzahl", "1/min", 2));
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn spalten_nach_namen_und_semikolon_im_namen() {
+        let p = std::env::temp_dir().join(format!("ecu-werkbank-test-spalten-{}.csv", std::process::id()));
+        let mut log = CsvLog::create(&p).unwrap();
+        let c = |n: &str, v: &str| (n.to_string(), v.to_string());
+        log.write_at(0.0, &[c("Drehzahl [1/min]", "800"), c("Temp; Kühlmittel [°C]", "90")]).unwrap();
+        // andere Reihenfolge, dann eine fehlende und eine neue Spalte
+        log.write_at(1.0, &[c("Temp; Kühlmittel [°C]", "91"), c("Drehzahl [1/min]", "850")]).unwrap();
+        log.write_at(2.0, &[c("Neu", "5"), c("Temp; Kühlmittel [°C]", "92")]).unwrap();
+        let cols = read(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(cols.len(), 2);
+        assert_eq!((cols[0].name.as_str(), cols[0].points.clone()), ("Drehzahl", vec![[0.0, 800.0], [1.0, 850.0]]));
+        assert_eq!((cols[1].name.as_str(), cols[1].unit.as_str()), ("Temp; Kühlmittel", "°C"));
+        assert_eq!(cols[1].points, vec![[0.0, 90.0], [1.0, 91.0], [2.0, 92.0]]);
+        assert_eq!(felder(r#"a;"b;""c""";d"#, ';'), ["a", "b;\"c\"", "d"]);
     }
 }

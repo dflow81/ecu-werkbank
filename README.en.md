@@ -1028,6 +1028,7 @@ can bring three things:
 | `daten = [...]` | data packages, DBC or CSV files for the vehicle database (`plugin daten`, GUI “📦 Import data”; a data package replaces its old version when imported again) |
 | `[[funktion]]` | a Rhai script with the same functions as under Scripts — **read-only** on the car |
 | `[[decoder]]` | converts the raw bytes of a UDS identifier (DID) to text with `fn dekodieren(daten)`; no access to the car, limited computing time; used when the database does not know the identifier |
+| `[[importer]]` | reads an own file format (`endungen = ["wtab"]`): `fn umwandeln(text)` returns the text of a data package; no access to the car or the file system, limited computing time; the result is checked strictly like any data package. Then the file goes in with `db import --datei …`, the file dialog or drag and drop. Built-in formats (.dbc, .toml …) cannot be replaced |
 
 ```bash
 ./target/release/ecu-werkbank plugin neu "My plugin"     # template with examples

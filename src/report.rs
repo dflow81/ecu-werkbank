@@ -532,6 +532,30 @@ impl ScanReport {
         self.modules.iter().map(ModuleReport::dtc_count).sum()
     }
 
+    /// Steuergeräte, deren Fehlerspeicher nicht gelesen werden konnte (Name oder Adresse).
+    pub fn nicht_lesbar(&self) -> Vec<String> {
+        self.modules
+            .iter()
+            .filter(|m| m.dtcs.is_none())
+            .map(|m| if m.name.is_empty() { m.addr_text() } else { m.name.clone() })
+            .collect()
+    }
+
+    /// Satz „Fehlerspeicher von A, B nicht lesbar (x von y gelesen)“ — None, wenn alle gelesen.
+    pub fn abdeckung_text(&self) -> Option<String> {
+        let offen = self.nicht_lesbar();
+        if offen.is_empty() {
+            return None;
+        }
+        let n = self.modules.len();
+        Some(tr!(
+            "Fehlerspeicher von {a} nicht lesbar ({b} von {c} gelesen) — dort sind Fehler möglich. Erneut prüfen.",
+            a = offen.join(", "),
+            b = n - offen.len(),
+            c = n
+        ))
+    }
+
     /// Klartext-Fassung (wie bisher `report` als .txt).
     pub fn to_text(&self) -> String {
         let mut r = String::new();

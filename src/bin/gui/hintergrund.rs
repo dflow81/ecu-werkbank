@@ -517,6 +517,19 @@ mod tests {
         panic!("Reparatur-Scan nicht fertig geworden");
     }
 
+    /// Aufträge des Bus-Arbeiters abwarten und anwenden (wie je Bild).
+    fn bus_abwarten(app: &mut App, ctx: &egui::Context) {
+        for _ in 0..3000 {
+            app.hintergrund_tick(ctx);
+            if !app.bus_beschaeftigt() {
+                app.hintergrund_tick(ctx);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("Hintergrund-Auftrag nicht fertig geworden");
+    }
+
     /// Reparatur-Ablauf der GUI mit dem Demo-Simulator, ohne Fenster:
     /// Vorher-Stand, Wechsel verwirft, Bericht, Speicherfehler, „ohne VIN“ einmalig.
     #[test]
@@ -589,6 +602,46 @@ mod tests {
         assert!(app.pdf_last.is_none() && app.rp_before.is_none());
         app.active_vehicle = None;
         app.verbindung_nr();
+
+        // Lösch-Knopf, Stufe 1: anderes Auto über den Simulator (andere
+        // Adapter-Beschreibung) → als Wechsel erkannt, Vorher-Stand weg, nichts gesendet
+        use ecu_werkbank::sim;
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        assert!(app.rp_before.is_some());
+        let n0 = sim::loeschanfragen();
+        sim::set_modell(sim::Modell::Golf6);
+        app.rp_confirm_clear = true;
+        app.rp_loeschen();
+        bus_abwarten(&mut app, &ctx);
+        sim::set_modell(sim::Modell::Demo);
+        app.verbindung_nr();
+        assert_eq!(sim::loeschanfragen(), n0, "nichts an das andere Auto gesendet");
+        assert!(app.rp_before.is_none() && !app.rp_confirm_clear, "{}", app.status);
+        // Stufe 2: gleicher Adapter, aber die VIN passt nicht zum Vorher-Stand →
+        // die Prüfung im Auftrag sperrt, nichts gesendet
+        app.rp_scan(1);
+        rp_abwarten(&mut app, &ctx);
+        let echt = app.rp_before.as_ref().unwrap().vin.clone();
+        app.rp_before.as_mut().unwrap().vin = Some("WVWZZZ1KZAW000009".into());
+        app.rp_loeschen();
+        bus_abwarten(&mut app, &ctx);
+        assert_eq!(sim::loeschanfragen(), n0, "andere VIN: nichts gesendet");
+        assert!(app.status.contains("gesperrt"), "{}", app.status);
+        assert!(app.rp_cleared.is_empty());
+        // richtiges Auto: gelöscht
+        app.rp_before.as_mut().unwrap().vin = echt;
+        app.rp_loeschen();
+        bus_abwarten(&mut app, &ctx);
+        assert!(sim::loeschanfragen() > n0, "richtiges Auto: gelöscht");
+        assert!(!app.rp_cleared.is_empty() && app.rp_cleared.iter().all(|(_, r)| r.is_ok()), "{:?}", app.rp_cleared);
+        // ohne Vorher-Stand: nichts
+        app.rp_verwerfen();
+        let n1 = sim::loeschanfragen();
+        app.rp_loeschen();
+        bus_abwarten(&mut app, &ctx);
+        assert_eq!(sim::loeschanfragen(), n1, "ohne Vorher-Stand nichts");
+        sim::reset();
 
         // vollständiger Ablauf: Bericht wird gespeichert
         app.rp_scan(1);

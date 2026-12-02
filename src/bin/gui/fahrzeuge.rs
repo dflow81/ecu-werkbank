@@ -902,7 +902,9 @@ impl App {
                 if let Some(i) = del {
                     v.wartung.remove(i);
                 }
-                let _ = vehicle::save(&v);
+                if let Err(e) = vehicle::save(&v) {
+                    self.status = tr!("Wartungsplan nicht gespeichert: {e}", e = format!("{e:#}"));
+                }
             }
             ui.horizontal(|ui| {
                 if ui.small_button(tr!("+ Vorlage (Öl, Filter, Kerzen …)")).clicked() {
@@ -912,7 +914,9 @@ impl App {
                             v.wartung.push(w);
                         }
                     }
-                    let _ = vehicle::save(&v);
+                    if let Err(e) = vehicle::save(&v) {
+                    self.status = tr!("Wartungsplan nicht gespeichert: {e}", e = format!("{e:#}"));
+                }
                 }
             });
             ui.horizontal(|ui| {
@@ -927,7 +931,9 @@ impl App {
                         monate: self.wt_new_mon.trim().parse().ok(),
                         ..Default::default()
                     });
-                    let _ = vehicle::save(&v);
+                    if let Err(e) = vehicle::save(&v) {
+                    self.status = tr!("Wartungsplan nicht gespeichert: {e}", e = format!("{e:#}"));
+                }
                     self.wt_new_name.clear();
                     self.wt_new_km.clear();
                     self.wt_new_mon.clear();

@@ -116,8 +116,19 @@ pub fn liste(ziel: &Path) -> Vec<PathBuf> {
         .filter(|p| p.file_name().and_then(|n| n.to_str()).and_then(zeitstempel).is_some())
         .collect();
     // Name enthält Datum und Uhrzeit → ohne Präfix sortiert = Zeitordnung
-    // (alte und neue Namen gemischt)
-    let key = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).and_then(zeitstempel).unwrap_or("").to_string();
+    // (alte und neue Namen gemischt); zwei aus derselben Sekunde heißen
+    // `…_HHMMSS.zip` und `…_HHMMSS-2.zip` — die Nummer zählt danach
+    let key = |p: &PathBuf| {
+        let rest = p.file_name().and_then(|n| n.to_str()).and_then(zeitstempel).unwrap_or("");
+        let rest = rest.strip_suffix(".zip").unwrap_or(rest);
+        match rest.rsplit_once('_') {
+            Some((datum, nach)) => {
+                let (zeit, n) = nach.split_once('-').map(|(z, n)| (z, n.parse::<u32>().unwrap_or(1))).unwrap_or((nach, 1));
+                (format!("{datum}_{zeit}"), n)
+            }
+            None => (rest.to_string(), 1),
+        }
+    };
     v.sort_by_key(|p| std::cmp::Reverse(key(p)));
     v
 }
@@ -171,14 +182,26 @@ pub fn sichern(ziel: &Path, behalten: usize) -> Result<(PathBuf, usize)> {
         std::fs::write(s_db.join("LIESMICH.txt"), t)?;
         ordner.push((&s_db, DATENBANK));
     }
-    let name = crate::vehicle::stamped(PREFIX, "zip");
-    let fertig = ziel.join(&name);
-    // erst unter anderem Namen schreiben — eine halbe Datei soll nie wie eine Sicherung aussehen
-    let teil = ziel.join(format!("{name}.teil"));
+    // erst in eine eigene Zwischendatei schreiben — eine halbe Datei soll nie wie eine
+    // Sicherung aussehen; danach unter einem Namen ablegen, den kein anderes Programm
+    // gleichzeitig bekommt (zwei Sicherungen in derselben Sekunde)
+    let teil = crate::vehicle::zwischendatei(ziel, PREFIX);
     let n = crate::zip::zip_dirs(&ordner, &teil);
     let _ = std::fs::remove_dir_all(&stufe);
-    let n = n?;
-    std::fs::rename(&teil, &fertig).with_context(|| tr!("Schreiben: {a}", a = fertig.display()))?;
+    let n = match n {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&teil);
+            return Err(e);
+        }
+    };
+    let fertig = match crate::vehicle::ablegen_frei(&teil, ziel, PREFIX, "zip") {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&teil);
+            return Err(anyhow::Error::from(e).context(tr!("Schreiben: {a}", a = ziel.display())));
+        }
+    };
     for alt in liste(ziel).into_iter().skip(behalten.max(1)) {
         let _ = std::fs::remove_file(alt);
     }
@@ -232,8 +255,14 @@ fn datenbank_einspielen(kopie: &Path, ueberschreiben: bool) -> Result<DbEinspiel
     // behalten — sie gehören nicht zu den gesicherten Daten
     let einstellungen = if vorhanden { crate::db::eigen::mit_db(|db| db.einstellungen())? } else { Vec::new() };
     let alt = if vorhanden {
-        let a = pfad.with_file_name(crate::vehicle::stamped("fahrzeugdaten.vor-zurueckspielen", "sqlite"));
-        crate::db::eigen::mit_db(|db| db.sichern(&a)).context(tr!("Bisherige Fahrzeug-Datenbank sichern"))?;
+        let dir = pfad.parent().unwrap_or(Path::new("."));
+        let teil = crate::vehicle::zwischendatei(dir, "fahrzeugdaten");
+        let a = crate::db::eigen::mit_db(|db| db.sichern(&teil))
+            .and_then(|()| Ok(crate::vehicle::ablegen_frei(&teil, dir, "fahrzeugdaten.vor-zurueckspielen", "sqlite")?))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&teil);
+            })
+            .context(tr!("Bisherige Fahrzeug-Datenbank sichern"))?;
         Some(a)
     } else {
         None
@@ -341,15 +370,18 @@ mod tests {
         }
         // Sicherung unter dem alten Namen (vor der Umbenennung) zählt mit
         std::fs::write(ziel.join(format!("{ALT_PREFIX}-2001-01-01_000000.zip")), b"alt").unwrap();
-        sichern(&ziel, 2).unwrap();
-        // zwei bleiben, die neueste vorn (gleiche Sekunde = gleicher Name, ersetzt sich selbst)
+        let (zweite, _) = sichern(&ziel, 3).unwrap();
+        // drei bleiben, die neueste vorn; zwei aus derselben Sekunde ersetzen sich
+        // nicht (`…-2.zip`), die zweite zählt als neuer
         let l = liste(&ziel);
-        assert_eq!(l.len(), 2);
-        assert!(!l[0].to_string_lossy().contains("2000-01"));
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert_ne!(zweite, zip, "zweite Sicherung derselben Sekunde unter eigenem Namen");
+        assert_eq!(l[0], zweite, "die zuletzt angelegte ist die neueste");
+        assert_eq!(l[1], zip);
         assert!(!ziel.join(format!("{PREFIX}-2000-01-00_000000.zip")).exists());
         // nach Datum sortiert, nicht nach Name: die alte Sicherung von 2001 ist
-        // die zweitneueste und bleibt, die von 2000 sind weg
-        assert!(l[1].to_string_lossy().contains(ALT_PREFIX));
+        // die drittneueste und bleibt, die von 2000 sind weg
+        assert!(l[2].to_string_lossy().contains(ALT_PREFIX));
 
         // zurückspielen: Fehlendes kommt wieder, Vorhandenes bleibt
         crate::fehlertexte::setzen("01627", "").unwrap();

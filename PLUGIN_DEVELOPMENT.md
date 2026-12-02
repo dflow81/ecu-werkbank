@@ -1,7 +1,9 @@
 # ECUWerkbank erweitern
 
-Es gibt (noch) keine Plugins mit eigenem Programmcode. Erweitern kann man ECUWerkbank
-heute über **Daten-Dateien**, ohne neu zu bauen, und über **Code** an festen Stellen.
+Erweitern kann man ECUWerkbank über **Daten-Dateien**, ohne neu zu bauen, über
+**Plugins** (Ordner mit `plugin.toml`: lesende Funktionen, Decoder, Importer für eigene
+Dateiformate und Daten — siehe README, Abschnitt „Plugins“, und `src/plugins.rs`) und
+über **Code** an festen Stellen. Plugins können nur lesen; Codierer und Flasher werden abgelehnt.
 Ein Daten-Ordner je Hersteller ist geplant ([ROADMAP.md](ROADMAP.md), Punkt 20).
 
 Grundregel für alle Daten: **nur eigene Inhalte** — aus eigenen Mitschnitten, offenen

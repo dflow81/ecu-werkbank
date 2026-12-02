@@ -1052,6 +1052,7 @@ Ein Plugin ist ein Ordner unter `<Datenordner>/plugins/` (oder `VAG_PLUGINS`) mi
 | `daten = [...]` | Datenpakete, DBC- oder CSV-Dateien für die Fahrzeug-Datenbank (`plugin daten`, GUI „📦 Daten übernehmen“; ein Datenpaket ersetzt beim erneuten Übernehmen seine alte Fassung) |
 | `[[funktion]]` | ein Rhai-Skript mit denselben Funktionen wie unter Skripte — **nur lesen** am Auto |
 | `[[decoder]]` | rechnet die Rohbytes einer UDS-Kennung (DID) mit `fn dekodieren(daten)` in Text um; ohne Zugriff aufs Auto, mit Rechenzeit-Grenze; gilt, wenn die Datenbank die Kennung nicht kennt |
+| `[[importer]]` | liest ein eigenes Dateiformat (`endungen = ["wtab"]`): `fn umwandeln(text)` liefert den Text eines Datenpakets; ohne Zugriff aufs Auto und aufs Dateisystem, mit Rechenzeit-Grenze; das Ergebnis wird wie jedes Datenpaket streng geprüft. Danach geht die Datei mit `db import --datei …`, per Dateiauswahl oder Ablegen. Eingebaute Formate (.dbc, .toml …) lassen sich nicht ersetzen |
 
 ```bash
 ./target/release/ecu-werkbank plugin neu "Mein Plugin"     # Vorlage mit Beispielen

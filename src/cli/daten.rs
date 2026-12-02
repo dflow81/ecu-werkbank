@@ -103,11 +103,19 @@ pub(super) fn db_cmd(aktion: DbAktion, datei: Option<PathBuf>, labels_dir: &std:
             }
         }
         DbAktion::Import { datei, hersteller, lizenz } => {
+            let (gesamt, mut fehler) = (datei.len(), 0usize);
             for p in datei {
                 match ecu_werkbank::db::import::datei(&db, &p, &hersteller, &lizenz) {
                     Ok((art, text)) => println!("{}", tr!("✓ {a} — {b}: {c}", a = p.display(), b = art.text(), c = text)),
-                    Err(e) => println!("{}", tr!("✗ {a}: {e}", a = p.display(), e = format!("{e:#}"))),
+                    Err(e) => {
+                        fehler += 1;
+                        eprintln!("{}", tr!("✗ {a}: {e}", a = p.display(), e = format!("{e:#}")));
+                    }
                 }
+            }
+            // Fehlercode, sobald etwas nicht übernommen wurde (für Skripte)
+            if fehler > 0 {
+                anyhow::bail!(tr!("{a} von {b} Datei(en) nicht übernommen.", a = fehler, b = gesamt));
             }
         }
         DbAktion::Paket { datei, community } => {

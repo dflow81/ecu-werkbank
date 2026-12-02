@@ -73,6 +73,15 @@ pub fn toml_art(text: &str) -> Result<Art> {
 /// Datei übernehmen. `hersteller`: für DBC und ODX (Pflicht bei ODX);
 /// `lizenz`: für DBC und CSV (ohne Lizenz bleibt es lokal).
 pub fn datei(db: &Db, pfad: &Path, hersteller: &str, lizenz: &str) -> Result<(Art, String)> {
+    // eigenes Format eines Plugins (nur Endungen, die das Programm nicht selbst kennt)
+    if erkennen(pfad).is_err() {
+        if let Some((p, i)) = crate::plugins::importer_fuer(pfad) {
+            let text = crate::plugins::importieren(&p, &i, pfad)?;
+            let paket = Datenpaket::aus_text(&text, false)?;
+            let e = db.paket_importieren(&paket, QuellArt::User)?;
+            return Ok((Art::Datenpaket, crate::tr!("über Plugin „{a}“ ({b}): {c}", a = p.kopf.name, b = i.name, c = e.text())));
+        }
+    }
     let art = erkennen(pfad)?;
     let name = pfad.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let text = match art {
@@ -121,6 +130,74 @@ pub fn vorschau(pfad: &Path, hersteller: &str, lizenz: &str) -> Result<(Art, Str
     Ok((art, text, probe.inhalt(q)?))
 }
 
+/// Fingerabdruck des Datei-Inhalts — damit genau die geprüfte Fassung übernommen wird.
+pub fn fingerabdruck(pfad: &Path) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let roh = std::fs::read(pfad).with_context(|| crate::tr!("{a} lesen", a = pfad.display()))?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    roh.hash(&mut h);
+    Ok(h.finish())
+}
+
+/// Ergebnis von [`vorschau_gegen`].
+#[derive(Debug, Clone)]
+pub struct Vorschau {
+    pub art: Art,
+    pub text: String,
+    pub inhalt: super::inhalt::Inhalt,
+    /// Vorhandene Quelle, die beim Übernehmen ersetzt würde (gleicher Name, gleiche Art),
+    /// mit der Zusammenfassung ihres jetzigen Inhalts.
+    pub ersetzt: Option<(super::Quelle, String)>,
+    /// Fingerabdruck der geprüften Datei (siehe [`datei_wie_geprueft`])
+    pub fingerabdruck: u64,
+}
+
+impl Vorschau {
+    /// Satz „ersetzt die vorhandene Quelle …“ (None, wenn sie neu dazukommt).
+    pub fn ersetzt_text(&self) -> Option<String> {
+        let (q, alt) = self.ersetzt.as_ref()?;
+        Some(crate::tr!(
+            "Ersetzt die vorhandene Quelle „{a}“ (Version {b}, übernommen {c}). Bisher: {d} — danach: {e}",
+            a = q.name,
+            b = if q.version.is_empty() { "–" } else { &q.version },
+            c = q.importiert,
+            d = alt,
+            e = self.inhalt.zusammenfassung()
+        ))
+    }
+}
+
+/// Vorschau wie [`vorschau`], dazu: welche Quelle der eigenen Datenbank `db` beim
+/// Übernehmen ersetzt würde, und der Fingerabdruck der geprüften Datei.
+pub fn vorschau_gegen(db: &Db, pfad: &Path, hersteller: &str, lizenz: &str) -> Result<Vorschau> {
+    let fp = fingerabdruck(pfad)?;
+    let (art, text, inhalt) = vorschau(pfad, hersteller, lizenz)?;
+    if fingerabdruck(pfad)? != fp {
+        bail!(crate::tr!("{a} hat sich während der Vorschau geändert — bitte erneut prüfen.", a = pfad.display()));
+    }
+    // nur diese Arten ersetzen beim Übernehmen eine Quelle mit gleichem Namen
+    let ersetzt = if matches!(art, Art::Datenpaket | Art::Textkatalog | Art::Odx) {
+        match db.quellen()?.into_iter().find(|q| q.art == inhalt.quelle.art && q.name == inhalt.quelle.name) {
+            Some(q) => {
+                let alt = db.inhalt(q.id)?.zusammenfassung();
+                Some((q, alt))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    Ok(Vorschau { art, text, inhalt, ersetzt, fingerabdruck: fp })
+}
+
+/// Datei übernehmen — aber nur, wenn sie noch genau so ist wie in der Vorschau.
+pub fn datei_wie_geprueft(db: &Db, pfad: &Path, hersteller: &str, lizenz: &str, fp: u64) -> Result<(Art, String)> {
+    if fingerabdruck(pfad)? != fp {
+        bail!(crate::tr!("{a} hat sich seit der Vorschau geändert — nichts übernommen. Bitte erneut prüfen.", a = pfad.display()));
+    }
+    datei(db, pfad, hersteller, lizenz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +236,16 @@ mod tests {
         assert_eq!(art, Art::Datenpaket);
         assert_eq!(i.steuergeraete[0].2.name, "Bordnetz");
         assert_eq!(i.steuergeraete[0].1, "Volkswagen");
+        // Vorschau gegen die eigene Datenbank: „P“ gibt es schon → wird ersetzt
+        let v = vorschau_gegen(&db, &paket, "", "").unwrap();
+        let t = v.ersetzt_text().expect("ersetzt vorhandene Quelle");
+        assert!(t.contains("„P“"), "{t}");
+        assert!(vorschau_gegen(&Db::im_speicher().unwrap(), &paket, "", "").unwrap().ersetzt.is_none());
+        // Datei nach der Vorschau geändert: nicht übernehmen
+        std::fs::write(&paket, "[quelle]\nname = \"P\"\nlizenz = \"CC0-1.0\"\n").unwrap();
+        let e = datei_wie_geprueft(&db, &paket, "", "", v.fingerabdruck).unwrap_err();
+        assert!(format!("{e:#}").contains("seit der Vorschau geändert"), "{e:#}");
+        assert_eq!(db.inhalt(v.ersetzt.as_ref().unwrap().0.id).unwrap().steuergeraete.len(), 1, "alte Quelle unberührt");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
