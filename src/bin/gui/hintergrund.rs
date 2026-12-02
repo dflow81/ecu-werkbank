@@ -755,6 +755,52 @@ mod tests {
     }
 
     #[test]
+    fn sicherung_ansehen_und_ein_fahrzeug_einspielen() {
+        use ecu_werkbank::datensicherung as ds;
+        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-ds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        let daten = wurzel.join("daten");
+        std::env::set_var("VAG_DATA_DIR", &daten);
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        let fz = daten.join("fahrzeuge").join("T-X");
+        ecu_werkbank::ablage::schreiben(fz.join("fahrzeug.toml"), "key = \"T-X\"\nkennzeichen = \"T X 9\"\n").unwrap();
+        std::fs::create_dir_all(wurzel.join("stick")).unwrap();
+        let (zip, _) = ds::sichern(&wurzel.join("stick"), 3).unwrap();
+        ecu_werkbank::ablage::entfernen(fz.join("fahrzeug.toml")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.sicherung_ansehen(zip.clone());
+        for _ in 0..200 {
+            app.datensicherung_tick(&ctx);
+            if app.ds_inhalt_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (z, inh) = app.ds_inhalt.clone().expect(&app.status);
+        assert_eq!(z, zip);
+        let f = inh.fahrzeuge.iter().find(|f| f.schluessel == "T-X").unwrap();
+        assert_eq!(f.neu, f.dateien, "{f:?}");
+        assert_eq!(ds::fahrzeug_zurueckspielen(&zip, "T-X", &ds::FahrzeugZiel::Hier { ueberschreiben: false }).unwrap().0, 1);
+        assert!(ecu_werkbank::ablage::existiert(fz.join("fahrzeug.toml")));
+        // kaputte Datei: Meldung statt Absturz
+        std::fs::write(wurzel.join("kaputt.zip"), b"kein zip").unwrap();
+        app.sicherung_ansehen(wurzel.join("kaputt.zip"));
+        for _ in 0..200 {
+            app.datensicherung_tick(&ctx);
+            if app.ds_inhalt_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(app.ds_inhalt.is_none());
+        assert!(app.status.contains("nicht gelesen"), "{}", app.status);
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};
         let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());

@@ -507,6 +507,11 @@ When the program starts, a hint appears if something is due on the active vehicl
 (USB stick, cloud folder). The GUI then backs up by itself on start when the last backup is
 older than configured and the folder is reachable; old backups are cleaned up except for the
 newest ones. “Restore backup” brings back missing files without overwriting existing ones.
+**“🔍 View backup …”** first shows what is in the archive: per vehicle whether it is new here,
+the same or different (conflict), plus own texts, labels and the data sources of the vehicle
+database. Single vehicles can then be restored on their own, or first put readable into a
+separate folder without touching the data here (CLI: `datensicherung-inhalt <ZIP>`,
+`datensicherung-zurueck <ZIP> --fahrzeug <folder> [--ordner <target>]`).
 
 More helpers in the GUI:
 

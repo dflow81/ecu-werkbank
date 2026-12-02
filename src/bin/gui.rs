@@ -474,6 +474,9 @@ struct App {
     /// Datensicherung: Einstellungen (Eingabe), laufender Job, beim Start schon geprüft?
     ds: ecu_werkbank::datensicherung::Einstellung,
     ds_job: Option<mpsc::Receiver<Result<(PathBuf, usize), String>>>,
+    /// Sicherung ansehen: laufendes Lesen und Ergebnis (ZIP, Inhalt)
+    ds_inhalt_job: Option<mpsc::Receiver<Result<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt), String>>>,
+    ds_inhalt: Option<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt)>,
     ds_geprueft: bool,
     /// Fehlertext-Gerüst: laufende Abfrage, Fortschritt, Ergebnis, Eingaben je Code
     fg_job: Option<mpsc::Receiver<FgMsg>>,
@@ -1006,6 +1009,12 @@ impl eframe::App for App {
                 if let (Ok(a), Ok(b)) = (std::env::var("VAG_CSV_A"), std::env::var("VAG_CSV_B")) {
                     self.scope_csv_laden(std::path::Path::new(&a));
                     self.scope_vergleich_start(std::path::Path::new(&b));
+                }
+            }
+            "datensicherung" => {
+                // Bildschirmfoto: Inhalt einer Datensicherung (VAG_ZIP)
+                if let Ok(z) = std::env::var("VAG_ZIP") {
+                    self.sicherung_ansehen(PathBuf::from(z));
                 }
             }
             "pdf" => {

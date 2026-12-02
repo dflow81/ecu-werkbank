@@ -425,7 +425,9 @@ code("~/.local/share/ecu-werkbank/",
      "    fahrzeuge/<VIN>/berichte/   PDFs and logs",
      "    vor-datenbank/         the files from before version 0.4 (just to be safe)")
 p("Vehicle → Vehicles &amp; maintenance → <b>Data backup</b> writes everything as a ZIP with readable files, e.g. to a "
-  "USB stick, and restores it too.")
+  "USB stick, and restores it too. <b>🔍 View backup</b> first shows per vehicle whether it is new here, the same "
+  "or different; single vehicles can be restored on their own or first put into a separate folder. Restoring "
+  "never changes existing files.")
 
 # ---------------------------------------------------------------- 10
 h1("10  Test run and safety &amp; assistance")

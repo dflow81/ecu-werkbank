@@ -281,6 +281,111 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => self.ds_job = None,
             }
         }
+        if let Some(rx) = &self.ds_inhalt_job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.ds_inhalt_job = None;
+                    match r {
+                        Ok(x) => {
+                            self.status = tr!("Sicherung gelesen: {a} Fahrzeug(e)", a = x.1.fahrzeuge.len());
+                            self.ds_inhalt = Some(x);
+                        }
+                        Err(e) => self.status = tr!("Sicherung kann nicht gelesen werden: {e}", e = e),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                Err(mpsc::TryRecvError::Disconnected) => self.ds_inhalt_job = None,
+            }
+        }
+    }
+
+    /// Inhalt einer Sicherung im Hintergrund lesen (nur Dateien, kein Adapter).
+    pub(super) fn sicherung_ansehen(&mut self, zip: PathBuf) {
+        if self.ds_inhalt_job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = ecu_werkbank::datensicherung::inhalt(&zip).map(|i| (zip, i)).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(r);
+        });
+        self.ds_inhalt_job = Some(rx);
+        self.ds_inhalt = None;
+        self.status = tr!("Sicherung wird gelesen …");
+    }
+
+    /// Gelesenen Sicherungsinhalt anzeigen, mit Knöpfen je Fahrzeug.
+    fn ui_sicherung_inhalt(&mut self, ui: &mut egui::Ui) {
+        use ecu_werkbank::datensicherung as ds;
+        let Some((zip, inh)) = &self.ds_inhalt else { return };
+        let zip = zip.clone();
+        let mut schliessen = false;
+        let mut aktion: Option<(String, ds::FahrzeugZiel)> = None;
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr!("Inhalt von {a}", a = zip.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+            if ui.small_button(tr!("✖ schließen")).clicked() {
+                schliessen = true;
+            }
+        });
+        if inh.fahrzeuge.is_empty() {
+            ui.weak(tr!("Keine Fahrzeuge in dieser Sicherung."));
+        }
+        for f in &inh.fahrzeuge {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(&f.bezeichnung).strong());
+                ui.weak(format!("({}, {})", f.schluessel, tr!("{a} Datei(en)", a = f.dateien)));
+            });
+            ui.indent(("ds_fz", &f.schluessel), |ui| {
+                let farbe = if f.anders.is_empty() { stufe_color(Stufe::Gut) } else { stufe_color(Stufe::Hinweis) };
+                ui.colored_label(farbe, f.zustand());
+                for a in f.anders.iter().take(5) {
+                    ui.weak(tr!("anders: {a}", a = a));
+                }
+                if f.anders.len() > 5 {
+                    ui.weak(tr!("… und {a} weitere", a = f.anders.len() - 5));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(f.neu > 0, egui::Button::new(tr!("↩ nur dieses einspielen")))
+                        .on_hover_text(tr!("Holt die fehlenden Dateien dieses Fahrzeugs zurück. Vorhandene Dateien bleiben unverändert."))
+                        .clicked()
+                    {
+                        aktion = Some((f.schluessel.clone(), ds::FahrzeugZiel::Hier { ueberschreiben: false }));
+                    }
+                    if ui
+                        .button(tr!("📂 in eigenen Ordner …"))
+                        .on_hover_text(tr!("Legt die Dateien dieses Fahrzeugs lesbar in einem Ordner deiner Wahl ab — zum Ansehen oder Vergleichen, ohne die Daten hier anzufassen."))
+                        .clicked()
+                    {
+                        if let Some(o) = rfd::FileDialog::new().set_title(tr!("Ordner für das Fahrzeug")).pick_folder() {
+                            aktion = Some((f.schluessel.clone(), ds::FahrzeugZiel::Ordner(o)));
+                        }
+                    }
+                });
+            });
+        }
+        egui::CollapsingHeader::new(tr!("Übrige Daten")).id_source("ds_inhalt_rest").show(ui, |ui| {
+            for z in inh.zeilen_rest() {
+                ui.label(z);
+            }
+        });
+        if let Some((schluessel, ziel)) = aktion {
+            self.status = match ds::fahrzeug_zurueckspielen(&zip, &schluessel, &ziel) {
+                Ok((n, u)) => match &ziel {
+                    ds::FahrzeugZiel::Ordner(o) => tr!("{a} Datei(en) von {b} abgelegt in {c}", a = n, b = schluessel, c = o.display()),
+                    ds::FahrzeugZiel::Hier { .. } => tr!("{a} Datei(en) von {b} eingespielt, {c} vorhandene unverändert", a = n, b = schluessel, c = u),
+                },
+                Err(e) => format!("{e:#}"),
+            };
+            if matches!(ziel, ds::FahrzeugZiel::Hier { .. }) {
+                // Ansicht auffrischen, damit „neu“/„gleich“ stimmt
+                self.sicherung_ansehen(zip.clone());
+            }
+        }
+        if schliessen {
+            self.ds_inhalt = None;
+        }
     }
 
     pub(super) fn datensicherung_starten(&mut self, ziel: PathBuf, behalten: usize) {
@@ -298,7 +403,7 @@ impl App {
     /// Einstellungen und Knöpfe der Datensicherung.
     pub(super) fn ui_datensicherung(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::datensicherung as ds;
-        egui::CollapsingHeader::new(tr!("💾 Datensicherung (alle Fahrzeuge)")).id_source("datensicherung").show(ui, |ui| {
+        egui::CollapsingHeader::new(tr!("💾 Datensicherung (alle Fahrzeuge)")).id_source("datensicherung").default_open(self.ds_inhalt_job.is_some() || self.ds_inhalt.is_some()).show(ui, |ui| {
             ui.label(tr!("Sichert den ganzen Datenordner (Fahrzeuge, Scans, Sicherungen, eigene Texte) und deine eigenen Labels als ZIP in einen Ordner deiner Wahl — am besten USB-Stick oder Cloud-Ordner. Beim Start sichert ecu-werkbank von selbst, wenn es wieder Zeit ist und der Ordner erreichbar ist."));
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Ordner:"));
@@ -336,6 +441,23 @@ impl App {
                 if busy {
                     ui.spinner();
                 }
+                let liest = self.ds_inhalt_job.is_some();
+                if ui
+                    .add_enabled(!liest, egui::Button::new(tr!("🔍 Sicherung ansehen …")))
+                    .on_hover_text(tr!("Zeigt, was in einer Sicherung steckt und was davon hier schon vorhanden ist — einzelne Fahrzeuge lassen sich gezielt einspielen."))
+                    .clicked()
+                {
+                    let mut dlg = rfd::FileDialog::new().add_filter("ZIP", &["zip"]).set_title(tr!("Datensicherung wählen"));
+                    if ziel.is_dir() {
+                        dlg = dlg.set_directory(&ziel);
+                    }
+                    if let Some(z) = dlg.pick_file() {
+                        self.sicherung_ansehen(z);
+                    }
+                }
+                if liest {
+                    ui.spinner();
+                }
                 if ui.button(tr!("↩ Sicherung einspielen …")).on_hover_text(tr!("Holt fehlende Dateien aus einer Sicherung zurück (z. B. nach Neuinstallation). Vorhandene Dateien bleiben unverändert.")).clicked() {
                     let mut dlg = rfd::FileDialog::new().add_filter("ZIP", &["zip"]).set_title(tr!("Datensicherung wählen"));
                     if ziel.is_dir() {
@@ -366,6 +488,7 @@ impl App {
             if g.ziel_fehlt() {
                 ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Ordner gerade nicht erreichbar — USB-Stick eingesteckt?"));
             }
+            self.ui_sicherung_inhalt(ui);
         });
     }
 

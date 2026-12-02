@@ -497,6 +497,9 @@ Codierung.
 ./target/release/ecu-werkbank datensicherung --ziel /media/usb/ecu-werkbank --tage 7 --behalten 8   # einrichten
 ./target/release/ecu-werkbank datensicherung                    # jetzt sichern (alle Fahrzeuge + eigene Labels)
 ./target/release/ecu-werkbank datensicherung-zurueck /media/usb/ecu-werkbank/ecu-werkbank-sicherung-….zip
+./target/release/ecu-werkbank datensicherung-inhalt /media/usb/…/ecu-werkbank-sicherung-….zip   # nur ansehen
+./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner>   # nur ein Fahrzeug (Ordnername aus …-inhalt)
+./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner> --ordner ~/ansehen   # in eigenen Ordner
 ```
 
 GUI: **„✅ Schnell-Check“** oben (Ergebnisfenster mit Ampel), Reiter
@@ -513,7 +516,10 @@ Beim Programmstart erscheint ein Hinweis, wenn beim aktiven Fahrzeug etwas fäll
 (USB-Stick, Cloud-Ordner). Die GUI sichert dann beim Start von selbst, wenn die letzte
 Sicherung älter als eingestellt ist und der Ordner erreichbar ist; alte Sicherungen werden bis
 auf die neuesten aufgeräumt. „Sicherung einspielen“ holt fehlende Dateien zurück, ohne
-vorhandene zu überschreiben.
+vorhandene zu überschreiben. **„🔍 Sicherung ansehen …“** zeigt vorher, was im Archiv steckt:
+je Fahrzeug, ob es hier neu, gleich oder anders (Konflikt) ist, dazu eigene Texte, Labels und die
+Datenquellen der Fahrzeug-Datenbank. Einzelne Fahrzeuge lassen sich dann gezielt einspielen oder
+erst lesbar in einen eigenen Ordner legen, ohne die Daten hier anzufassen.
 
 Weitere Hilfen in der GUI:
 

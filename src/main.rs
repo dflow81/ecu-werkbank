@@ -908,6 +908,16 @@ enum Command {
         /// Auch vorhandene Dateien überschreiben
         #[arg(long)]
         ueberschreiben: bool,
+        /// Nur dieses Fahrzeug (Ordnername aus datensicherung-inhalt)
+        #[arg(long)]
+        fahrzeug: Option<String>,
+        /// Mit --fahrzeug: nicht in die Daten hier, sondern als lesbare Dateien in diesen Ordner
+        #[arg(long, requires = "fahrzeug")]
+        ordner: Option<PathBuf>,
+    },
+    /// Inhalt einer Datensicherung ansehen (Fahrzeuge, Konflikte, Datenquellen) — ändert nichts
+    DatensicherungInhalt {
+        datei: PathBuf,
     },
     /// Fahrzeug aus einer akte-zip-Sicherung wieder einspielen (z. B. nach Neuinstallation)
     FahrzeugImport {
@@ -2304,8 +2314,28 @@ fn main() -> Result<()> {
             println!("{}", tr!("Datensicherung: {a} Dateien gesichert in {b}", a = n, b = p.display()));
             Ok(())
         }
-        Command::DatensicherungZurueck { datei, ueberschreiben } => {
+        Command::DatensicherungZurueck { datei, ueberschreiben, fahrzeug: Some(key), ordner } => {
+            use ecu_werkbank::datensicherung::{fahrzeug_zurueckspielen, FahrzeugZiel};
+            let ziel = match ordner {
+                Some(o) => FahrzeugZiel::Ordner(o),
+                None => FahrzeugZiel::Hier { ueberschreiben },
+            };
+            let (ein, ueber) = fahrzeug_zurueckspielen(&datei, &key, &ziel)?;
+            println!("{}", tr!("Fahrzeug {a}: {b} Datei(en) eingespielt, {c} schon vorhanden (unverändert).", a = key, b = ein, c = ueber));
+            if let FahrzeugZiel::Ordner(o) = &ziel {
+                println!("{}", tr!("Liegt in {a} — ansehen oder mit VAG_DATA_DIR={a} als eigenen Datenordner öffnen.", a = o.display()));
+            }
+            Ok(())
+        }
+        Command::DatensicherungZurueck { datei, ueberschreiben, .. } => {
             println!("{}", ecu_werkbank::datensicherung::zurueckspielen(&datei, ueberschreiben)?.text());
+            Ok(())
+        }
+        Command::DatensicherungInhalt { datei } => {
+            for z in ecu_werkbank::datensicherung::inhalt(&datei)?.zeilen() {
+                println!("{z}");
+            }
+            println!("{}", tr!("\nEinzelnes Fahrzeug: ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner> [--ordner <Ziel>]"));
             Ok(())
         }
         Command::FahrzeugImport { datei, ueberschreiben } => {

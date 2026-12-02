@@ -335,6 +335,259 @@ pub fn zurueckspielen(zip: &Path, ueberschreiben: bool) -> Result<Eingespielt> {
     r
 }
 
+/// Ein Fahrzeug in einer Sicherung, verglichen mit den Daten hier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FahrzeugInhalt {
+    /// Ordnername (`fahrzeuge/<schluessel>/`)
+    pub schluessel: String,
+    /// Kennzeichen · Name · VIN aus der gesicherten `fahrzeug.toml`
+    pub bezeichnung: String,
+    /// Dateien in der Sicherung
+    pub dateien: usize,
+    /// hier noch nicht vorhanden
+    pub neu: usize,
+    /// hier vorhanden und gleich
+    pub gleich: usize,
+    /// hier vorhanden, aber anders (Konflikt — bleibt beim Einspielen, außer „überschreiben“)
+    pub anders: Vec<String>,
+}
+
+impl FahrzeugInhalt {
+    pub fn zustand(&self) -> String {
+        if self.neu == self.dateien {
+            tr!("neu — gibt es hier noch nicht")
+        } else if self.anders.is_empty() && self.neu == 0 {
+            tr!("hier schon vorhanden, alles gleich")
+        } else {
+            tr!("{a} neu, {b} gleich, {c} anders (Konflikt)", a = self.neu, b = self.gleich, c = self.anders.len())
+        }
+    }
+}
+
+/// Inhalt einer Datensicherung — vor dem Einspielen ansehen ([`inhalt`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SicherungsInhalt {
+    pub fahrzeuge: Vec<FahrzeugInhalt>,
+    /// übrige Daten (Ansichten, Einstellungen …): (neu, gleich, anders)
+    pub sonstiges: (usize, usize, usize),
+    /// Dateien mit eigenen Texten (werden beim Einspielen ergänzt, Vorhandenes bleibt)
+    pub eigene_texte: usize,
+    /// eigene Label-Dateien
+    pub labels: usize,
+    /// Datenquellen in der Datenbank-Kopie (Name, Art, „nur lokal“); None = keine Kopie (ältere Version)
+    pub quellen: Option<Vec<(String, String, bool)>>,
+    /// Würde die Datenbank-Kopie beim normalen Einspielen übernommen? (nur, wenn hier noch keine eigenen Daten sind)
+    pub datenbank_wird_uebernommen: bool,
+}
+
+impl SicherungsInhalt {
+    /// Klartext, je Zeile ein Punkt.
+    pub fn zeilen(&self) -> Vec<String> {
+        let mut z = vec![tr!("Fahrzeuge: {a}", a = self.fahrzeuge.len())];
+        for f in &self.fahrzeuge {
+            z.push(format!("  {} — {} ({})", f.schluessel, f.bezeichnung, tr!("{a} Datei(en)", a = f.dateien)));
+            z.push(format!("      {}", f.zustand()));
+            for a in f.anders.iter().take(5) {
+                z.push(tr!("      anders: {a}", a = a));
+            }
+            if f.anders.len() > 5 {
+                z.push(tr!("      … und {a} weitere", a = f.anders.len() - 5));
+            }
+        }
+        z.extend(self.zeilen_rest());
+        z
+    }
+
+    /// Nur der Teil ohne die Fahrzeuge (übrige Daten, Texte, Labels, Datenbank).
+    pub fn zeilen_rest(&self) -> Vec<String> {
+        let mut z = Vec::new();
+        let (n, g, a) = self.sonstiges;
+        z.push(tr!("Übrige Daten (Ansichten, Einstellungen …): {a} neu, {b} gleich, {c} anders", a = n, b = g, c = a));
+        z.push(tr!("Eigene Texte: {a} Datei(en) — beim Einspielen wird ergänzt, Vorhandenes bleibt", a = self.eigene_texte));
+        z.push(tr!("Eigene Labels: {a} Datei(en)", a = self.labels));
+        match &self.quellen {
+            None => z.push(tr!("Keine Kopie der Fahrzeug-Datenbank (ältere Sicherung).")),
+            Some(q) => {
+                z.push(tr!("Fahrzeug-Datenbank: {a} Datenquelle(n)", a = q.len()));
+                for (name, art, lokal) in q {
+                    z.push(format!("  {name} ({art}){}", if *lokal { tr!(" — nur lokal, nicht weitergeben") } else { String::new() }));
+                }
+                z.push(if self.datenbank_wird_uebernommen {
+                    tr!("  → wird beim Einspielen übernommen (hier gibt es noch keine eigenen Daten).")
+                } else {
+                    tr!("  → wird beim Einspielen NICHT übernommen, weil hier schon eigene Daten sind (nur mit „überschreiben“).")
+                });
+            }
+        }
+        z
+    }
+}
+
+/// Sicherung entpacken (mit voller Prüfung) und `f` mit dem Ordner und der Dateiliste aufrufen.
+fn entpackt<T>(zip: &Path, f: impl FnOnce(&Path, &[String]) -> Result<T>) -> Result<T> {
+    let tmp = std::env::temp_dir().join(format!("ecu-werkbank-ansehen-{}-{}", std::process::id(), crate::report::unix_now()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let r = (|| {
+        let dateien = crate::zip::unzip_to(zip, &tmp, true).with_context(|| tr!("Die Sicherung {a} ist beschädigt oder unvollständig — nichts eingespielt", a = zip.display()))?;
+        if !dateien.iter().any(|d| d.starts_with(&format!("{DATEN}/")) || d.starts_with(&format!("{ALT_DATEN}/"))) {
+            bail!(tr!("Das ist keine ECUWerkbank-Datensicherung: {a}", a = zip.display()));
+        }
+        f(&tmp, &dateien)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+/// Pfad im Datenordner zu einer Datei der Sicherung (`ecu-werkbank-daten/…`), sonst None.
+fn daten_rel(rel: &str) -> Option<&str> {
+    rel.strip_prefix(&format!("{DATEN}/")).or_else(|| rel.strip_prefix(&format!("{ALT_DATEN}/")))
+}
+
+/// Inhalt hier (Ablage-Eintrag oder Datei), None = nicht vorhanden.
+fn hier_lesen(ziel: &Path) -> Option<Vec<u8>> {
+    if crate::ablage::ist_daten(ziel) {
+        crate::ablage::lesen(ziel).ok().map(String::into_bytes)
+    } else {
+        std::fs::read(ziel).ok()
+    }
+}
+
+/// Was in einer Sicherung steckt und was davon hier schon (gleich oder anders) vorhanden ist.
+/// Ändert nichts.
+pub fn inhalt(zip: &Path) -> Result<SicherungsInhalt> {
+    entpackt(zip, |tmp, dateien| {
+        let daten = crate::history::data_dir();
+        let mut erg = SicherungsInhalt::default();
+        let mut fz: std::collections::BTreeMap<String, FahrzeugInhalt> = Default::default();
+        for rel in dateien {
+            if rel.starts_with(&format!("{LABELS}/")) || rel.starts_with(&format!("{ALT_LABELS}/")) {
+                erg.labels += 1;
+                continue;
+            }
+            let Some(r) = daten_rel(rel) else { continue };
+            // Einstellung der Sicherung selbst (Zeitpunkt der letzten) — gehört zu diesem Rechner
+            if r == "datensicherung.toml" {
+                continue;
+            }
+            // eigene Texte (oberste Ebene) stehen hier in der Datenbank — eigene Zeile
+            if crate::db::eigen::bereich_zur_datei(r).is_some() {
+                erg.eigene_texte += 1;
+                continue;
+            }
+            let gesichert = std::fs::read(tmp.join(rel))?;
+            let hier = hier_lesen(&daten.join(r));
+            let zustand = match &hier {
+                None => 0,
+                Some(h) if *h == gesichert => 1,
+                Some(_) => 2,
+            };
+            match r.strip_prefix("fahrzeuge/").and_then(|x| x.split_once('/')) {
+                Some((key, datei)) => {
+                    let f = fz.entry(key.to_string()).or_insert_with(|| FahrzeugInhalt {
+                        schluessel: key.to_string(),
+                        bezeichnung: String::new(),
+                        dateien: 0,
+                        neu: 0,
+                        gleich: 0,
+                        anders: Vec::new(),
+                    });
+                    f.dateien += 1;
+                    match zustand {
+                        0 => f.neu += 1,
+                        1 => f.gleich += 1,
+                        _ => f.anders.push(datei.to_string()),
+                    }
+                    if datei == "fahrzeug.toml" {
+                        if let Ok(v) = toml::from_str::<crate::vehicle::Vehicle>(&String::from_utf8_lossy(&gesichert)) {
+                            f.bezeichnung = v.label();
+                        }
+                    }
+                }
+                None => match zustand {
+                    0 => erg.sonstiges.0 += 1,
+                    1 => erg.sonstiges.1 += 1,
+                    _ => erg.sonstiges.2 += 1,
+                },
+            }
+        }
+        erg.fahrzeuge = fz.into_values().collect();
+        let kopie = tmp.join(DATENBANK).join(DB_DATEI);
+        if kopie.is_file() {
+            let db = crate::db::Db::oeffnen(&kopie)?;
+            erg.quellen = Some(db.quellen()?.into_iter().map(|q| (q.name.clone(), q.art.text().to_string(), !q.ist_teilbar())).collect());
+            let pfad = crate::db::standard_pfad();
+            erg.datenbank_wird_uebernommen = !pfad.exists() || !crate::db::eigen::mit_db(|db| db.hat_eigene_daten())?;
+        }
+        Ok(erg)
+    })
+}
+
+/// Wohin [`fahrzeug_zurueckspielen`] ein Fahrzeug einspielt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FahrzeugZiel {
+    /// in die Daten hier; vorhandene Dateien bleiben, außer `ueberschreiben`
+    Hier { ueberschreiben: bool },
+    /// als lesbare Dateien in einen eigenen Ordner (`<ordner>/fahrzeuge/<schluessel>/…`) —
+    /// zum Ansehen, ohne die Daten hier anzufassen; mit `VAG_DATA_DIR=<ordner>` auch als
+    /// eigener Datenordner nutzbar
+    Ordner(PathBuf),
+}
+
+/// Nur ein Fahrzeug aus einer Sicherung einspielen. Liefert (eingespielt, übersprungen).
+pub fn fahrzeug_zurueckspielen(zip: &Path, schluessel: &str, ziel: &FahrzeugZiel) -> Result<(usize, usize)> {
+    if schluessel.is_empty() || schluessel.contains(['/', '\\']) || schluessel.starts_with('.') {
+        bail!(tr!("Ungültiger Fahrzeugordner: {a}", a = schluessel));
+    }
+    entpackt(zip, |tmp, dateien| {
+        let praefix = format!("fahrzeuge/{schluessel}/");
+        let eigene: Vec<(&String, &str)> = dateien.iter().filter_map(|rel| daten_rel(rel).filter(|r| r.starts_with(&praefix)).map(|r| (rel, r))).collect();
+        if eigene.is_empty() {
+            bail!(tr!("Fahrzeug {a} ist nicht in der Sicherung.", a = schluessel));
+        }
+        if let FahrzeugZiel::Ordner(o) = ziel {
+            if o.starts_with(crate::history::data_dir()) || crate::history::data_dir().starts_with(o) {
+                bail!(tr!("Bitte einen Ordner außerhalb des Datenordners wählen."));
+            }
+        }
+        let daten = crate::history::data_dir();
+        let (mut ein, mut ueber) = (0, 0);
+        for (rel, r) in eigene {
+            let inhalt = std::fs::read(tmp.join(rel))?;
+            match ziel {
+                FahrzeugZiel::Ordner(o) => {
+                    let p = o.join(r);
+                    if p.exists() {
+                        ueber += 1;
+                        continue;
+                    }
+                    if let Some(d) = p.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    std::fs::write(&p, inhalt).with_context(|| tr!("Schreiben: {a}", a = p.display()))?;
+                }
+                FahrzeugZiel::Hier { ueberschreiben } => {
+                    let p = daten.join(r);
+                    if hier_lesen(&p).is_some() && !ueberschreiben {
+                        ueber += 1;
+                        continue;
+                    }
+                    if crate::ablage::ist_daten(&p) {
+                        crate::ablage::schreiben(&p, inhalt)?;
+                    } else {
+                        if let Some(d) = p.parent() {
+                            std::fs::create_dir_all(d)?;
+                        }
+                        std::fs::write(&p, inhalt).with_context(|| tr!("Schreiben: {a}", a = p.display()))?;
+                    }
+                }
+            }
+            ein += 1;
+        }
+        Ok((ein, ueber))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +660,62 @@ mod tests {
         let alt = zurueckspielen(&altzip, false).unwrap();
         assert_eq!((alt.ein, alt.datenbank), (1, DbEinspielen::KeineKopie));
         assert!(crate::ablage::existiert(daten.join("wissen.toml")), "landet in der Datenbank");
+
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    #[test]
+    fn inhalt_ansehen_und_ein_fahrzeug_einspielen() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wurzel = std::env::temp_dir().join(format!("vag-ds-inhalt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        let daten = wurzel.join("daten");
+        let ziel = wurzel.join("stick");
+        std::fs::create_dir_all(&ziel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", &daten);
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        let fz = |k: &str| daten.join("fahrzeuge").join(k);
+        crate::ablage::schreiben(fz("T-A").join("fahrzeug.toml"), "key = \"T-A\"\nkennzeichen = \"T A 1\"\nname = \"Golf\"\n").unwrap();
+        crate::ablage::schreiben(fz("T-A").join("historie/1.toml"), "x = 1\n").unwrap();
+        crate::ablage::schreiben(fz("T-B").join("fahrzeug.toml"), "key = \"T-B\"\nkennzeichen = \"T B 2\"\n").unwrap();
+        std::fs::create_dir_all(fz("T-B").join("berichte")).unwrap();
+        std::fs::write(fz("T-B").join("berichte/r.pdf"), b"%PDF").unwrap();
+        let (zip, _) = sichern(&ziel, 3).unwrap();
+
+        // hier: T-A geändert, T-B ganz weg
+        crate::ablage::schreiben(fz("T-A").join("historie/1.toml"), "x = 2\n").unwrap();
+        crate::ablage::entfernen(fz("T-B").join("fahrzeug.toml")).unwrap();
+        std::fs::remove_dir_all(fz("T-B")).unwrap();
+        let i = inhalt(&zip).unwrap();
+        let a = i.fahrzeuge.iter().find(|f| f.schluessel == "T-A").unwrap();
+        let b = i.fahrzeuge.iter().find(|f| f.schluessel == "T-B").unwrap();
+        assert_eq!((a.dateien, a.gleich, a.anders.clone()), (2, 1, vec!["historie/1.toml".to_string()]), "{a:?}");
+        assert!(a.bezeichnung.contains("T A 1"), "{}", a.bezeichnung);
+        assert_eq!((b.dateien, b.neu), (2, 2));
+        assert!(b.zustand().starts_with("neu"));
+        assert!(i.quellen.is_some());
+        assert!(!i.datenbank_wird_uebernommen, "hier sind eigene Daten");
+        assert!(i.zeilen().iter().any(|z| z.contains("anders: historie/1.toml")));
+
+        // nur T-B einspielen; T-A bleibt unberührt
+        assert_eq!(fahrzeug_zurueckspielen(&zip, "T-B", &FahrzeugZiel::Hier { ueberschreiben: false }).unwrap(), (2, 0));
+        assert!(crate::ablage::existiert(fz("T-B").join("fahrzeug.toml")));
+        assert!(fz("T-B").join("berichte/r.pdf").exists());
+        assert_eq!(crate::ablage::lesen(fz("T-A").join("historie/1.toml")).unwrap(), "x = 2\n");
+        // T-A: Konflikt bleibt ohne „überschreiben“
+        assert_eq!(fahrzeug_zurueckspielen(&zip, "T-A", &FahrzeugZiel::Hier { ueberschreiben: false }).unwrap(), (0, 2));
+        assert_eq!(crate::ablage::lesen(fz("T-A").join("historie/1.toml")).unwrap(), "x = 2\n");
+        // in einen eigenen Ordner: lesbare Dateien, Daten hier unverändert
+        let extra = wurzel.join("ansehen");
+        assert_eq!(fahrzeug_zurueckspielen(&zip, "T-A", &FahrzeugZiel::Ordner(extra.clone())).unwrap(), (2, 0));
+        assert_eq!(std::fs::read_to_string(extra.join("fahrzeuge/T-A/historie/1.toml")).unwrap(), "x = 1\n");
+        assert_eq!(crate::ablage::lesen(fz("T-A").join("historie/1.toml")).unwrap(), "x = 2\n");
+        // Schutz: unbekanntes Fahrzeug, Pfad-Tricks, Ordner im Datenordner
+        assert!(fahrzeug_zurueckspielen(&zip, "GIBTS-NICHT", &FahrzeugZiel::Hier { ueberschreiben: false }).is_err());
+        assert!(fahrzeug_zurueckspielen(&zip, "../T-A", &FahrzeugZiel::Hier { ueberschreiben: false }).is_err());
+        assert!(fahrzeug_zurueckspielen(&zip, "T-A", &FahrzeugZiel::Ordner(daten.join("x"))).is_err());
 
         std::env::remove_var("VAG_DATA_DIR");
         std::env::remove_var("XDG_CONFIG_HOME");

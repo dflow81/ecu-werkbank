@@ -427,7 +427,9 @@ code("~/.local/share/ecu-werkbank/",
      "    fahrzeuge/<Fahrgestellnummer>/berichte/   PDFs und Protokolle",
      "    vor-datenbank/         die Dateien von vor Version 0.4 (nur zur Sicherheit)")
 p("Fahrzeug → Fahrzeuge &amp; Wartung → <b>Datensicherung</b> schreibt alles als ZIP mit lesbaren Dateien, z. B. "
-  "auf einen USB-Stick, und spielt es auch zurück.")
+  "auf einen USB-Stick, und spielt es auch zurück. <b>🔍 Sicherung ansehen</b> zeigt vorher je Fahrzeug, ob es hier "
+  "neu, gleich oder anders ist; einzelne Fahrzeuge lassen sich gezielt einspielen oder erst in einen eigenen Ordner "
+  "legen. Vorhandene Dateien bleiben beim Einspielen immer unverändert.")
 
 # ---------------------------------------------------------------- 10
 h1("10  Testlauf und Sicherheit &amp; Assistenz")
