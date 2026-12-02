@@ -287,7 +287,12 @@ p("Ein Durchgang: alle Steuergeräte, Fehler, wann zuletzt gelöscht, Fahrgestel
   "Mit <b>Aus letztem Scan</b> geht das auch ohne Auto.")
 h2("Reparatur-Modus")
 p("Vorher-Stand sichern → reparieren → Fehler löschen → Probefahrt → nachher prüfen. Das PDF zeigt, was "
-  "behoben ist und was noch da ist.")
+  "behoben ist und was noch da ist. War ein Steuergerät nachher nicht lesbar, stehen seine Fehler unter "
+  "„nicht nachgeprüft“ — der Bericht sagt dann nie „alle Fehler behoben“.")
+p("Löschen und Vergleich gehen nur, wenn die Fahrgestellnummer des angeschlossenen Autos zum Vorher-Stand passt. "
+  "Ein Wechsel von Fahrzeug oder Adapter verwirft den Vorher-Stand. Ist die VIN nicht lesbar, gibt es den Bericht "
+  "nur mit dem Haken <b>ohne VIN</b> (Terminal: <font face='DV-M'>--ohne-vin</font>); er ist dann als "
+  "„nicht bestätigt“ gekennzeichnet. Löschen bleibt ohne VIN gesperrt.")
 
 # ---------------------------------------------------------------- 9
 h1("9  Fahrzeug, Wartung und Verlauf")

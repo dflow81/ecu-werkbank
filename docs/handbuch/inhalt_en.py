@@ -288,7 +288,12 @@ p("One pass: all control units, faults, when last cleared, VINs in all control u
   "works without the car.")
 h2("Repair mode")
 p("Back up the state before → repair → clear faults → test drive → check afterwards. The PDF shows what is fixed and "
-  "what is still there.")
+  "what is still there. If a control unit was not readable afterwards, its faults are listed as “not re-checked” — "
+  "the report then never says “all faults fixed”.")
+p("Clearing and comparing only work if the VIN of the connected car matches the state before. Changing the vehicle or "
+  "adapter discards the state before. If the VIN is not readable, the report is only possible with <b>without VIN</b> "
+  "ticked (terminal: <font face='DV-M'>--ohne-vin</font>); it is then marked “not confirmed”. Clearing stays locked "
+  "without a VIN.")
 
 # ---------------------------------------------------------------- 9
 h1("9  Vehicle, maintenance and history")

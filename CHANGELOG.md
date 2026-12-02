@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.3.2 — 02.12.2026
 
 ### Behoben
 - **Wiederhergestellte Fahrzeuge** (nur in der Datenbank, ohne Ordner) erscheinen wieder in der Fahrzeugliste.

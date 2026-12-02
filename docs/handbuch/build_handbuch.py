@@ -46,10 +46,10 @@ HIER = Path(__file__).resolve().parent
 EN = "--en" in sys.argv[1:]
 BILDER = HIER / ("bilder-en" if EN else "bilder")
 AUSGABE = HIER / ("ecu-werkbank-Manual.pdf" if EN else "ecu-werkbank-Handbuch.pdf")
-STAND = "29.11.2026"
+STAND = "02.12.2026"
 # Ausschnitt (oben, unten in Pixeln) aus dem Bild grundeinstellung.png: Abschnitt „Grundeinstellung“
 GRUND_AUSSCHNITT = (306, 462)
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 FONTS = Path("/usr/share/fonts/truetype/dejavu")
 pdfmetrics.registerFont(TTFont("DV", str(FONTS / "DejaVuSans.ttf")))
