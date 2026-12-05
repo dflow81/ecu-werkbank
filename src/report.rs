@@ -553,7 +553,12 @@ fn scan_mit_profil(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, prof
             (None, None) => (kwp::sweep(be, fortschritt)?, Vec::new()),
         };
         for a in erwartet_tp.iter().filter(|a| !found.iter().any(|f| f.address == **a)) {
-            ohne_antwort.push(OhneAntwort { protocol: "TP 2.0".into(), address: Some(u16::from(*a)), name: db.ecu_name(u16::from(*a)).unwrap_or_else(|| crate::systems::name(u16::from(*a))).to_string(), can: String::new() });
+            // K-Leitung im Tunnel: Ziel 0x09 ist am Polo 6R die Lenkhilfe (44), nicht das Bordnetz (09)
+            let name = match crate::ktunnel::BEKANNT.iter().find(|b| b.1 == *a && b.0 != *a) {
+                Some(b) => b.3.to_string(),
+                None => db.ecu_name(u16::from(*a)).unwrap_or_else(|| crate::systems::name(u16::from(*a))).to_string(),
+            };
+            ohne_antwort.push(OhneAntwort { protocol: "TP 2.0".into(), address: Some(u16::from(*a)), name, can: String::new() });
         }
         for f in found {
             modules.push(tp20_modul(be, db, f));

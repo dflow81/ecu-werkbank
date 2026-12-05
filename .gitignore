@@ -23,6 +23,7 @@ Scan-*.txt
 *.zip
 *.pdf
 !/docs/handbuch/ecu-werkbank-Handbuch.pdf
+!/docs/handbuch/ecu-werkbank-Manual.pdf
 *.csv
 !beispiele/*.csv
 

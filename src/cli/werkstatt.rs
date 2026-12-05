@@ -516,6 +516,97 @@ pub(super) fn notfall_sicherung(be: &Backend, db: &LabelDb, fahrzeug: Option<&st
     Ok(())
 }
 
+/// Strg-C während des Diagnose-Pakets: erstes Mal sauber beenden (packt, was
+/// gelesen ist), zweites Mal sofort.
+static PAKET_ABBRUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn paket_strg_c(_: libc::c_int) {
+    if PAKET_ABBRUCH.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        unsafe { libc::_exit(130) };
+    }
+}
+
+/// Meldungen des Diagnose-Pakets im Terminal.
+struct PaketTerminal {
+    zuletzt: String,
+}
+
+impl ecu_werkbank::diagnosepaket::Begleiter for PaketTerminal {
+    fn fortschritt(&mut self, text: &str) {
+        if text != self.zuletzt {
+            let kurz: String = text.chars().take(100).collect();
+            eprint!("\r{kurz:<100}");
+            self.zuletzt = text.to_string();
+        }
+    }
+
+    fn hinweis(&mut self, text: &str, max: Duration) -> bool {
+        use std::io::BufRead;
+        eprintln!();
+        println!("\x07{}", tr!(">>> BITTE JETZT: {a}", a = text));
+        println!("{}", tr!("    Enter, wenn erledigt (spätestens nach {a} s geht es weiter).", a = max.as_secs()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut z = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut z);
+            let _ = tx.send(());
+        });
+        let start = Instant::now();
+        while start.elapsed() < max {
+            if rx.recv_timeout(Duration::from_millis(200)).is_ok() {
+                return true;
+            }
+            if PAKET_ABBRUCH.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paket(
+    be: &Backend,
+    db: &LabelDb,
+    notiz: String,
+    km: Option<u32>,
+    gruendlich: bool,
+    auftrag: Option<&std::path::Path>,
+    out: Option<PathBuf>,
+    mitschnitt: Option<String>,
+) -> Result<()> {
+    use ecu_werkbank::diagnosepaket as dp;
+    let auftrag = auftrag.map(dp::Auftrag::laden).transpose()?;
+    if let Some(a) = &auftrag {
+        println!("{}", tr!("Auftrag „{a}“: {b} Schritte, nur lesend geprüft.", a = a.titel, b = a.schritte.len()));
+    }
+    let opt = dp::Optionen { notiz, km, gruendlich, auftrag, ziel: out.unwrap_or_else(dp::standard_ziel), iface: mitschnitt };
+    println!(
+        "{}",
+        tr!(
+            "Diagnose-Paket über {a} — nur lesen. Dauer etwa {b}. Zündung an lassen, Ladegerät an die Batterie. Strg-C bricht ab und packt, was bis dahin gelesen ist.",
+            a = be.describe(),
+            b = if gruendlich { tr!("20–60 Minuten") } else { tr!("5–15 Minuten") }
+        )
+    );
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGINT, paket_strg_c as *const () as libc::sighandler_t);
+    }
+    let p = dp::erstellen(be, db, &opt, &mut PaketTerminal { zuletzt: String::new() }, &PAKET_ABBRUCH)?;
+    eprintln!();
+    for (n, ok, k) in &p.schritte {
+        println!("  {} {n}: {}", if *ok { "✓" } else { "✗" }, k.chars().take(160).collect::<String>());
+    }
+    println!("\n{}", p.zusammenfassung());
+    println!("{}", tr!("Ordner: {a}", a = p.ordner.display()));
+    if let Some(z) = &p.zip {
+        println!("{}", tr!("ZIP:    {a}", a = z.display()));
+    }
+    Ok(())
+}
+
 /// Verbauliste aus dem Gateway anzeigen (nur lesen).
 pub(super) fn gateway_verbauliste(be: &Backend) -> Result<()> {
     println!("{}", tr!("Verbauliste aus dem Gateway über {a} (nur lesen) …", a = be.describe()));

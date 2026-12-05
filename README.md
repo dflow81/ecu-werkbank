@@ -329,6 +329,55 @@ Messwertblöcke 1–30 des Motors (mit Rohdaten) und sucht den Kilometerstand in
 UDS-Kennungen des Kombis (0x2200–22FF, 0x0200–02FF, 0x1000–10FF). Das Protokoll
 landet im Fahrzeugordner unter `berichte/testlauf-….txt`.
 
+### Diagnose-Paket: offline sammeln, später auswerten
+
+Am Auto ohne Internet alles einsammeln, was man später zum Auswerten (oder zum Verbessern
+von ECUWerkbank) braucht — **nur lesen**, Fahrzeugdaten und Historie bleiben unverändert.
+GUI: Werkzeuge → Testlauf → „📦 Diagnose-Paket für später“. Terminal:
+
+```bash
+ecu-werkbank paket --notiz "Ruckeln beim Anfahren" --km 154300            # 5–15 min
+ecu-werkbank paket --gruendlich --auftrag beispiele/auftrag.toml --km …   # 20–60 min
+```
+
+Ergebnis: ein Ordner `diagnosepaket-<VIN>-<Zeit>/` und daneben dasselbe als ZIP (Standard im
+Datenordner unter `diagnosepakete/`, anders mit `--out`). Inhalt: `LIESMICH.md` (Übersicht,
+welche Schritte geklappt haben), `protokoll.txt` (jeder Schritt mit Uhrzeit, Dauer und
+vollständiger Fehlermeldung), Scan als Text/TOML/PDF, Verbauliste (auch aus dem Gateway),
+OBD (Readiness, Freeze-Frame, Mode 06, alle Messwerte einmal), Softwarestände, Codierung und —
+mit SocketCAN — der **ganze CAN-Verkehr** als `mitschnitt.log` samt Klartext. Mit
+`--gruendlich` zusätzlich je UDS-Steuergerät alle lesbaren Kennungen (0x0100–0FFF,
+0x2000–2FFF, 0xF100–F1FF, 0xF400–F4FF in der Standardsitzung, die nicht lesbaren noch einmal in
+der erweiterten Sitzung) mit dem Ablehnungsgrund der übrigen, und je TP-2.0-Steuergerät die
+Identifikation roh, alle Messwertblöcke 1–255 und die Kennungen über 0x22.
+
+**Auftrag:** eine TOML-Datei mit gezielten Abfragen (UDS-Kennungen, rohe UDS-/KWP-Anfragen,
+Speicher lesen (0x23), Messwertblöcke mehrmals, OBD-Werte über Zeit) und **Anweisungen** an dich („Motor starten“,
+„jetzt mit dem Werkstattgerät die Verbauliste öffnen“) — das Programm wartet dann und bleibt
+vom Bus, der Mitschnitt läuft weiter. Vor dem Start wird die ganze Datei geprüft; ein
+schreibender Dienst (Schreiben, Löschen, Routinen, Login, Programmiersitzung) lehnt sie ab,
+bevor etwas gesendet wird. Beispiel mit allen Arten: [beispiele/auftrag.toml](beispiele/auftrag.toml).
+Strg-C (bzw. „⏹ Abbrechen“) beendet nach dem laufenden Teilschritt und packt, was gelesen ist.
+
+### Virtuelles Auto aus einem Mitschnitt
+
+Ein Mitschnitt (z. B. aus einem Diagnose-Paket) wird zum Auto, das antwortet wie bei der
+Aufnahme — so lässt sich das ganze Programm ohne Auto gegen echte Antworten prüfen:
+
+```bash
+ecu-werkbank -t aufnahme:logs/diagnosepaket-….zip report          # auch Ordner, mitschnitt.log, mehrere mit Komma
+ecu-werkbank aufnahme logs/diagnosepaket-….zip --anonym --out polo.aufnahme   # Tabelle zum Weitergeben
+ecu-werkbank -t polo6r gateway-verbauliste                          # eingebaut: Polo 6R vom 05.12.2026
+```
+
+UDS wird je Sitzung beantwortet, TP 2.0 je Adresse; was öfter gelesen wurde, kommt reihum
+(Messwerte ändern sich wie bei der Aufnahme). Anfragen, die nie gestellt wurden, bekommen die
+häufigste Ablehnung des Steuergeräts und stehen am Ende als „Lücke“ in der Ausgabe — daraus
+wird der nächste Auftrag. Die Fahrgestellnummer wird in der Simulation immer ersetzt, damit
+nichts im Verlauf des echten Autos landet. GUI: Verbindung „Demo“ → Fahrzeug „Polo 6R“ oder
+„Aufnahme laden…“. K-Leitungs-Geräte hinter dem Gateway (Polo: ABS, Lenkhilfe) werden noch
+nicht nachgebildet.
+
 ### GUI
 
 - Ampel oben neben dem Interface: bereit / keine Verbindung / Bus-Off / Update-Modus

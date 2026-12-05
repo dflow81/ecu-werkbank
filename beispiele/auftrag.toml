@@ -1,0 +1,93 @@
+# Auftrag für das Diagnose-Paket — gezielte Abfragen, NUR LESEN.
+#
+#   ecu-werkbank paket --gruendlich --auftrag beispiele/auftrag.toml --notiz "…" --km 123456
+#
+# Vor dem Start wird die ganze Datei geprüft: unbekannte Felder, Tippfehler oder ein
+# Dienst, der etwas verändern könnte (Schreiben, Löschen, Routinen, Login,
+# Programmiersitzung …), lehnen den Auftrag ab, bevor irgendetwas gesendet wird.
+#
+# Ausprobieren ohne Auto: ecu-werkbank -t polo6r paket --auftrag beispiele/auftrag.toml
+#
+# Zahlen in Hex: "0x710" oder "710". Erlaubte Arten:
+#   uds-kennungen  tx, rx, kennungen = [...] und/oder von/bis, sitzung "0x01"|"0x03"
+#   uds-anfrage    tx, rx, anfrage = "19 02 FF"   (nur 10 01/03, 19, 22, 3E 00)
+#   uds-speicher   tx, rx, von = "0x0000", laenge, block, sitzung — Speicher lesen (0x23), Abbild als .bin
+#   tp20-anfrage   adresse, anfragen = ["1A 9B", …] (nur 10 89, 1A, 21, 22, 12, 17, 18, 3E)
+#   tp20-bloecke   adresse, bloecke = [1, 2], wiederholen, abstand_ms
+#   obd-live       pids = ["0C", "0D"], sekunden
+#   hinweis        text, sekunden (max. Wartezeit) — das Programm wartet auf Enter bzw.
+#                  „Erledigt“ und bleibt solange vom Bus; der Mitschnitt läuft weiter.
+
+titel = "Polo 6R (TP-2.0-Gateway), zweiter Termin: Korrekturen bestätigen, Werkstattgerät mit Werkstattcode mitschneiden"
+
+# --- 1. Korrekturen vom 05.12.2026 am echten Auto bestätigen ----------------------
+
+# Verbauliste des alten Gateways (6N0 909 901): 1A 9F wird abgelehnt, 22 04 A1 liefert sie
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x1F"
+anfragen = ["1A 9F", "22 04 A1", "1A 9A", "22 06 00"]
+notiz = "Gateway: Verbauliste (04A1) und Codierung"
+
+# Wegfahrsperre: Fehlerspeicher roh mit beiden Masken (0xAE wie das Werkstattgerät, 0xFF alles)
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x711"
+rx = "0x77B"
+anfrage = "19 02 AE"
+
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x711"
+rx = "0x77B"
+anfrage = "19 02 FF"
+
+# Kombi: Wegstrecke (0x2203) und die Kanäle, die das Werkstattgerät beim Service zeigt
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x714"
+rx = "0x77E"
+kennungen = ["0x2203", "0x2238", "0x2243", "0x2244", "0x2245", "0x2246", "0x2247", "0x04FE"]
+sitzung = "0x03"
+notiz = "Kombi: Wegstrecke und Service"
+
+# --- 2. Mit dem Werkstattgerät (Y-Kabel), Werkstattcode vorher eintragen ----------
+# Der Werkstattcode wird nur zum SPEICHERN gebraucht. Hier wird nur angezeigt —
+# so sehen wir, ob das Werkstattgerät mit Werkstattcode andere Anfragen stellt.
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Werkstattcode in den Optionen eintragen. Gateway (19) → Verbauliste anzeigen. Bitte notieren, welche Bus-Namen (Antrieb, Komfort, Infotainment …) dort neben den Steuergeräten stehen. Danach Enter."
+sekunden = 900
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Bordnetz (09) → Codierung öffnen (lange Codierung), anzeigen, NICHT speichern, schließen. Danach Enter."
+sekunden = 600
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Kombi (17) → Anpassung öffnen. Falls nach einem Login/Zugriffscode gefragt wird: abbrechen und notieren. Sonst die Service-Kanäle anzeigen, NICHT speichern. Danach Enter."
+sekunden = 600
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Motor (01) → Messwerte (erweiterte Messwerte) öffnen und 3–4 Werte anzeigen (Drehzahl, Kühlmittel, Nockenwellen-Verstellung). Danach Enter."
+sekunden = 600
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Bremsen (03) und Lenkhilfe (44) je öffnen → Fehlerspeicher → schließen (K-Leitung im Tunnel). Danach Enter."
+sekunden = 600
+
+# --- 3. Motor im Leerlauf: Messwerte über OBD -------------------------------------
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät abziehen. Motor starten und im Leerlauf lassen. Danach Enter."
+sekunden = 300
+
+[[schritt]]
+art = "obd-live"
+pids = ["0C", "0D", "05", "42"]
+sekunden = 30

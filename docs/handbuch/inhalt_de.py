@@ -139,6 +139,11 @@ p("Oben bei der Verbindungsart <b>Demo-Fahrzeug</b> wählen. Daneben kannst du d
   "„Demo-Fahrzeug“ (frei erfunden) oder <b>„Golf 6 (2010, nachgebaut)“</b> — ein Nachbau eines echten Golf 6 "
   "mit denselben 17 Steuergeräten und Fehlern. Alle Bilder in diesem Handbuch stammen aus dieser Simulation "
   "(Beispielfahrzeug M-AB 123, erfundene Fahrgestellnummer).")
+p("<b>„Polo 6R (2013, aus Mitschnitt)“</b> antwortet wie ein echter Polo 6R bei einer Aufnahme (anonymisiert). "
+  "Mit <b>„Aufnahme laden…“</b> wird jeder eigene Mitschnitt zum Auto — die <font face='DV-M'>mitschnitt.log</font>, "
+  "der Ordner oder das ZIP eines Diagnose-Pakets. Es antwortet, wie das Auto bei der Aufnahme geantwortet hat; "
+  "was dort nie gefragt wurde, bekommt die übliche Ablehnung des Steuergeräts. Im Terminal: "
+  "<font face='DV-M'>-t polo6r</font> bzw. <font face='DV-M'>-t aufnahme:&lt;Datei&gt;</font>.")
 
 # ---------------------------------------------------------------- 5
 h1("5  Startseite: Fahrzeug auf einen Blick")
@@ -446,6 +451,14 @@ p("Werkzeuge → Testlauf fragt in einem Durchgang alles Wichtige ab und schreib
   "Kilometerstand im Kombi. Den Tachostand eintragen, dann vergleicht ECUWerkbank ihn mit dem Kombi. "
   "Der Testlauf liest nur und dauert etwa eine Minute.")
 bild("testlauf", "Werkzeuge → Testlauf.", 45)
+h2("Diagnose-Paket für später")
+p("Unter dem Testlauf: <b>📦 Diagnose-Paket</b> sammelt am Auto ohne Internet alles für eine spätere Auswertung "
+  "ein — nur lesen: Scan mit PDF, Verbauliste, OBD, Softwarestände, Codierung und mit dem CAN-Adapter den ganzen "
+  "CAN-Verkehr als Mitschnitt, dazu ein Protokoll mit Uhrzeit je Schritt. <b>Gründlich</b> liest zusätzlich je "
+  "Steuergerät alle Kennungen und Messwertblöcke (20–60 Minuten). Eine <b>Auftragsdatei</b> bringt gezielte "
+  "Abfragen und Anweisungen mit („jetzt im Werkstattgerät die Verbauliste öffnen“); ein schreibender Dienst darin "
+  "wird vor dem Start abgelehnt. Ergebnis: Ordner und ZIP unter <font face='DV-M'>diagnosepakete/</font>. "
+  "Terminal: <font face='DV-M'>ecu-werkbank paket --gruendlich --auftrag auftrag.toml --km …</font>.")
 h2("Sicherheit &amp; Assistenz")
 p("Fasst Airbag, ABS/ESP, Lenkung, Einparkhilfe und Assistenzsysteme mit ihren Fehlern zusammen — nur lesend. "
   "Arbeiten an Airbag-Systemen gehören in die Fachwerkstatt.")

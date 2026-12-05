@@ -26,7 +26,8 @@ struct Cli {
     #[arg(short, long, default_value = "can0")]
     iface: String,
     /// Transport: socketcan | elm327 (seriell USB/BT) | wifi (ELM327 TCP) | doip (Ethernet) |
-    /// auto (CAN oder DoIP selbst erkennen) | demo (ohne Adapter)
+    /// auto (CAN oder DoIP selbst erkennen) | demo (ohne Adapter) | golf6 |
+    /// aufnahme:<Mitschnitt, Paketordner, ZIP oder Aufnahme-Datei> (antwortet wie das aufgenommene Auto)
     #[arg(short, long, default_value = ecu_werkbank::transport::STANDARD_TRANSPORT)]
     transport: String,
     /// Serieller Port für ELM327 (USB /dev/ttyUSB0, BT /dev/rfcomm0; Windows COM3 …) bzw.
@@ -87,6 +88,7 @@ impl Cli {
             "j2534" => Backend::J2534 {
                 port: self.port.clone(),
             },
+            t if t.starts_with("aufnahme:") => Backend::Demo,
             t if ecu_werkbank::sim::Modell::parse(t).is_some() => {
                 ecu_werkbank::sim::set_modell(ecu_werkbank::sim::Modell::parse(t).unwrap_or_default());
                 eprintln!("{}", ecu_werkbank::tr!("Hinweis: Simulation ({a}) — es wird kein echtes Auto gefragt.", a = t));
@@ -1087,6 +1089,43 @@ enum Command {
     },
     /// Komplett-Sicherung für den Notfall (nur lesen): Teilenummern, Software, Codierung, Anpassungen aller Steuergeräte + PDF „Ersatzteil-Pass“
     NotfallSicherung,
+    /// Aufnahme-Fahrzeug aus Mitschnitten bauen und anzeigen (für -t aufnahme:<datei>):
+    /// Mitschnitt (candump -L), Ordner oder ZIP eines Diagnose-Pakets, Aufnahme-Datei
+    Aufnahme {
+        /// Eine oder mehrere Dateien; werden zu einem Fahrzeug zusammengeführt
+        #[arg(required = true)]
+        dateien: Vec<PathBuf>,
+        /// Als Aufnahme-Datei (Text) speichern
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Ohne Fahrgestellnummer, Wegfahrsperren-Kennung und Seriennummern (zum Weitergeben)
+        #[arg(long)]
+        anonym: bool,
+    },
+    /// Diagnose-Paket (nur lesen): alles zum späteren Auswerten in einen Ordner + ZIP — Scan, Verbauliste,
+    /// OBD, Software, Codierung, CAN-Mitschnitt, Protokoll. Strg-C bricht ab und packt, was gelesen ist
+    Paket {
+        /// Was ist los mit dem Auto? Z. B. "Ruckeln beim Anfahren, Motorlampe seit gestern"
+        #[arg(long, default_value = "")]
+        notiz: String,
+        /// Tachostand
+        #[arg(long)]
+        km: Option<u32>,
+        /// Zusätzlich je Steuergerät alle lesbaren Kennungen (UDS, Standard- und erweiterte Sitzung)
+        /// und alle Messwertblöcke (TP 2.0) — dauert je nach Auto 20–60 Minuten
+        #[arg(long)]
+        gruendlich: bool,
+        /// Auftragsdatei (TOML) mit gezielten, nur lesenden Abfragen — siehe beispiele/auftrag.toml
+        #[arg(long)]
+        auftrag: Option<PathBuf>,
+        /// Ordner für das Paket (Standard: Datenordner/diagnosepakete)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Zusätzlich auf dieser CAN-Schnittstelle mitschneiden, wenn die Diagnose nicht über
+        /// SocketCAN läuft (z. B. ELM327 + CAN-Adapter am Y-Kabel)
+        #[arg(long)]
+        mitschnitt: Option<String>,
+    },
     /// Ersatzteil-Pass (PDF) aus den zuletzt gesicherten Daten neu erzeugen — liest das Auto nicht
     Ersatzteilpass,
     /// Prüfplan (geführte Fehlersuche) zu einem Fehlercode
@@ -1549,6 +1588,10 @@ fn main() -> Result<()> {
     }
     let labels_dir = cli.labels.clone().unwrap_or_else(ecu_werkbank::labels::default_dir);
     let db = LabelDb::load_dir(&labels_dir)?;
+    let _luecken = match cli.transport.strip_prefix("aufnahme:") {
+        Some(pfad) => Some(aufnahme_laden(pfad)?),
+        None => None,
+    };
     let be = cli.backend();
     if let Some(spec) = &cli.demo_muster {
         ecu_werkbank::sim::apply_spec(spec)?;
@@ -2156,6 +2199,16 @@ fn main() -> Result<()> {
         Command::Kaufcheck { out, note, aus_scan: true } => kaufcheck_aus_scan(out.as_deref(), &note, cli.fahrzeug.as_deref()),
         Command::Kaufcheck { out, note, aus_scan: false } => kaufcheck(&be, &db, out.as_deref(), &note, cli.fahrzeug.as_deref()),
         Command::NotfallSicherung => notfall_sicherung(&be, &db, cli.fahrzeug.as_deref()),
+        Command::Aufnahme { dateien, out, anonym } => {
+            let f = ecu_werkbank::aufnahme::Fahrzeug::laden_alle(&dateien)?;
+            print!("{}", f.ueberblick());
+            if let Some(o) = out {
+                ecu_werkbank::ablage::schreiben(&o, f.als_text(anonym))?;
+                println!("{}", tr!("Gespeichert: {a} — benutzen mit -t aufnahme:{a}", a = o.display()));
+            }
+            Ok(())
+        }
+        Command::Paket { notiz, km, gruendlich, auftrag, out, mitschnitt } => paket(&be, &db, notiz, km, gruendlich, auftrag.as_deref(), out, mitschnitt),
         Command::Ersatzteilpass => ersatzteilpass_neu(&be, cli.fahrzeug.as_deref()),
         Command::Fremd { out } => {
             let (mut r, s) = ecu_werkbank::fremd::scan(&be, &db, |p| eprint!("\r{p:<70}"))?;
@@ -3454,3 +3507,37 @@ use cli_werkstatt::*;
 mod cli_daten;
 #[allow(unused_imports)]
 use cli_daten::*;
+
+/// Meldet beim Programmende, welche Anfragen das Aufnahme-Fahrzeug nicht kannte.
+struct LueckenMelden;
+
+impl Drop for LueckenMelden {
+    fn drop(&mut self) {
+        let Some(a) = ecu_werkbank::sim::aufnahme() else { return };
+        let l = a.luecken();
+        if l.is_empty() {
+            return;
+        }
+        eprintln!("{}", tr!("Aufnahme: {n} Anfragen waren nicht im Mitschnitt:", n = l.len()));
+        for z in l.iter().take(30) {
+            eprintln!("  {z}");
+        }
+        if l.len() > 30 {
+            eprintln!("  {}", tr!("… und {n} weitere (alle mit VAG_AUFNAHME_LUECKEN=1)", n = l.len() - 30));
+        }
+        if std::env::var("VAG_AUFNAHME_LUECKEN").is_ok() {
+            for z in l.iter().skip(30) {
+                eprintln!("  {z}");
+            }
+        }
+    }
+}
+
+/// `-t aufnahme:<pfad>`: Aufnahme-Fahrzeug laden (mehrere Pfade mit Komma).
+fn aufnahme_laden(pfade: &str) -> Result<LueckenMelden> {
+    let p: Vec<PathBuf> = pfade.split(',').map(|s| PathBuf::from(s.trim())).collect();
+    let f = ecu_werkbank::aufnahme::Fahrzeug::laden_alle(&p)?;
+    eprintln!("{}", tr!("Hinweis: Simulation aus Aufnahme ({a}) — es wird kein echtes Auto gefragt.", a = pfade));
+    ecu_werkbank::sim::aufnahme_setzen(f);
+    Ok(LueckenMelden)
+}

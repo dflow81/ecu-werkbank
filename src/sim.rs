@@ -54,15 +54,23 @@ pub enum Modell {
     #[default]
     Demo,
     Golf6,
+    /// Polo 6R (2013): eingebaute, anonymisierte Aufnahme des echten Autos
+    /// (`daten/aufnahmen/polo6r.aufnahme`).
+    Polo6r,
+    /// Aus einem echten Mitschnitt (siehe [`crate::aufnahme`]); vorher mit
+    /// [`aufnahme_setzen`] laden.
+    Aufnahme,
 }
 
 impl Modell {
-    pub const ALL: [Modell; 2] = [Modell::Demo, Modell::Golf6];
+    pub const ALL: [Modell; 3] = [Modell::Demo, Modell::Golf6, Modell::Polo6r];
 
     pub fn name(self) -> &'static str {
         match self {
             Modell::Demo => crate::trs!("Demo-Fahrzeug"),
             Modell::Golf6 => crate::trs!("Golf 6 (2010, nachgebaut)"),
+            Modell::Polo6r => crate::trs!("Polo 6R (2013, aus Mitschnitt)"),
+            Modell::Aufnahme => crate::trs!("Aufnahme (echtes Auto, aus Mitschnitt)"),
         }
     }
 
@@ -71,6 +79,8 @@ impl Modell {
         match self {
             Modell::Demo => "demo",
             Modell::Golf6 => "golf6",
+            Modell::Polo6r => "polo6r",
+            Modell::Aufnahme => "aufnahme",
         }
     }
 
@@ -78,6 +88,7 @@ impl Modell {
         match s.trim().to_lowercase().as_str() {
             "demo" | "" => Some(Modell::Demo),
             "golf6" | "golf" | "golf-6" | "demo-golf6" => Some(Modell::Golf6),
+            "polo6r" | "polo" | "polo-6r" | "demo-polo6r" => Some(Modell::Polo6r),
             _ => None,
         }
     }
@@ -120,6 +131,8 @@ pub fn vin() -> &'static str {
     match modell() {
         Modell::Demo => VIN,
         Modell::Golf6 => GOLF6_VIN,
+        Modell::Polo6r => crate::aufnahme::ANONYM_VIN,
+        Modell::Aufnahme => *aufnahme_vin().lock().unwrap(),
     }
 }
 
@@ -128,6 +141,60 @@ pub fn odometer_km() -> u32 {
     match modell() {
         Modell::Demo => ODOMETER_KM,
         Modell::Golf6 => GOLF6_KM,
+        Modell::Polo6r => POLO6R_KM,
+        Modell::Aufnahme => 0,
+    }
+}
+
+#[cfg(not(test))]
+fn aufnahme_cell() -> &'static Mutex<Option<std::sync::Arc<crate::aufnahme::Fahrzeug>>> {
+    static A: OnceLock<Mutex<Option<std::sync::Arc<crate::aufnahme::Fahrzeug>>>> = OnceLock::new();
+    A.get_or_init(Mutex::default)
+}
+
+#[cfg(test)]
+fn aufnahme_cell() -> &'static Mutex<Option<std::sync::Arc<crate::aufnahme::Fahrzeug>>> {
+    thread_local!(static A: &'static Mutex<Option<std::sync::Arc<crate::aufnahme::Fahrzeug>>> = Box::leak(Box::default()));
+    A.with(|a| *a)
+}
+
+fn aufnahme_vin() -> &'static Mutex<&'static str> {
+    static V: OnceLock<Mutex<&'static str>> = OnceLock::new();
+    V.get_or_init(|| Mutex::new(""))
+}
+
+/// Aufnahme-Fahrzeug laden und als simuliertes Fahrzeug wählen.
+/// Die echte Fahrgestellnummer wird dabei ersetzt (siehe [`crate::aufnahme::Fahrzeug::vin_ersetzen`]).
+pub fn aufnahme_setzen(mut f: crate::aufnahme::Fahrzeug) {
+    f.vin_ersetzen();
+    *aufnahme_vin().lock().unwrap() = Box::leak(f.vin.clone().unwrap_or_default().into_boxed_str());
+    *aufnahme_cell().lock().unwrap() = Some(std::sync::Arc::new(f));
+    {
+        *modell_cell().lock().unwrap() = Modell::Aufnahme;
+    }
+    reset();
+}
+
+/// Das geladene Aufnahme-Fahrzeug (falls eins geladen ist).
+pub fn aufnahme() -> Option<std::sync::Arc<crate::aufnahme::Fahrzeug>> {
+    aufnahme_cell().lock().unwrap().clone()
+}
+
+/// Kilometerstand des Polo 6R bei der Aufnahme (Kombi 0x2203 = 17079 × 10 km).
+const POLO6R_KM: u32 = 170_790;
+
+/// Eingebaute Aufnahme des Polo 6R.
+fn polo6r() -> std::sync::Arc<crate::aufnahme::Fahrzeug> {
+    static P: OnceLock<std::sync::Arc<crate::aufnahme::Fahrzeug>> = OnceLock::new();
+    P.get_or_init(|| std::sync::Arc::new(crate::aufnahme::Fahrzeug::aus_text(include_str!("../daten/aufnahmen/polo6r.aufnahme")).expect("eingebaute Aufnahme"))).clone()
+}
+
+/// Nur wenn gerade ein Fahrzeug aus einer Aufnahme simuliert wird.
+fn aufnahme_aktiv() -> Option<std::sync::Arc<crate::aufnahme::Fahrzeug>> {
+    match modell() {
+        Modell::Polo6r => Some(polo6r()),
+        Modell::Aufnahme => aufnahme(),
+        _ => None,
     }
 }
 
@@ -352,6 +419,7 @@ impl Car {
         let (uds, kwp, nur_setup) = match modell() {
             Modell::Demo => demo_module(),
             Modell::Golf6 => golf6_module(),
+            Modell::Polo6r | Modell::Aufnahme => (Vec::new(), Vec::new(), Vec::new()),
         };
         Self {
             start: Instant::now(),
@@ -467,21 +535,40 @@ pub fn loeschanfragen() -> usize {
 /// Demo-Fahrzeug in den Ausgangszustand (Fehlerspeicher, Codierung, Muster).
 pub fn reset() {
     *car().lock().unwrap() = Car::new();
+    if let Some(a) = aufnahme_aktiv() {
+        a.zuruecksetzen();
+    }
 }
 
 /// UDS-Steuergeräte des Demo-Fahrzeugs: (Adresse, tx, rx, Name).
 pub fn uds_modules() -> Vec<(u16, u16, u16, &'static str)> {
+    if let Some(a) = aufnahme_aktiv() {
+        return a.uds.iter().filter(|(tx, _)| **tx != 0x7DF).map(|(tx, u)| (0, *tx, u.rx, "Aufnahme")).collect();
+    }
     let c = car().lock().unwrap();
     c.uds.iter().map(|m| (m.addr, m.tx, m.rx, m.name)).collect()
 }
 
 /// TP-2.0-Adressen des Demo-Fahrzeugs.
 pub fn tp20_addresses() -> Vec<u8> {
+    if let Some(a) = aufnahme_aktiv() {
+        return a.kwp.keys().copied().collect();
+    }
     car().lock().unwrap().kwp.iter().map(|m| m.addr).collect()
 }
 
 /// Simulierte TP-2.0-Steuergeräte für einen virtuellen Bus (auch für `mockecu`).
 pub fn tp20_ecus() -> Vec<EcuSim> {
+    if let Some(a) = aufnahme_aktiv() {
+        return a
+            .kwp
+            .keys()
+            .map(|&adr| {
+                let f = a.clone();
+                EcuSim::new(adr, Box::new(move |req| f.kwp_antworten(adr, req)))
+            })
+            .collect();
+    }
     let c = car().lock().unwrap();
     let mut v: Vec<EcuSim> = c
         .kwp
@@ -694,6 +781,7 @@ fn obd_pids() -> &'static [u8] {
     match modell() {
         Modell::Demo => OBD_PIDS,
         Modell::Golf6 => OBD_PIDS_GOLF6,
+        Modell::Polo6r | Modell::Aufnahme => &[],
     }
 }
 
@@ -765,6 +853,9 @@ fn obd_pid(l: &Live, dtc_count: usize, pid: u8, manip: bool) -> Option<Vec<u8>> 
 /// Antwort eines Demo-UDS-Steuergeräts auf `req` an CAN-ID `tx`.
 /// `None` = an dieser ID antwortet niemand.
 pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
+    if let Some(a) = aufnahme_aktiv() {
+        return a.uds_antwort(tx, req);
+    }
     let tx = if tx == 0x7DF { 0x7E0 } else { tx }; // OBD-Funktionsadresse → Motor
     let mut c = car().lock().unwrap();
     let l = live_now(&mut c);
@@ -1527,6 +1618,55 @@ mod tests {
         let l = gw.unwrap();
         let v: Vec<_> = l.iter().filter(|e| e.verbaut()).collect();
         assert_eq!((v.len(), v.iter().filter(|e| e.fehler()).count()), (20, 4));
+    }
+
+    #[test]
+    fn polo6r_wie_echter_scan() {
+        // Eingebaute Aufnahme des echten Polo 6R (05.12.2026): prüft die Korrekturen,
+        // die am Auto nicht mehr bestätigt werden konnten.
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_modell(Modell::Polo6r);
+        let be = crate::transport::Backend::Demo;
+        let r = crate::report::scan_voll(&be, &crate::labels::LabelDb::default(), true, |_| {});
+        let gw = crate::kwp::gateway_verbauliste(&be);
+        set_modell(Modell::Demo);
+        let r = r.unwrap();
+        // 5 UDS + 4 TP 2.0; ABS und Lenkhilfe (K-Leitung im Tunnel) sind nicht nachgebildet
+        assert_eq!(r.modules.len(), 9, "{:?}", r.modules.iter().map(|m| m.title()).collect::<Vec<_>>());
+        assert_eq!(r.vin.as_deref(), Some(crate::aufnahme::ANONYM_VIN));
+        assert_eq!(r.km, Some(POLO6R_KM));
+        // Nur der Motor hat einen echten Fehler; die Wegfahrsperre meldet Status 0x11,
+        // den das Werkstattgerät (Maske 0xAE) nicht zeigt
+        assert_eq!(r.total_dtcs(), 1);
+        let motor = r.modules.iter().find(|m| m.can.starts_with("0x7e0")).unwrap();
+        assert!(motor.dtcs.as_ref().unwrap()[0].code.starts_with("P0019"), "{:?}", motor.dtcs);
+        assert!(r.modules.iter().any(|m| m.name == "Lenkwinkelsensor"));
+        // Altes Gateway: 1A 9F abgelehnt → Verbauliste über 22 04 A1
+        let l = gw.unwrap();
+        let v: Vec<u8> = l.iter().filter(|e| e.verbaut()).map(|e| e.adresse).collect();
+        assert_eq!(v.len(), 11);
+        assert_eq!(l.iter().filter(|e| e.fehler()).map(|e| e.adresse).collect::<Vec<_>>(), [0x01]);
+    }
+
+    #[test]
+    fn polo6r_kombi_wegstrecke() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_modell(Modell::Polo6r);
+        let km_std = uds_response(0x714, &[0x22, 0x22, 0x03]);
+        let sitzung = uds_response(0x714, &[0x10, 0x03]);
+        let km_erw = uds_response(0x714, &[0x22, 0x22, 0x03]);
+        let unbekannt = uds_response(0x714, &[0x22, 0x2F, 0xFF]);
+        let luecken = polo6r().luecken();
+        set_modell(Modell::Demo);
+        assert_eq!(sitzung.unwrap()[0], 0x50);
+        let km = km_erw.unwrap();
+        assert_eq!(&km[..3], &[0x62, 0x22, 0x03]);
+        assert_eq!(u32::from(u16::from_be_bytes([km[3], km[4]])) * 10, POLO6R_KM);
+        // Am Polo-Kombi in beiden Sitzungen lesbar (anders als manche Golf-Kombis)
+        assert_eq!(km_std, Some(km.clone()));
+        // Nie gefragt: häufigste Ablehnung des Kombis, als Lücke gemerkt
+        assert_eq!(unbekannt.map(|r| r[0]), Some(0x7F));
+        assert!(luecken.iter().any(|l| l.contains("22 2F FF")), "{luecken:?}");
     }
 
     #[test]

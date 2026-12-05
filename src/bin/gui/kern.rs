@@ -77,6 +77,14 @@ impl App {
             db,
             iface: std::env::var("VAG_IFACE").unwrap_or_else(|_| "can0".into()),
             transport: match std::env::var("VAG_TRANSPORT").unwrap_or_else(|_| ecu_werkbank::transport::STANDARD_TRANSPORT.into()) {
+                // VAG_TRANSPORT=aufnahme:<Datei> → Simulation aus einem Mitschnitt
+                t if t.starts_with("aufnahme:") => {
+                    match ecu_werkbank::aufnahme::Fahrzeug::laden(std::path::Path::new(&t["aufnahme:".len()..])) {
+                        Ok(f) => ecu_werkbank::sim::aufnahme_setzen(f),
+                        Err(e) => eprintln!("{e:#}"),
+                    }
+                    "demo".into()
+                }
                 // VAG_TRANSPORT=golf6 → Simulation Golf 6
                 t if t != "demo" && ecu_werkbank::sim::Modell::parse(&t).is_some() => {
                     ecu_werkbank::sim::set_modell(ecu_werkbank::sim::Modell::parse(&t).unwrap_or_default());
@@ -181,6 +189,14 @@ impl App {
             tl_job: None,
             tl_progress: String::new(),
             tl_text: String::new(),
+            dp_notiz: String::new(),
+            dp_gruendlich: true,
+            dp_auftrag: None,
+            dp_job: None,
+            dp_progress: String::new(),
+            dp_abbruch: None,
+            dp_hinweis: None,
+            dp_ergebnis: None,
             si_report: None,
             scope_did: "0xF40C".into(),
             scope_block_suche: String::new(),

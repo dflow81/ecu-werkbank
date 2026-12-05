@@ -330,6 +330,54 @@ the engine (with raw data) and searches the mileage in the UDS identifiers of th
 cluster (0x2200–22FF, 0x0200–02FF, 0x1000–10FF). The log ends up in the vehicle folder under
 `berichte/testlauf-….txt`.
 
+### Diagnostic package: collect offline, analyse later
+
+Collect everything at the car without internet that is needed for analysis later (or for
+improving ECUWerkbank) — **read only**, vehicle data and history stay unchanged.
+GUI: Tools → Test run → “📦 Diagnostic package for later”. Terminal:
+
+```bash
+ecu-werkbank paket --notiz "jerking when pulling away" --km 154300        # 5–15 min
+ecu-werkbank paket --gruendlich --auftrag beispiele/auftrag.toml --km …   # 20–60 min
+```
+
+Result: a folder `diagnosepaket-<VIN>-<time>/` and the same as a ZIP next to it (by default in
+the data folder under `diagnosepakete/`, otherwise with `--out`). Contents: `LIESMICH.md`
+(overview, which steps worked), `protokoll.txt` (each step with time, duration and the full
+error message), scan as text/TOML/PDF, installation list (also from the gateway), OBD
+(readiness, freeze frame, mode 06, all values once), software versions, coding and — with
+SocketCAN — **all CAN traffic** as `mitschnitt.log` plus plain text. With `--gruendlich`
+additionally all readable identifiers of each UDS control unit (0x0100–0FFF, 0x2000–2FFF,
+0xF100–F1FF, 0xF400–F4FF in the default session, the unreadable ones again in the extended
+session) with the rejection reason of the rest, and for each TP 2.0 control unit the raw
+identification, all measuring blocks 1–255 and the identifiers via 0x22.
+
+**Job file:** a TOML file with targeted queries (UDS identifiers, raw UDS/KWP requests,
+memory reads (0x23), measuring blocks repeatedly, OBD values over time) and **instructions** for you (“start the
+engine”, “now open the installation list with the workshop tool”) — the program then waits and
+stays off the bus while the recording continues. The whole file is checked before the start;
+a writing service (write, clear, routines, login, programming session) rejects it before
+anything is sent. Example with all kinds: [beispiele/auftrag.toml](beispiele/auftrag.toml).
+Ctrl-C (or “⏹ Cancel”) stops after the current sub-step and packs what has been read.
+
+### Virtual car from a recording
+
+A capture (e.g. from a diagnostic package) becomes a car that answers like it did during the
+recording — so the whole program can be checked against real answers without a car:
+
+```bash
+ecu-werkbank -t aufnahme:logs/diagnosepaket-….zip report          # also a folder, mitschnitt.log, several separated by commas
+ecu-werkbank aufnahme logs/diagnosepaket-….zip --anonym --out polo.aufnahme   # table for sharing
+ecu-werkbank -t polo6r gateway-verbauliste                          # built in: Polo 6R from 05.12.2026
+```
+
+UDS is answered per session, TP 2.0 per address; whatever was read more than once is returned
+in turn (values change as in the recording). Requests that were never made get the control
+unit's most common rejection and are listed as “gaps” at the end — that becomes the next job
+file. The simulation always replaces the VIN so nothing ends up in the real car's history. GUI:
+connection “Demo” → vehicle “Polo 6R” or “Load recording…”. K-line units behind the gateway
+(Polo: ABS, power steering) are not simulated yet.
+
 ### GUI
 
 - Traffic light at the top next to the interface: ready / no connection / bus-off / update

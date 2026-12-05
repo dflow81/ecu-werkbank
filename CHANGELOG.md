@@ -4,7 +4,35 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Behoben (Polo 6R, 05.12.2026)
+- **Gateway-Verbauliste bei älteren Gateways** (Polo 6R, 6N0 909 901): statt „liefert keine Verbauliste“ wie das
+  Werkstattgerät über die Kennung `22 04 A1` gelesen — dieselben 11 Steuergeräte wie im Scan.
+- **Kein falscher Fehler mehr bei UDS-Steuergeräten**, die Einträge mit Status 0x11 melden (Polo-Wegfahrsperre
+  „9456433“): gezählt wird wie beim Werkstattgerät nur, was die Statusmaske 0xAE trifft.
+- TP 2.0: Beim Schließen eines Kanals wird auf die Bestätigung gewartet — der nächste Kanal (Polo: Bordnetz direkt
+  nach dem Gateway) wurde sonst abgelehnt.
+- Lenkwinkelsensor (UDS 0x751, „LENKW.SENSOR“) im Scan mit Namen statt leer.
+- Mitschnitt (`record`, Diagnose-Paket) endet, wenn der Adapter abgezogen wird, statt bis zum Ende weiterzulaufen.
+- Diagnose-Paket: K-Leitungs-Steuergeräte hinter dem Gateway (Polo: ABS, Lenkhilfe) werden gelesen; Kennungen, bei
+  denen ein Steuergerät „besetzt“ meldet, am Ende erneut gefragt.
+
 ### Neu
+- **Virtuelles Auto aus einem Mitschnitt (Aufnahme-Fahrzeug):** `-t aufnahme:<Datei>` antwortet wie das
+  aufgenommene Auto — aus `mitschnitt.log`, Ordner oder ZIP eines Diagnose-Pakets oder einer Aufnahme-Datei
+  (mehrere mit Komma). UDS je Sitzung, TP 2.0 je Adresse; Messwerte reihum wie bei der Aufnahme; nie gestellte
+  Anfragen bekommen die häufigste Ablehnung des Geräts und werden am Ende als Lücke gemeldet. `aufnahme <Dateien>
+  [--out …] [--anonym]` zeigt bzw. speichert die Tabelle (anonym: ohne Fahrgestellnummer, Wegfahrsperren-Kennung,
+  Seriennummern). Die Simulation ersetzt die Fahrgestellnummer immer, damit nichts im Verlauf des echten Autos
+  landet. GUI: Simulation → „Aufnahme laden…“. K-Leitung im Tunnel wird noch nicht nachgebildet.
+- **Simulation „Polo 6R“** (`-t polo6r`, GUI-Auswahl): eingebaute, anonymisierte Aufnahme des echten Polo 6R
+  vom 05.12.2026 — TP-2.0-Gateway mit Verbauliste über `22 04 A1`, UDS-Motor mit P0019, Kombi mit Wegstrecke.
+- **Diagnose-Paket:** am Auto ohne Internet alles für die spätere Auswertung einsammeln — nur lesen:
+  Scan (Text/TOML/PDF), Verbauliste, OBD, Softwarestände, Codierung, der ganze CAN-Verkehr als Mitschnitt
+  und ein Protokoll mit Uhrzeit und Fehlern je Schritt; als Ordner und ZIP. `--gruendlich` liest je
+  Steuergerät alle Kennungen (UDS, Standard- und erweiterte Sitzung) und alle Messwertblöcke (TP 2.0).
+  Eine **Auftragsdatei** bringt gezielte Abfragen und Anweisungen („jetzt mit dem Werkstattgerät …“) mit;
+  schreibende Dienste werden vorher abgelehnt. Terminal `paket`, GUI Werkzeuge → Testlauf →
+  „📦 Diagnose-Paket für später“, Beispiel `beispiele/auftrag.toml`.
 - **Scan-Abdeckung:** Bericht, PDF und Historie zeigen je Steuergerät „gelesen“, „Fehlerspeicher nicht lesbar“
   oder „keine Antwort“ (bekanntes Steuergerät aus dem Profil). `report --nachholen` bzw. Historie →
   „🔁 Offene erneut prüfen“ fragt nur die offenen Geräte erneut ab und ergänzt den gespeicherten Scan (mit neuem

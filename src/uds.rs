@@ -264,8 +264,11 @@ impl<'a> Uds<'a> {
         };
         // Viele Steuergeräte melden ALLE bekannten Codes, auch mit Status
         // 0x10/0x40 („Test noch nicht gelaufen“) — das sind keine Fehler.
-        let l: Vec<Dtc> = dtc_liste(&resp).into_iter().filter(|d| d.status & status_mask & !0x50 != 0).collect();
-        Ok(self.mit_format(l))
+        // Bei der Maske 0xFF („alles“) zählt wie beim Werkstattgerät nur, was eines der
+        // Bits aus WERKSTATT_MASKE trägt: Polo 6R Wegfahrsperre meldet 0x904B31 mit Status
+        // 0x11 (nur „Test fehlgeschlagen“ + „nicht fertig getestet“) — das Werkstattgerät
+        // fragt `19 02 AE` und zeigt „keine Fehler“ (Mitschnitt 05.12.2026).
+        Ok(self.mit_format(fehler_aus(&resp, status_mask)))
     }
 
     /// Fehlercode-Format des Steuergeräts (ReadDTCInformation 0x01, nur lesen):
@@ -394,6 +397,15 @@ impl<'a> Uds<'a> {
     }
 }
 
+/// Echte Fehler aus der Antwort auf `19 02 <Maske>` (siehe [`Uds::read_dtcs`]).
+pub fn fehler_aus(resp: &[u8], status_mask: u8) -> Vec<Dtc> {
+    dtc_liste(resp)
+        .into_iter()
+        .filter(|d| d.status & status_mask & !0x50 != 0)
+        .filter(|d| status_mask != 0xFF || d.status & WERKSTATT_MASKE != 0)
+        .collect()
+}
+
 /// Antwort auf 0x19 0x02/0x0A zerlegen:
 /// [Unterfunktion][Verfügbarkeitsmaske][ (3 Byte Code + 1 Byte Status) × N ]
 fn dtc_liste(resp: &[u8]) -> Vec<Dtc> {
@@ -408,6 +420,11 @@ fn dtc_liste(resp: &[u8]) -> Vec<Dtc> {
 
 /// DTC-Format „ISO 14229-1“: die 3 Byte sind eine Herstellernummer.
 pub const DTC_FORMAT_ISO14229: u8 = 0x01;
+
+/// Statusbits, mit denen ein Werkstattgerät den Fehlerspeicher fragt (`19 02 AE`):
+/// in diesem Zyklus fehlgeschlagen (1), ausstehend (2), bestätigt (3), seit dem
+/// Löschen fehlgeschlagen (5), Warnlampe (7).
+pub const WERKSTATT_MASKE: u8 = 0xAE;
 
 #[derive(Debug, Clone)]
 pub struct Dtc {
@@ -598,6 +615,19 @@ pub fn vag_sweep(iface: &str) -> Vec<(u16, u16)> {
 
 #[cfg(test)]
 mod tests_routine {
+
+    #[test]
+    fn fehler_wie_werkstattgeraet_polo_6r() {
+        let h = |t: &str| t.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect::<Vec<u8>>();
+        // Wegfahrsperre: 0x904B31 mit Status 0x11 — das Werkstattgerät (19 02 AE) zeigt „keine Fehler“
+        assert!(fehler_aus(&h("02 FF 90 4A 00 10 90 4B 31 11 90 4D 00 10 C4 01 00 10 A0 00 00 10"), 0xFF).is_empty());
+        // Motor: nur P0019-2B (Status 0x20, seit dem Löschen aufgetreten); 0x40/0x50 sind keine Fehler
+        let m = fehler_aus(&h("02 FF 00 19 68 40 00 19 2B 20 00 18 18 50"), 0xFF);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].code(), m[0].status), ("P0019".to_string(), 0x20));
+        // ausdrücklich gewählte Maske bleibt, wie sie ist
+        assert_eq!(fehler_aus(&h("02 FF 90 4B 31 11"), 0x01).len(), 1);
+    }
 
     #[test]
     fn hersteller_nummer_statt_p_code() {

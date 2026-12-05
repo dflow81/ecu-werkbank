@@ -24,6 +24,8 @@ pub mod connect;
 pub mod csvlog;
 pub mod mdf;
 pub mod datensicherung;
+pub mod aufnahme;
+pub mod diagnosepaket;
 pub mod ablage;
 pub mod adapter;
 pub mod ansichten;

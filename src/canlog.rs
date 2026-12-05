@@ -20,6 +20,12 @@ pub struct Frame {
     pub data: Vec<u8>,
 }
 
+/// Ist dieser Lesefehler nur „gerade nichts empfangen“ (Zeitüberschreitung)?
+/// Alles andere (Schnittstelle weg, Adapter abgezogen) beendet einen Mitschnitt.
+pub fn nur_pause(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
+}
+
 /// Eine Zeile des Logs parsen. Unterstützt:
 /// - `(1698412345.123456) can0 7E0#0210010000000000`  (candump -L)
 /// - `  can0  7E0   [8]  02 10 01 00 00 00 00 00`     (candump)

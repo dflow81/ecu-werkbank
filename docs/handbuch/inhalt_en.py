@@ -142,6 +142,11 @@ p("At the top choose <b>Demo vehicle</b> as the connection type. Next to it you 
   "“Demo vehicle” (completely invented) or <b>“Golf 6 (2010, simulated)”</b> — a replica of a real Golf 6 with the "
   "same 17 control units and faults. All pictures in this manual come from this simulation "
   "(example vehicle M-AB 123, invented VIN).")
+p("<b>“Polo 6R (2013, from recording)”</b> answers like a real Polo 6R did during a recording (anonymised). "
+  "<b>“Load recording…”</b> turns any capture of your own into a car — the <font face='DV-M'>mitschnitt.log</font>, "
+  "the folder or the ZIP of a diagnostic package. It answers the way the car answered during the recording; "
+  "anything never asked there gets the control unit's usual rejection. In the terminal: "
+  "<font face='DV-M'>-t polo6r</font> or <font face='DV-M'>-t aufnahme:&lt;file&gt;</font>.")
 
 # ---------------------------------------------------------------- 5
 h1("5  Start page: the vehicle at a glance")
@@ -444,6 +449,14 @@ p("Tools → Test run queries everything important in one pass and writes a log 
   "Enter the odometer reading, then ECUWerkbank compares it with the cluster. The test run only reads and takes "
   "about a minute.")
 bild("testlauf", "Tools → Test run.", 45)
+h2("Diagnostic package for later")
+p("Below the test run: <b>📦 Diagnostic package</b> collects everything at the car without internet for later "
+  "analysis — read only: scan with PDF, installation list, OBD, software versions, coding and, with the CAN adapter, "
+  "all CAN traffic as a recording, plus a log with the time of each step. <b>Thorough</b> also reads all identifiers "
+  "and measuring blocks of each control unit (20–60 minutes). A <b>job file</b> brings targeted queries and "
+  "instructions (“now open the installation list in the workshop tool”); a writing service in it is rejected before "
+  "the start. Result: folder and ZIP under <font face='DV-M'>diagnosepakete/</font>. "
+  "Terminal: <font face='DV-M'>ecu-werkbank paket --gruendlich --auftrag auftrag.toml --km …</font>.")
 h2("Safety &amp; assistance")
 p("Summarises airbag, ABS/ESP, steering, parking aid and assistance systems with their faults — read only. Work on "
   "airbag systems belongs in a specialist workshop.")

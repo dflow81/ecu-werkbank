@@ -494,6 +494,17 @@ struct App {
     tl_job: Option<mpsc::Receiver<TlMsg>>,
     tl_progress: String,
     tl_text: String,
+    /// Diagnose-Paket: Notiz, gründlich, Auftragsdatei, laufender Job, offene Anweisung, Ergebnis
+    dp_notiz: String,
+    dp_gruendlich: bool,
+    dp_auftrag: Option<PathBuf>,
+    dp_job: Option<mpsc::Receiver<DpMsg>>,
+    dp_progress: String,
+    dp_abbruch: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// (Anweisung, Bestätigung zurück an den Ablauf)
+    dp_hinweis: Option<(String, mpsc::Sender<()>)>,
+    /// (Ordner, ZIP, Zusammenfassung)
+    dp_ergebnis: Option<(PathBuf, Option<PathBuf>, String)>,
     si_report: Option<ecu_werkbank::report::ScanReport>,
     code_bytes: String,
     /// Codier-Helfer: frühere Stände der Hex-Codierung (Rückgängig), neuester zuletzt
@@ -1057,6 +1068,7 @@ impl eframe::App for App {
         self.poll_nachruestung(ctx);
         self.poll_sicherheit(ctx);
         self.poll_testlauf(ctx);
+        self.poll_paket(ctx);
         self.poll_fehlergeruest(ctx);
         self.poll_ziel(ctx);
         self.poll_gemisch(ctx);
@@ -1130,16 +1142,29 @@ impl eframe::App for App {
                         let cur = ecu_werkbank::sim::modell();
                         platz(ui, 130.0);
                         egui::ComboBox::from_id_source("sim_modell").selected_text(cur.name()).show_ui(ui, |ui| {
-                            for m in ecu_werkbank::sim::Modell::ALL {
+                            let geladen = ecu_werkbank::sim::aufnahme().is_some();
+                            for m in ecu_werkbank::sim::Modell::ALL.into_iter().chain(geladen.then_some(ecu_werkbank::sim::Modell::Aufnahme)) {
                                 if ui.selectable_label(cur == m, m.name()).clicked() && cur != m {
                                     ecu_werkbank::sim::set_modell(m);
                                     self.tp_found.clear();
                                     self.status = tr!("Simulation: {a} — Fehlerspeicher und Werte zurückgesetzt.", a = m.name());
                                 }
                             }
+                            if ui.selectable_label(false, tr!("Aufnahme laden…")).on_hover_text(tr!("Ein echtes Auto aus einem Mitschnitt nachspielen: mitschnitt.log, Ordner oder ZIP eines Diagnose-Pakets, Aufnahme-Datei")).clicked() {
+                                if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Mitschnitt oder Diagnose-Paket"), &["log", "zip", "aufnahme", "txt"]).set_title(tr!("Aufnahme laden")).pick_file() {
+                                    match ecu_werkbank::aufnahme::Fahrzeug::laden(&p) {
+                                        Ok(f) => {
+                                            ecu_werkbank::sim::aufnahme_setzen(f);
+                                            self.tp_found.clear();
+                                            self.status = tr!("Simulation aus Aufnahme: {a}", a = p.display());
+                                        }
+                                        Err(e) => self.status = tr!("Aufnahme nicht lesbar: {e}", e = format!("{e:#}")),
+                                    }
+                                }
+                            }
                         })
                         .response
-                        .on_hover_text(tr!("Welches Fahrzeug simuliert wird. „Golf 6“ ist nach dem echten Scan nachgebaut (Steuergeräte, Kennungen, Fehler)."));
+                        .on_hover_text(tr!("Welches Fahrzeug simuliert wird. „Golf 6“ ist nach dem echten Scan nachgebaut (Steuergeräte, Kennungen, Fehler), „Polo 6R“ antwortet wie der echte Polo bei der Aufnahme."));
                         ui.add(egui::Label::new(egui::RichText::new(tr!("simuliert, ohne Adapter")).weak()).extend());
                         self.erkennung_anzeige(ui);
                     }
@@ -1491,6 +1516,14 @@ fn fehler_uebersicht(ui: &mut egui::Ui, u: &ecu_werkbank::history::Uebersicht) {
 enum FgMsg {
     Progress(String),
     Done(Result<Vec<ecu_werkbank::fehlergeruest::Geraet>, String>),
+}
+
+/// Meldungen des Diagnose-Pakets (Hintergrund-Thread).
+enum DpMsg {
+    Progress(String),
+    /// Anweisung an den Nutzer; der Ablauf wartet auf die Bestätigung
+    Hinweis(String, mpsc::Sender<()>),
+    Done(Result<ecu_werkbank::diagnosepaket::Paket, String>),
 }
 
 enum TlMsg {

@@ -44,7 +44,16 @@ pub(super) fn record(be: &Backend, iface: &str, out: &std::path::Path, seconds: 
             w.flush()?;
             geschrieben = Instant::now();
         }
-        let Ok(frame) = sock.read_frame() else { continue };
+        let frame = match sock.read_frame() {
+            Ok(f) => f,
+            Err(e) if ecu_werkbank::canlog::nur_pause(&e) => continue,
+            // Adapter abgezogen o. Ä.: nicht bis zum Ende ins Leere lesen (Polo 6R, 05.12.2026)
+            Err(e) => {
+                w.flush()?;
+                println!("{}", tr!("Mitschnitt beendet: {e} — {n} Frames gespeichert in {a}", e = e, n = n, a = out.display()));
+                return Ok(());
+            }
+        };
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())

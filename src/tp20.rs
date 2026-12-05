@@ -503,6 +503,19 @@ impl<I: CanIo> Tp20<I> {
         if self.open {
             let _ = self.write_paced(&[OP_DISCONNECT]);
             self.open = false;
+            // Auf die Bestätigung (0xA8) warten, höchstens 150 ms. Sonst kommt der nächste
+            // Kanalaufbau, bevor das Gateway frei ist: am Polo 6R (05.12.2026) lehnte es
+            // 1 ms später mit „keine Ressourcen“ (0xD8) auf seiner eigenen ID 0x21F ab — die
+            // Absage für 0x20 wurde nicht erkannt, der Aufbau lief in eine Zeitüberschreitung.
+            let _ = self.io.set_timeout(Duration::from_millis(50));
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(150) {
+                match self.io.read(self.rx_id) {
+                    Ok(f) if f.first() == Some(&OP_DISCONNECT) => break,
+                    Ok(_) => {}
+                    Err(_) => {}
+                }
+            }
         }
     }
 

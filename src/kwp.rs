@@ -949,6 +949,9 @@ pub fn tp20_name(address: u8, ident: &[String]) -> String {
         let has = |w: &str| text.contains(w);
         Some(if has("IMMO") {
             "Wegfahrsperre"
+        } else if has("LENKW") {
+            // Polo 6R: UDS 0x751, Teil 6R0959654, Systemname „LENKW.SENSOR“; im Gateway Adresse 04
+            "Lenkwinkelsensor"
         } else if has("PARKHILFE") || has("PDC") {
             "Einparkhilfe"
         } else if has("TRAILER") || has("ANHAENG") {
@@ -1372,6 +1375,19 @@ pub fn verbauliste_9f(raw: &[u8]) -> Vec<VerbauEintrag> {
     v
 }
 
+/// Verbauliste älterer Gateways über 0x22 0x04A1 (Antwort ohne SID und Kennung):
+/// [Adresse, TP-2.0-Kanal, Status, Bus] × n — Status und Bus gegenüber
+/// [`verbauliste_9f`] vertauscht. Aus einem eigenen Mitschnitt am Polo 6R
+/// (Gateway 6N0 909 901, 05.12.2026): das Werkstattgerät fragt erst `1A 9F`
+/// (abgelehnt), dann `22 04 A1`; Status Bit 0 = verbaut, Bit 2 = Fehler — genau
+/// die 11 Steuergeräte des Scans verbaut, der Motor (P0019 gespeichert) mit 05.
+pub fn verbauliste_04a1(raw: &[u8]) -> Vec<VerbauEintrag> {
+    raw.as_chunks::<4>().0.iter().map(|r| VerbauEintrag { adresse: r[0], tp20: r[1], bus: r[3], status: r[2] }).collect()
+}
+
+/// Kennung der Verbauliste älterer Gateways (siehe [`verbauliste_04a1`]).
+pub const VERBAULISTE_DID: u16 = 0x04A1;
+
 /// Lange Codierung aus 0x1A 0x9A (ohne SID und Option), wie beim Gateway:
 /// [Betriebsnummer 6][Softwarestand 4][0x10][Länge][Codierung (Länge − 1)]…
 /// Golf 6 Gateway: E9 A0 7F 46 40 02 02 00 20 02 — gleich der Anzeige eines
@@ -1401,16 +1417,21 @@ pub fn kanaele_aus_verbauliste(l: &[VerbauEintrag]) -> Vec<u8> {
 pub fn gateway_verbauliste(be: &crate::transport::Backend) -> Result<Vec<VerbauEintrag>> {
     let mut ch = open_session(be, GATEWAY)?;
     let mut k = Kwp::new(&mut ch);
-    let raw = k.read_ecu_id(ECU_ID_VERBAULISTE).map_err(|e| {
-        let t = format!("{e:#}");
-        if t.contains("NRC 0x11") || t.contains("NRC 0x12") {
-            // Polo 6R (Gateway 6N0 909 901): kennt keine Verbauliste (am Auto gesehen, 19.11.2026)
-            anyhow::anyhow!(tr!("Dieses Gateway liefert keine Verbauliste (ältere Bauart). Die Steuergeräte findet der normale Scan."))
-        } else {
-            e
+    let l = match k.read_ecu_id(ECU_ID_VERBAULISTE) {
+        Ok(raw) => verbauliste_9f(&raw),
+        Err(e) => {
+            let t = format!("{e:#}");
+            if !(t.contains("NRC 0x11") || t.contains("NRC 0x12")) {
+                return Err(e);
+            }
+            // Polo 6R (Gateway 6N0 909 901) lehnt 1A 9F ab — wie das Werkstattgerät
+            // dann die Kennung 0x04A1 lesen (Mitschnitt 05.12.2026)
+            let r = k.request(0x22, &[(VERBAULISTE_DID >> 8) as u8, VERBAULISTE_DID as u8]).map_err(|_| {
+                anyhow::anyhow!(tr!("Dieses Gateway liefert keine Verbauliste (ältere Bauart). Die Steuergeräte findet der normale Scan."))
+            })?;
+            verbauliste_04a1(r.get(2..).unwrap_or_default())
         }
-    })?;
-    let l = verbauliste_9f(&raw);
+    };
     if l.is_empty() {
         anyhow::bail!(tr!("Das Gateway hat keine Verbauliste geliefert."));
     }
@@ -1420,10 +1441,27 @@ pub fn gateway_verbauliste(be: &crate::transport::Backend) -> Result<Vec<VerbauE
 #[cfg(test)]
 mod tests {
     #[test]
+    fn verbauliste_04a1_polo_6r() {
+        // 0x22 0x04A1 vom Polo 6R (Gateway 6N0 909 901), 05.12.2026 — Daten ohne Kennung
+        let hex = "01 01 05 00 02 02 00 00 03 03 01 20 17 07 01 30 15 05 01 20 44 09 01 20 04 00 01 70 55 06 00 20 10 1D 00 30 08 2C 01 11 3D 3A 00 11 69 43 00 11 47 53 00 11 2E 54 00 11 37 5B 00 11 57 57 00 11 56 52 01 11 77 5A 00 11 09 20 01 15 19 1F 01 15 25 14 01 30 22 0A 00 20 4B 39 00 11 13 0B 00 30 6E 3D 00 11 0D 24 00 11 78 25 00 11 18 2F 00 11 2D 59 00 11 6C 49 00 11 32 08 00 20 05 31 00 31 3C 1C 00 20 26 30 00 11 2B 30 00 31";
+        let raw: Vec<u8> = hex.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        let l = super::verbauliste_04a1(&raw);
+        assert_eq!(l.len(), 35);
+        let mut verbaut: Vec<u8> = l.iter().filter(|e| e.verbaut()).map(|e| e.adresse).collect();
+        verbaut.sort_unstable();
+        assert_eq!(verbaut, [0x01, 0x03, 0x04, 0x08, 0x09, 0x15, 0x17, 0x19, 0x25, 0x44, 0x56]);
+        let fehler: Vec<u8> = l.iter().filter(|e| e.fehler()).map(|e| e.adresse).collect();
+        assert_eq!(fehler, [0x01]);
+        let kl = l.iter().find(|e| e.adresse == 0x08).unwrap();
+        assert_eq!((kl.tp20, kl.bus), (0x2C, 0x11));
+    }
+
+    #[test]
     fn namen_polo_6r() {
         // Kennungen vom Polo 6R (2012), 19.11.2026
         assert_eq!(super::tp20_name(0x1F, &["6N0909901  0254".into(), "GW-K-CAN TP20".into()]), "Gateway");
         assert_eq!(super::tp20_name(0x2C, &["6R0820045M  0202".into(), "Man AC".into()]), "Klimaanlage");
+        assert_eq!(super::tp20_name(0, &["6R0959654".into(), "LENKW.SENSOR".into()]), "Lenkwinkelsensor");
     }
 
     #[test]

@@ -1071,7 +1071,164 @@ impl App {
         }
     }
 
+    /// Diagnose-Paket: alles für die spätere Auswertung einsammeln (nur lesen).
+    pub(super) fn ui_paket(&mut self, ui: &mut egui::Ui) {
+        ui.heading(tr!("📦 Diagnose-Paket für später"));
+        ui.label(tr!("Sammelt am Auto alles, was man später zum Auswerten braucht — auch ohne Internet, nur lesen: alle Steuergeräte mit Fehlerspeicher, Verbauliste, OBD, Softwarestände, Codierung und den ganzen CAN-Verkehr als Mitschnitt. „Gründlich“ liest zusätzlich je Steuergerät alle Kennungen und Messwertblöcke. Ergebnis: ein Ordner und ein ZIP zum Weitergeben. Fahrzeugdaten und Historie bleiben unverändert."));
+        let busy = self.dp_job.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.label(tr!("Was ist los mit dem Auto?"));
+            ui.add(egui::TextEdit::multiline(&mut self.dp_notiz).desired_rows(2).desired_width(f32::INFINITY).hint_text(tr!("z. B. Ruckeln beim Anfahren, Motorlampe seit gestern")));
+            ui.horizontal(|ui| {
+                ui.label(tr!("Tachostand:"));
+                ui.add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut self.tl_km).hint_text("z. B. 154300"));
+                ui.label("km");
+                ui.checkbox(&mut self.dp_gruendlich, tr!("gründlich (alle Kennungen, 20–60 min)"));
+            });
+            ui.horizontal(|ui| {
+                if ui.button(tr!("📄 Auftrag wählen …")).on_hover_text(tr!("Auftragsdatei (TOML) mit gezielten, nur lesenden Abfragen — siehe beispiele/auftrag.toml")).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).set_title(tr!("Auftrag wählen")).pick_file() {
+                        match ecu_werkbank::diagnosepaket::Auftrag::laden(&p) {
+                            Ok(a) => {
+                                self.status = tr!("Auftrag „{a}“: {b} Schritte, nur lesend geprüft.", a = a.titel, b = a.schritte.len());
+                                self.dp_auftrag = Some(p);
+                            }
+                            Err(e) => self.status = format!("{e:#}"),
+                        }
+                    }
+                }
+                match self.dp_auftrag.clone() {
+                    Some(p) => {
+                        ui.monospace(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                        if ui.small_button("✖").on_hover_text(tr!("Ohne Auftrag")).clicked() {
+                            self.dp_auftrag = None;
+                        }
+                    }
+                    None => {
+                        ui.weak(tr!("kein Auftrag"));
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new(tr!("📦 Paket erstellen"))).clicked() {
+                self.paket_starten();
+            }
+            if busy {
+                if ui.button(tr!("⏹ Abbrechen")).on_hover_text(tr!("Beendet nach dem laufenden Teilschritt und packt, was bis dahin gelesen ist")).clicked() {
+                    if let Some(a) = &self.dp_abbruch {
+                        a.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                ui.spinner();
+                ui.weak(&self.dp_progress);
+            }
+        });
+        if let Some((text, _)) = self.dp_hinweis.clone() {
+            egui::Frame::group(ui.style()).fill(ui.visuals().warn_fg_color.gamma_multiply(0.15)).show(ui, |ui| {
+                ui.strong(tr!("Bitte jetzt:"));
+                ui.label(egui::RichText::new(&text).size(16.0));
+                if ui.button(tr!("✔ Erledigt — weiter")).clicked() {
+                    if let Some((_, tx)) = self.dp_hinweis.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            });
+        }
+        if let Some((ordner, zip, text)) = self.dp_ergebnis.clone() {
+            ui.label(text);
+            ui.horizontal(|ui| {
+                if ui.button(tr!("📂 Ordner öffnen")).clicked() {
+                    open_path(&ordner, &mut self.status);
+                }
+                if let Some(z) = &zip {
+                    ui.monospace(z.display().to_string());
+                }
+            });
+        }
+    }
+
+    fn paket_starten(&mut self) {
+        use ecu_werkbank::diagnosepaket as dp;
+        let auftrag = match self.dp_auftrag.as_deref().map(dp::Auftrag::laden).transpose() {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return;
+            }
+        };
+        let be = self.backend();
+        let iface = match &be {
+            Backend::SocketCan { iface } => Some(iface.clone()),
+            _ => None,
+        };
+        let opt = dp::Optionen {
+            notiz: self.dp_notiz.clone(),
+            km: self.tl_km.trim().replace('.', "").parse::<u32>().ok(),
+            gruendlich: self.dp_gruendlich,
+            auftrag,
+            ziel: dp::standard_ziel(),
+            iface,
+        };
+        let labels_dir = self.labels_dir.clone();
+        let Some(sperre) = self.bus_belegen(tr!("Diagnose-Paket")) else { return };
+        let abbruch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let ab = abbruch.clone();
+        std::thread::spawn(move || {
+            let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
+            let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
+            let mut b = PaketBegleiter { tx: tx.clone(), abbruch: ab.clone() };
+            let r = dp::erstellen(&be, &db, &opt, &mut b, &ab).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(DpMsg::Done(r));
+        });
+        self.dp_job = Some(rx);
+        self.dp_abbruch = Some(abbruch);
+        self.dp_ergebnis = None;
+        self.dp_hinweis = None;
+        self.dp_progress = tr!("Fahrgestellnummer …");
+    }
+
+    pub(super) fn poll_paket(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.dp_job else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(DpMsg::Progress(p)) => {
+                    // der Ablauf ist weiter: eine nicht bestätigte Anweisung ist abgelaufen
+                    self.dp_hinweis = None;
+                    self.dp_progress = p;
+                }
+                Ok(DpMsg::Hinweis(t, tx)) => self.dp_hinweis = Some((t, tx)),
+                Ok(DpMsg::Done(r)) => {
+                    self.dp_job = None;
+                    self.dp_abbruch = None;
+                    self.dp_hinweis = None;
+                    match r {
+                        Ok(p) => {
+                            let text = p.zusammenfassung();
+                            self.status = tr!("Diagnose-Paket fertig: {a}", a = text);
+                            self.dp_ergebnis = Some((p.ordner, p.zip, text));
+                        }
+                        Err(e) => self.status = tr!("Diagnose-Paket: {e}", e = e),
+                    }
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.dp_job = None;
+                    self.dp_hinweis = None;
+                    return;
+                }
+            }
+        }
+    }
+
     pub(super) fn ui_testlauf(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().id_source("paketscroll").max_height(ui.available_height() * 0.55).show(ui, |ui| self.ui_paket(ui));
+        ui.separator();
         ui.heading(tr!("Testlauf am Fahrzeug"));
         ui.label(tr!("Fragt in einem Durchgang alles Wichtige ab — nur lesen, nichts wird gelöscht oder geschrieben: Verbindung, Fahrgestellnummer, alle Steuergeräte mit Fehlerspeicher, Messwertblöcke des Motors und die Suche nach dem Kilometerstand im Kombi. Das Protokoll landet im Fahrzeugordner (berichte)."));
         ui.horizontal(|ui| {
@@ -1215,5 +1372,35 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Rückmeldungen des Diagnose-Pakets an die GUI. Eine Anweisung wartet, bis
+/// „Erledigt“ gedrückt, abgebrochen oder die Zeit um ist.
+struct PaketBegleiter {
+    tx: mpsc::Sender<DpMsg>,
+    abbruch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ecu_werkbank::diagnosepaket::Begleiter for PaketBegleiter {
+    fn fortschritt(&mut self, text: &str) {
+        let _ = self.tx.send(DpMsg::Progress(text.to_string()));
+    }
+
+    fn hinweis(&mut self, text: &str, max: std::time::Duration) -> bool {
+        let (otx, orx) = mpsc::channel();
+        let _ = self.tx.send(DpMsg::Hinweis(text.to_string(), otx));
+        let start = std::time::Instant::now();
+        while start.elapsed() < max {
+            match orx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(()) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if self.abbruch.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+        }
+        false
     }
 }
