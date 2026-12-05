@@ -8,7 +8,9 @@
 //!
 //! - **UDS/OBD** (ISO-TP): je Anfrage-ID und Diagnosesitzung.
 //! - **TP 2.0 / KWP2000**: je Steuergeräte-Adresse.
-//! - **K-Leitung im Tunnel** wird nur erkannt, nicht nachgebildet.
+//! - **K-Leitung im Tunnel** (Polo: ABS, Lenkhilfe): das Gespräch wird der Reihe
+//!   nach nachgespielt — KW1281 schickt nach derselben Quittung nacheinander
+//!   verschiedene Blöcke, eine Tabelle reicht dort nicht.
 //!
 //! Was im Mitschnitt öfter vorkam, wird reihum beantwortet (Messwerte ändern
 //! sich also wie bei der Aufnahme). Anfragen, die nie gestellt wurden, bekommen
@@ -86,14 +88,45 @@ pub struct UdsGeraet {
 pub struct Fahrzeug {
     pub uds: BTreeMap<u16, UdsGeraet>,
     pub kwp: BTreeMap<u8, Geraet>,
-    /// TP-2.0-Adressen mit K-Leitung im Tunnel (nicht nachgebildet).
+    /// Steuergeräte-Adressen mit K-Leitung im Tunnel (z. B. 03, 44).
     pub tunnel: BTreeSet<u8>,
+    /// Ziel am Kanalaufbau → (Antwort-ID, Gespräch der Reihe nach).
+    pub tunnel_gespraech: BTreeMap<u8, (u16, Vec<TunnelSchritt>)>,
     pub vin: Option<String>,
     /// Woher die Aufnahme stammt (Dateinamen).
     pub quelle: Vec<String>,
     reihum: Mutex<HashMap<(u16, u8, Vec<u8>), usize>>,
     sitzung: Mutex<HashMap<u16, u8>>,
     luecken: Mutex<BTreeSet<String>>,
+}
+
+/// Ein Schritt im Tunnel: Nachricht des Testers und die Antworten darauf.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TunnelSchritt {
+    /// Erster Schritt nach einem Kanalaufbau
+    pub neu: bool,
+    /// Nachricht des Testers (KW1281-Blockzähler auf 0 gesetzt)
+    pub anfrage: Vec<u8>,
+    pub antworten: Vec<Vec<u8>>,
+}
+
+/// KW1281-Block (`Länge Zähler Titel … 03`): Zähler auf 0, damit Gespräche
+/// vergleichbar sind, auch wenn der Zähler anders läuft.
+fn tunnel_norm(m: &[u8]) -> Vec<u8> {
+    let mut m = m.to_vec();
+    if m.len() >= 4 && usize::from(m[0]) + 1 == m.len() && m.last() == Some(&0x03) {
+        m[1] = 0;
+    }
+    m
+}
+
+/// Ein laufender Tunnel beim Einlesen.
+struct TunnelLauf {
+    ziel: u8,
+    rx: u32,
+    neu: bool,
+    tester: Vec<u8>,
+    ecu: Vec<u8>,
 }
 
 /// Eine offene UDS-Anfrage beim Einlesen.
@@ -221,6 +254,7 @@ impl Fahrzeug {
     pub fn mitschnitt_einlesen(&mut self, text: &str) {
         let mut dec = Decoder::new();
         let mut tunnel_ids = BTreeSet::new();
+        let mut lauf: Option<TunnelLauf> = None;
         for line in text.lines() {
             let l = line.trim();
             if l.is_empty() || l.starts_with('#') {
@@ -232,6 +266,14 @@ impl Fahrzeug {
                 self.tunnel.insert(crate::ktunnel::adresse_fuer(adr));
                 tunnel_ids.insert(0x7A0u32);
                 tunnel_ids.insert(0x700 + u32::from(f.data[2]));
+                let rx = 0x700 + u32::from(f.data[2]);
+                self.tunnel_gespraech.entry(adr).or_insert((rx as u16, Vec::new()));
+                lauf = Some(TunnelLauf { ziel: adr, rx, neu: true, tester: Vec::new(), ecu: Vec::new() });
+            } else if let Some(t) = lauf.as_mut().filter(|t| !f.extended && (f.id == 0x7A0 || f.id == t.rx)) {
+                self.tunnel_frame(t, f.id == 0x7A0, &f.data);
+                if f.data.first() == Some(&0xA8) {
+                    lauf = None;
+                }
             }
             dec.feed(&f);
         }
@@ -304,6 +346,42 @@ impl Fahrzeug {
                 self.kwp.entry(adr).or_default().neu_eintrag(0, req, satz);
             }
         }
+    }
+
+    /// Ein Frame im Tunnel: Nachrichten zusammensetzen und als Schritte ablegen.
+    fn tunnel_frame(&mut self, t: &mut TunnelLauf, vom_tester: bool, d: &[u8]) {
+        let Some(&b0) = d.first() else { return };
+        let op = b0 >> 4;
+        let schritte = &mut self.tunnel_gespraech.entry(t.ziel).or_default().1;
+        if vom_tester {
+            if matches!(op, 2 | 3) {
+                t.tester.extend_from_slice(&d[1..]);
+            }
+            if op == 3 && !t.tester.is_empty() {
+                schritte.push(TunnelSchritt { neu: std::mem::take(&mut t.neu), anfrage: tunnel_norm(&t.tester), antworten: Vec::new() });
+                t.tester.clear();
+            }
+        } else if op <= 3 {
+            t.ecu.extend_from_slice(&d[1..]);
+            if op == 1 || op == 3 {
+                let m = std::mem::take(&mut t.ecu);
+                // Antwort gehört zum letzten Schritt dieses Kanals
+                if !t.neu {
+                    if let Some(s) = schritte.last_mut() {
+                        s.antworten.push(m);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Simulierte Tunnel-Steuergeräte für einen virtuellen Bus.
+    pub fn tunnel_sims(self: &std::sync::Arc<Self>) -> Vec<TunnelSim> {
+        self.tunnel_gespraech
+            .iter()
+            .filter(|(_, (_, s))| !s.is_empty())
+            .map(|(&ziel, (rx, _))| TunnelSim { f: self.clone(), ziel, rx: *rx, offen: false, pos: 0, puffer: Vec::new() })
+            .collect()
     }
 
     /// Antwortsatz aussuchen: reihum unter den positiven, sonst der letzte.
@@ -400,8 +478,13 @@ impl Fahrzeug {
         for (a, g) in &self.kwp {
             let _ = writeln!(s, "  TP 2.0 {a:02X}       {}", crate::tr!("{n} Anfragen", n = g.anfragen()));
         }
-        for a in &self.tunnel {
-            let _ = writeln!(s, "  {}", crate::tr!("K-Leitung im Tunnel {a} — nicht nachgebildet", a = format!("{a:02X}")));
+        for (ziel, (rx, g)) in &self.tunnel_gespraech {
+            let a = format!("{:02X}", crate::ktunnel::adresse_fuer(*ziel));
+            if g.is_empty() {
+                let _ = writeln!(s, "  {}", crate::tr!("K-Leitung im Tunnel {a} — nicht nachgebildet", a = a));
+            } else {
+                let _ = writeln!(s, "  Tunnel {a}    {rx:03X}  {}", crate::tr!("{n} Schritte", n = g.len()));
+            }
         }
         s
     }
@@ -433,6 +516,12 @@ impl Fahrzeug {
         }
         for a in &self.tunnel {
             let _ = writeln!(s, "tunnel {a:02X}");
+        }
+        for (ziel, (rx, g)) in &self.tunnel_gespraech {
+            let _ = writeln!(s, "tunnel-kanal {ziel:02X} {rx:03X}");
+            for st in g {
+                let _ = writeln!(s, "tunnel-schritt {ziel:02X} {} | {} | {}", if st.neu { "neu" } else { "-" }, hex(&ersetze(&st.anfrage)), st.antworten.iter().map(|r| hex(&ersetze(r))).collect::<Vec<_>>().join(" ; "));
+            }
         }
         for (tx, u) in &self.uds {
             for (sid, r) in &u.g.standard {
@@ -478,6 +567,15 @@ impl Fahrzeug {
                 Some("vin") => self.vin = z.split_once('=').map(|(_, v)| v.trim().to_string()),
                 Some("tunnel") => {
                     self.tunnel.insert(u8::from_str_radix(kopf.get(1).with_context(fehler)?, 16).with_context(fehler)?);
+                }
+                Some("tunnel-kanal") if kopf.len() == 3 => {
+                    let ziel = u8::from_str_radix(kopf[1], 16).with_context(fehler)?;
+                    self.tunnel_gespraech.entry(ziel).or_default().0 = zahl(kopf[2]).with_context(fehler)?;
+                }
+                Some("tunnel-schritt") if kopf.len() == 3 && teile.len() == 3 => {
+                    let ziel = u8::from_str_radix(kopf[1], 16).with_context(fehler)?;
+                    let antworten = teile[2].split(';').filter(|t| !t.trim().is_empty()).map(bytes).collect::<Result<Vec<_>>>().with_context(fehler)?;
+                    self.tunnel_gespraech.entry(ziel).or_default().1.push(TunnelSchritt { neu: kopf[2] == "neu", anfrage: bytes(teile[1]).with_context(fehler)?, antworten });
                 }
                 Some("uds") if kopf.len() == 4 && teile.len() == 3 => {
                     let tx = zahl(kopf[1]).with_context(fehler)?;
@@ -525,6 +623,82 @@ fn seriennummer_schwaerzen(d: &mut [u8]) {
             }
         }
     }
+}
+
+/// Ein K-Leitungs-Steuergerät hinter dem Gateway auf dem virtuellen Bus: antwortet
+/// auf den Kanalaufbau mit der kurzen Tunnel-Antwort und spielt danach das
+/// aufgenommene Gespräch der Reihe nach ab.
+pub struct TunnelSim {
+    f: std::sync::Arc<Fahrzeug>,
+    ziel: u8,
+    rx: u16,
+    offen: bool,
+    pos: usize,
+    puffer: Vec<u8>,
+}
+
+impl TunnelSim {
+    pub fn on_frame(&mut self, id: u16, d: &[u8]) -> Vec<(u16, Vec<u8>)> {
+        if id == 0x200 && d.len() >= 2 && d[1] == 0xC0 {
+            // Kanalaufbau (TP-2.0-Form oder Tunnel-Form); ein anderes Ziel schließt diesen
+            self.offen = d[0] == self.ziel;
+            self.puffer.clear();
+            return if self.offen { vec![(0x200 + u16::from(self.ziel), vec![0x00, 0xD0, (self.rx & 0xFF) as u8])] } else { Vec::new() };
+        }
+        if !self.offen || id != 0x7A0 {
+            return Vec::new();
+        }
+        let Some(&b0) = d.first() else { return Vec::new() };
+        match b0 >> 4 {
+            0xA if b0 == 0xA0 => return vec![(self.rx, vec![0xA1, 0x0F, 0x8A, 0xFF, 0x4A, 0xFF])],
+            0xA if b0 == 0xA8 => self.offen = false,
+            2 => self.puffer.extend_from_slice(&d[1..]),
+            3 => {
+                self.puffer.extend_from_slice(&d[1..]);
+                let m = std::mem::take(&mut self.puffer);
+                if !m.is_empty() {
+                    return self.antwort(&m).iter().flat_map(|r| tunnel_frames(r)).map(|f| (self.rx, f)).collect();
+                }
+            }
+            _ => {} // Quittungen
+        }
+        Vec::new()
+    }
+
+    /// Nächster passender Schritt ab der aktuellen Stelle (am Ende wieder von vorn).
+    fn antwort(&mut self, m: &[u8]) -> Vec<Vec<u8>> {
+        let schritte = &self.f.tunnel_gespraech[&self.ziel].1;
+        let n = schritte.len();
+        let norm = tunnel_norm(m);
+        // Neue Anmeldung (5-Baud-Adresse): an einem Gesprächsanfang suchen
+        let anfang = m.len() == 1 && schritte.iter().any(|s| s.neu && s.anfrage == norm);
+        let treffer = (0..n).map(|i| (self.pos + i) % n).find(|&i| schritte[i].anfrage == norm && (!anfang || schritte[i].neu));
+        match treffer {
+            Some(i) => {
+                self.pos = i + 1;
+                schritte[i].antworten.clone()
+            }
+            None => {
+                self.f.luecke(format!("Tunnel {:02X}: {} (keine Antwort)", self.ziel, hex(m)));
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Nachricht in Tunnel-Frames zerlegen (`2n` … `3n`, ohne Quittung).
+fn tunnel_frames(m: &[u8]) -> Vec<Vec<u8>> {
+    let teile: Vec<&[u8]> = if m.is_empty() { vec![&[][..]] } else { m.chunks(7).collect() };
+    teile
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let op = if i + 1 == teile.len() { 0x30 } else { 0x20 };
+            let mut f = vec![op | (i as u8 & 0x0F)];
+            f.extend_from_slice(t);
+            f
+        })
+        .collect()
 }
 
 /// Jedes Vorkommen von `alt` in `d` durch `neu` (gleich lang) ersetzen.
@@ -618,6 +792,57 @@ mod tests {
         // TP 2.0
         assert_eq!(f.kwp_antworten(0x1F, &[0x1A, 0x9B]), vec![vec![0x5A, 0x9B, 0x41, 0x42]]);
         assert!(f.kwp_antworten(0x1F, &[0x1A, 0x9C]).is_empty());
+    }
+
+    /// Tunnel zur Lenkhilfe (KW1281): Anmeldung, zwei Ident-Blöcke mit Quittung.
+    const TUNNEL_LOG: &str = "\
+(1.000) can0 200#09C0A0
+(1.010) can0 209#00D0A9
+(1.020) can0 7A0#A00F8AFF32FF
+(1.030) can0 7A9#A10F8AFF4AFF
+(1.040) can0 7A0#30C4
+(1.050) can0 7A9#1055018A
+(1.051) can0 7A0#B1
+(1.060) can0 7A0#3075
+(1.070) can0 7A9#100F01F6363230
+(1.071) can0 7A0#B1
+(1.080) can0 7A0#3003020903
+(1.090) can0 7A9#10070346
+(1.091) can0 7A0#B1
+(1.100) can0 7A0#3003040903
+(1.110) can0 7A9#1003050903
+(1.120) can0 7A0#A8
+";
+
+    #[test]
+    fn tunnel_wird_der_reihe_nach_nachgespielt() {
+        let mut f = Fahrzeug::default();
+        f.mitschnitt_einlesen(TUNNEL_LOG);
+        f.fertig();
+        assert!(f.tunnel.contains(&0x44), "Ziel 09 = Lenkhilfe 44");
+        let (rx, g) = &f.tunnel_gespraech[&0x09];
+        assert_eq!(*rx, 0x7A9);
+        assert_eq!(g.len(), 4);
+        assert!(g[0].neu && !g[1].neu);
+        // Quittungs-Block mit Zähler 0 gespeichert
+        assert_eq!(g[2].anfrage, vec![0x03, 0x00, 0x09, 0x03]);
+        // Textform hin und zurück
+        let mut h = Fahrzeug::default();
+        h.text_einlesen(&f.als_text(false)).unwrap();
+        assert_eq!(h.tunnel_gespraech, f.tunnel_gespraech);
+        // Nachspielen: zwei gleiche Quittungen (anderer Zähler) liefern nacheinander
+        // verschiedene Blöcke
+        let f = std::sync::Arc::new(h);
+        let mut t = f.tunnel_sims().pop().unwrap();
+        assert_eq!(t.on_frame(0x200, &[0x09, 0xC0, 0xA0]), vec![(0x209, vec![0x00, 0xD0, 0xA9])]);
+        assert_eq!(t.on_frame(0x7A0, &[0xA0, 0x0F, 0x8A, 0xFF, 0x32, 0xFF])[0].1[0], 0xA1);
+        assert_eq!(t.on_frame(0x7A0, &[0x30, 0xC4]), vec![(0x7A9, vec![0x30, 0x55, 0x01, 0x8A])]);
+        assert_eq!(t.on_frame(0x7A0, &[0x30, 0x75])[0].1, vec![0x30, 0x0F, 0x01, 0xF6, 0x36, 0x32, 0x30]);
+        assert_eq!(t.on_frame(0x7A0, &[0x30, 0x03, 0x12, 0x09, 0x03])[0].1, vec![0x30, 0x07, 0x03, 0x46]);
+        assert_eq!(t.on_frame(0x7A0, &[0x30, 0x03, 0x34, 0x09, 0x03])[0].1, vec![0x30, 0x03, 0x05, 0x09, 0x03]);
+        // Unbekannte Nachricht: keine Antwort, als Lücke gemerkt
+        assert!(t.on_frame(0x7A0, &[0x30, 0x04, 0x00, 0x29, 0x01, 0x03]).is_empty());
+        assert!(f.luecken().iter().any(|l| l.starts_with("Tunnel 09")));
     }
 
     #[test]

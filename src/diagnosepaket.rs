@@ -1058,12 +1058,9 @@ fn tp20_tief(be: &Backend, adr: u8, name: &str, titel: &str, b: &mut dyn Begleit
 /// Fehler und bei KW1281 die Messwertgruppen 1–64 (nur lesen).
 fn tunnel_tief(be: &Backend, ziel: u8, mut t: String, b: &mut dyn Begleiter, titel: &str, abbruch: &AtomicBool) -> Result<(String, String)> {
     use crate::ktunnel::{self, KTunnel, KwpK};
-    let Backend::SocketCan { iface } = be else {
-        bail!(tr!("Der Tunnel braucht einen SocketCAN-Adapter."));
-    };
     let adresse = ktunnel::adresse_fuer(ziel);
     let _ = writeln!(t, "K-Leitung im Tunnel des Gateways: Kanal {ziel:02X}, Adresse {adresse:02X}");
-    let io = crate::tp20::SocketIo::open(iface, Duration::from_millis(500))?;
+    let io = be.tunnel_io()?;
     let mut tn = KTunnel::oeffnen(io, ziel)?;
     let kw = tn.anmelden(adresse)?;
     let _ = writeln!(t, "Schlüsselwort: {:02X} {:02X}", kw[0], kw[1]);

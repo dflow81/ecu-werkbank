@@ -81,7 +81,7 @@ pub fn save(r: &ScanReport) -> Result<PathBuf> {
 /// Reparatur-Notiz, in denen der Code (oder im Scan davor) vorkam.
 pub fn earlier_repairs(vehicle_key: &str, code: &str) -> Vec<String> {
     let scans = list(vehicle_key);
-    let has = |r: &ScanReport| r.modules.iter().flat_map(|m| m.dtcs.iter().flatten()).any(|d| d.code == code || d.alt.as_deref() == Some(code));
+    let has = |r: &ScanReport| r.modules.iter().flat_map(|m| m.dtcs.iter().flatten()).any(|d| d.code == code || d.alt_code() == Some(code));
     let mut out = Vec::new();
     for (i, (_, r)) in scans.iter().enumerate() {
         if r.reparatur.is_empty() {
@@ -166,7 +166,7 @@ impl Erfahrung {
 
 /// Erfahrung zu einem Code aus den Scans eines Fahrzeugs (älteste zuerst).
 pub fn erfahrung_aus(scans: &[ScanReport], code: &str, e: &mut Erfahrung) -> bool {
-    let has = |r: &ScanReport| r.modules.iter().flat_map(|m| m.dtcs.iter().flatten()).any(|d| d.code == code || d.alt.as_deref() == Some(code));
+    let has = |r: &ScanReport| r.modules.iter().flat_map(|m| m.dtcs.iter().flatten()).any(|d| d.code == code || d.alt_code() == Some(code));
     let mut im_fall = false;
     let mut notizen: Vec<String> = Vec::new();
     let mut schon_behoben = false;

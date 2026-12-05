@@ -462,6 +462,12 @@ impl Dtc {
         let d3 = (self.raw >> 8) & 0xFF;
         format!("{letter}{d1}{d2:X}{:02X}", d3)
     }
+
+    /// Bei Herstellernummern dieselben drei Byte in SAE-Form mit Fehlerart,
+    /// z. B. 9456433 = 0x904B31 → „B104B 31“ (so zeigt es das Werkstattgerät daneben).
+    pub fn sae(&self) -> Option<String> {
+        self.hersteller.then(|| format!("{} {:02X}", Dtc { hersteller: false, ..self.clone() }.code(), self.raw & 0xFF))
+    }
 }
 
 /// Antwort auf RequestDownload/-Upload (ohne SID): [lengthFormat][maxNumberOfBlockLength].
@@ -635,6 +641,11 @@ mod tests_routine {
         assert_eq!((d.code(), d.fehlerart()), ("P1000".to_string(), 0x06));
         let d = Dtc { hersteller: true, ..d };
         assert_eq!((d.code(), d.fehlerart()), ("1048582".to_string(), 0));
+        assert_eq!(d.sae().as_deref(), Some("P1000 06"));
+        // Polo-6R-Wegfahrsperre, 05.12.2026
+        let w = Dtc { raw: 9_456_433, status: 0x11, hersteller: true };
+        assert_eq!(w.sae().as_deref(), Some("B104B 31"));
+        assert_eq!(Dtc { hersteller: false, ..w }.sae(), None);
     }
 
     use super::*;

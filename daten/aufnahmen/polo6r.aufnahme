@@ -5,6 +5,64 @@
 vin = WVWZZZ6RZXY000000
 tunnel 03
 tunnel 44
+tunnel-kanal 03 7A3
+tunnel-schritt 03 neu | 83 | 55 6B 8F
+tunnel-schritt 03 - | 70 | 7C
+tunnel-schritt 03 - | 82 28 F1 10 89 34 | 82 F1 28 50 89 74
+tunnel-schritt 03 - | 83 28 F1 22 F1 97 46 | 83 F1 28 7F 22 78 B5 ; 90 F1 28 62 F1 97 45 53 50 38 2E 32 69 20 66 72 6F 6E 74 C5
+tunnel-schritt 03 - | 83 28 F1 22 F1 87 36 | 83 F1 28 7F 22 78 B5 ; 8E F1 28 62 F1 87 36 52 30 39 30 37 33 37 39 42 45 03
+tunnel-schritt 03 - | 83 28 F1 22 F1 89 38 | 83 F1 28 7F 22 78 B5 ; 87 F1 28 62 F1 89 30 30 30 31 3D
+tunnel-schritt 03 - | 84 28 F1 18 02 FF 00 B6 | 82 F1 28 58 00 F3
+tunnel-schritt 03 neu | 83 | 55 6B 8F
+tunnel-schritt 03 - | 70 | 7C
+tunnel-schritt 03 - | 82 28 F1 10 89 34 | 82 F1 28 50 89 74
+tunnel-schritt 03 - | 83 28 F1 22 F1 97 46 | 83 F1 28 7F 22 78 B5 ; 90 F1 28 62 F1 97 45 53 50 38 2E 32 69 20 66 72 6F 6E 74 C5
+tunnel-schritt 03 - | 83 28 F1 22 F1 87 36 | 83 F1 28 7F 22 78 B5 ; 8E F1 28 62 F1 87 36 52 30 39 30 37 33 37 39 42 45 03
+tunnel-schritt 03 - | 83 28 F1 22 F1 89 38 | 83 F1 28 7F 22 78 B5 ; 87 F1 28 62 F1 89 30 30 30 31 3D
+tunnel-schritt 03 - | 84 28 F1 18 02 FF 00 B6 | 82 F1 28 58 00 F3
+tunnel-schritt 03 neu | 83 | 55 6B 8F
+tunnel-schritt 03 - | 70 | 7C
+tunnel-schritt 03 - | 82 28 F1 10 89 34 | 82 F1 28 50 89 74
+tunnel-schritt 03 - | 83 28 F1 22 F1 97 46 | 83 F1 28 7F 22 78 B5 ; 90 F1 28 62 F1 97 45 53 50 38 2E 32 69 20 66 72 6F 6E 74 C5
+tunnel-schritt 03 - | 83 28 F1 22 F1 87 36 | 83 F1 28 7F 22 78 B5 ; 8E F1 28 62 F1 87 36 52 30 39 30 37 33 37 39 42 45 03
+tunnel-schritt 03 - | 83 28 F1 22 F1 89 38 | 83 F1 28 7F 22 78 B5 ; 87 F1 28 62 F1 89 30 30 30 31 3D
+tunnel-schritt 03 - | 84 28 F1 18 02 FF 00 B6 | 82 F1 28 58 00 F3
+tunnel-schritt 03 neu | 83 | 55 6B 8F
+tunnel-schritt 03 - | 70 | 7C
+tunnel-schritt 03 - | 82 28 F1 10 89 34 | 82 F1 28 50 89 74
+tunnel-schritt 03 - | 82 28 F1 1A 9B 50 | 83 F1 28 7F 1A 11 46
+tunnel-schritt 03 - | 83 28 F1 22 F1 9E 4D | 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 31 6E
+tunnel-schritt 03 - | 83 28 F1 22 F1 A2 51 | 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 31 6E
+tunnel-schritt 03 - | 8D 28 F1 22 F1 87 F1 89 F1 91 F1 A3 F1 A5 F1 DF 36 | 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; 83 F1 28 7F 22 78 B5 ; B1 F1 28 62 F1 87 36 52 30 39 30 37 33 37 39 42 45 F1 89 30 30 30 31 F1 91 36 52 30 39 30 37 33 37 39 41 46 F1 A3 48 30 35 F1 A5 00 07 FD 10 03 14 F1 DF 40 77
+tunnel-schritt 03 - | 81 28 F1 82 1C | 81 F1 28 C2 5C
+tunnel-kanal 09 7A9
+tunnel-schritt 09 neu | C4 | 55 01 8A
+tunnel-schritt 09 - | 75 | 0F 01 F6 36 52 30 34 32 33 31 35 36 43 20 20 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 03 F6 4C 65 6E 6B 68 69 6C 66 65 54 52 57 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 05 F6 20 20 20 20 20 20 20 20 56 32 37 38 03
+tunnel-schritt 09 - | 03 00 09 03 | 08 07 F6 00 57 E4 03 14 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 09 09 03
+tunnel-schritt 09 - | 03 00 07 03 | 06 0B FC FF FF 88 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 0D 09 03
+tunnel-schritt 09 - | 03 00 06 03 | 
+tunnel-schritt 09 neu | C4 | 55 01 8A
+tunnel-schritt 09 - | 75 | 0F 01 F6 36 52 30 34 32 33 31 35 36 43 20 20 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 03 F6 4C 65 6E 6B 68 69 6C 66 65 54 52 57 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 05 F6 20 20 20 20 20 20 20 20 56 32 37 38 03
+tunnel-schritt 09 - | 03 00 09 03 | 08 07 F6 00 57 E4 03 14 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 09 09 03
+tunnel-schritt 09 - | 03 00 07 03 | 06 0B FC FF FF 88 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 0D 09 03
+tunnel-schritt 09 - | 03 00 06 03 | 
+tunnel-schritt 09 neu | C4 | 55 01 8A
+tunnel-schritt 09 - | 75 | 0F 01 F6 36 52 30 34 32 33 31 35 36 43 20 20 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 03 F6 4C 65 6E 6B 68 69 6C 66 65 54 52 57 03
+tunnel-schritt 09 - | 03 00 09 03 | 0F 05 F6 20 20 20 20 20 20 20 20 56 32 37 38 03
+tunnel-schritt 09 - | 03 00 09 03 | 08 07 F6 00 57 E4 03 14 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 09 09 03
+tunnel-schritt 09 - | 03 00 07 03 | 06 0B FC FF FF 88 03
+tunnel-schritt 09 - | 03 00 09 03 | 03 0D 09 03
+tunnel-schritt 09 - | 03 00 06 03 | 
 uds-standard 711 77B 19 | 7F 19 12
 uds-standard 711 77B 22 | 7F 22 31
 uds 711 77B 01 | 10 01 | 50 01 00 64 00 64

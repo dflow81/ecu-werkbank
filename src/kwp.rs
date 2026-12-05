@@ -768,13 +768,16 @@ pub fn sweep_addrs(be: &crate::transport::Backend, addrs: &[u8], mut progress: i
             Ok(ch) => ch,
             Err(e) if e.downcast_ref::<crate::tp20::KLeitungImTunnel>().is_some() => {
                 // K-Leitung hinter dem Gateway (Polo 6R: ABS, Lenkhilfe)
-                if let Backend::SocketCan { iface } = be {
+                {
                     // Das Steuergerät wiederholt seine kurze Antwort etwa 1 s
                     // lang; das Werkstattgerät wartet ~2 s bis zum Tunnel
+                    let echt = matches!(be, Backend::SocketCan { .. });
                     let mut g = Err(anyhow::anyhow!(""));
                     for warte in [1500, 2500] {
-                        std::thread::sleep(std::time::Duration::from_millis(warte));
-                        g = crate::tp20::SocketIo::open(iface, std::time::Duration::from_millis(500)).and_then(|io| crate::ktunnel::lesen(io, address));
+                        if echt {
+                            std::thread::sleep(std::time::Duration::from_millis(warte));
+                        }
+                        g = be.tunnel_io().and_then(|io| crate::ktunnel::lesen(io, address));
                         match &g {
                             Ok(_) => break,
                             Err(e) if std::env::var("VAG_TUNNEL_SPUR").is_ok() => eprintln!("Tunnel {address:02X}: {e:#}"),

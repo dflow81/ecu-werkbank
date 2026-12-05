@@ -1668,10 +1668,9 @@ fn main() -> Result<()> {
         Command::Ktunnel { adresse, ziel, kwp_ziel, gruppe } => {
             use ecu_werkbank::ktunnel::{self, KTunnel, KwpK};
             use ecu_werkbank::kw1281::{self, Kw1281};
-            let Backend::SocketCan { iface } = &be else { anyhow::bail!(tr!("Der Tunnel braucht einen SocketCAN-Adapter.")) };
             let a = u8::try_from(adresse).map_err(|_| anyhow::anyhow!(tr!("Adresse höchstens 0xFF")))?;
             let z = match ziel { Some(z) => u8::try_from(z)?, None => ktunnel::ziel_fuer(a) };
-            let io = ecu_werkbank::tp20::SocketIo::open(iface, std::time::Duration::from_millis(500))?;
+            let io = be.tunnel_io()?;
             println!("{}", tr!("Steuergerät {a} hinter dem Gateway (Kanal {b}, nur lesen) …", a = format!("{a:02X}"), b = format!("{z:02X}")));
             let mut t = KTunnel::oeffnen(io, z)?;
             let kw = t.anmelden(a)?;
@@ -3287,9 +3286,13 @@ fn read_dtc(be: &Backend, tx: u16, rx: u16, mask: u8, db: &LabelDb) -> Result<()
         println!("{}", tr!("{a} Fehlercode(s):", a = dtcs.len()));
         for d in dtcs {
             let code = d.code();
+            let anzeige = match d.sae() {
+                Some(sae) => format!("{code} ({sae})"),
+                None => code.clone(),
+            };
             match db.dtc_description(&code) {
-                Some(text) => println!("{}", tr!("  {code}  {text}  (status {a})", code = code, text = text, a = format!("{:#04x}", d.status))),
-                None => println!("{}", tr!("  {code}  (status {a})", code = code, a = format!("{:#04x}", d.status))),
+                Some(text) => println!("{}", tr!("  {code}  {text}  (status {a})", code = anzeige, text = text, a = format!("{:#04x}", d.status))),
+                None => println!("{}", tr!("  {code}  (status {a})", code = anzeige, a = format!("{:#04x}", d.status))),
             }
             // Katalog: Alternativtexte, Fehlerkombination nur zur gemeldeten UDS-Fehlerart
             let art = (!d.hersteller).then(|| d.fehlerart());

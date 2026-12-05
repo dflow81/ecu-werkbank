@@ -101,6 +101,15 @@ impl Backend {
         Ok(ch)
     }
 
+    /// Bus für die K-Leitung im Tunnel des Gateways ([`crate::ktunnel`]).
+    pub fn tunnel_io(&self) -> Result<Box<dyn crate::tp20::CanIo + Send>> {
+        match self {
+            Backend::SocketCan { iface } => Ok(Box::new(crate::tp20::SocketIo::open(iface, std::time::Duration::from_millis(500))?)),
+            Backend::Demo => Ok(Box::new(crate::sim::DemoCanIo::new())),
+            _ => anyhow::bail!(crate::trs!("Der Tunnel braucht einen SocketCAN-Adapter.")),
+        }
+    }
+
     /// Kurzer Klartext fürs Log.
     pub fn describe(&self) -> String {
         match self {

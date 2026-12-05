@@ -5,6 +5,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Behoben (Polo 6R, 05.12.2026)
+- Frühere Reparaturen und „zuletzt gesehene Codes“ suchten bei UDS-Fehlern nach dem Text der Fehlerart statt nach
+  dem Code.
 - **Gateway-Verbauliste bei älteren Gateways** (Polo 6R, 6N0 909 901): statt „liefert keine Verbauliste“ wie das
   Werkstattgerät über die Kennung `22 04 A1` gelesen — dieselben 11 Steuergeräte wie im Scan.
 - **Kein falscher Fehler mehr bei UDS-Steuergeräten**, die Einträge mit Status 0x11 melden (Polo-Wegfahrsperre
@@ -23,7 +25,10 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Anfragen bekommen die häufigste Ablehnung des Geräts und werden am Ende als Lücke gemeldet. `aufnahme <Dateien>
   [--out …] [--anonym]` zeigt bzw. speichert die Tabelle (anonym: ohne Fahrgestellnummer, Wegfahrsperren-Kennung,
   Seriennummern). Die Simulation ersetzt die Fahrgestellnummer immer, damit nichts im Verlauf des echten Autos
-  landet. GUI: Simulation → „Aufnahme laden…“. K-Leitung im Tunnel wird noch nicht nachgebildet.
+  landet. GUI: Simulation → „Aufnahme laden…“. K-Leitungs-Geräte im Tunnel des Gateways (Polo: ABS mit KWP2000,
+  Lenkhilfe mit KW1281) spielen ihr Gespräch der Reihe nach ab; KW1281-Blockzähler dürfen anders laufen.
+- **Herstellernummern bei UDS-Fehlern zusätzlich in SAE-Form**, wie im Werkstattgerät: „9456433 (B104B 31)“ —
+  in Bericht, GUI und `dtc`.
 - **Simulation „Polo 6R“** (`-t polo6r`, GUI-Auswahl): eingebaute, anonymisierte Aufnahme des echten Polo 6R
   vom 05.12.2026 — TP-2.0-Gateway mit Verbauliste über `22 04 A1`, UDS-Motor mit P0019, Kombi mit Wegstrecke.
 - **Diagnose-Paket:** am Auto ohne Internet alles für die spätere Auswertung einsammeln — nur lesen:

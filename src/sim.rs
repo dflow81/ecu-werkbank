@@ -1515,6 +1515,7 @@ impl Transport for DemoUds {
 /// Virtueller CAN-Bus mit allen Demo-TP-2.0-Steuergeräten.
 pub struct DemoCanIo {
     ecus: Mutex<Vec<EcuSim>>,
+    tunnel: Mutex<Vec<crate::aufnahme::TunnelSim>>,
     inbox: Mutex<VecDeque<(u16, Vec<u8>)>>,
     log: Mutex<Option<Vec<(u16, Vec<u8>)>>>,
 }
@@ -1522,7 +1523,8 @@ pub struct DemoCanIo {
 impl DemoCanIo {
     pub fn new() -> Self {
         let ecus = tp20_ecus();
-        Self { ecus: Mutex::new(ecus), inbox: Mutex::default(), log: Mutex::new(None) }
+        let tunnel = aufnahme_aktiv().map(|a| a.tunnel_sims()).unwrap_or_default();
+        Self { ecus: Mutex::new(ecus), tunnel: Mutex::new(tunnel), inbox: Mutex::default(), log: Mutex::new(None) }
     }
 
     /// Wie `new`, zeichnet aber jeden Frame auf (für Beispiel-Mitschnitte).
@@ -1555,6 +1557,9 @@ impl CanIo for DemoCanIo {
         let mut out = Vec::new();
         for ecu in self.ecus.lock().unwrap().iter_mut() {
             out.extend(ecu.on_frame(id, data));
+        }
+        for t in self.tunnel.lock().unwrap().iter_mut() {
+            out.extend(t.on_frame(id, data));
         }
         for (oid, d) in out {
             self.record(oid, &d);
@@ -1604,7 +1609,7 @@ mod tests {
         // Radio meldet VW-Fehlernummern (Format ISO 14229-1) — Anzeige wie VCDS
         let radio = r.modules.iter().find(|m| m.name.contains("Radio")).unwrap();
         let d = &radio.dtcs.as_ref().unwrap()[0];
-        assert_eq!((d.code.as_str(), d.alt.as_deref()), ("1048582", None));
+        assert_eq!((d.code.as_str(), d.alt.as_deref()), ("1048582", Some("P1000 06")));
         assert!(motor.ident[0].starts_with("03C906016"));
         let abs = r.modules.iter().find(|m| m.address == Some(0x03) && m.protocol == "TP 2.0").unwrap();
         assert!(abs.ident.iter().any(|i| i == "ESP MK60EC1"), "{:?}", abs.ident);
@@ -1631,8 +1636,12 @@ mod tests {
         let gw = crate::kwp::gateway_verbauliste(&be);
         set_modell(Modell::Demo);
         let r = r.unwrap();
-        // 5 UDS + 4 TP 2.0; ABS und Lenkhilfe (K-Leitung im Tunnel) sind nicht nachgebildet
-        assert_eq!(r.modules.len(), 9, "{:?}", r.modules.iter().map(|m| m.title()).collect::<Vec<_>>());
+        // 5 UDS + 4 TP 2.0 + ABS und Lenkhilfe (K-Leitung im Tunnel, nachgespielt)
+        assert_eq!(r.modules.len(), 11, "{:?}", r.modules.iter().map(|m| m.title()).collect::<Vec<_>>());
+        let abs = r.modules.iter().find(|m| m.address == Some(0x03)).unwrap();
+        assert!(abs.ident.iter().any(|i| i.contains("ESP8.2i")) && abs.ident.iter().any(|i| i.contains("KWP2000")), "{:?}", abs.ident);
+        let lenkhilfe = r.modules.iter().find(|m| m.address == Some(0x09)).unwrap();
+        assert!(lenkhilfe.ident.iter().any(|i| i.contains("6R0423156C")) && lenkhilfe.ident.iter().any(|i| i.contains("KW1281")), "{:?}", lenkhilfe.ident);
         assert_eq!(r.vin.as_deref(), Some(crate::aufnahme::ANONYM_VIN));
         assert_eq!(r.km, Some(POLO6R_KM));
         // Nur der Motor hat einen echten Fehler; die Wegfahrsperre meldet Status 0x11,

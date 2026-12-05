@@ -29,6 +29,14 @@ pub struct DtcEntry {
     pub frueher: Vec<String>,
 }
 
+impl DtcEntry {
+    /// `alt`, wenn es ein genormter Code ist (z. B. „P0304“ zu „00772“) — nicht bei
+    /// einer Fehlerart („Fehlerart 2B: …“) oder der SAE-Form mit Fehlerart („B104B 31“).
+    pub fn alt_code(&self) -> Option<&str> {
+        self.alt.as_deref().filter(|a| a.len() == 5 && a.starts_with(['P', 'C', 'B', 'U']) && a[1..].chars().all(|c| c.is_ascii_hexdigit()))
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModuleReport {
     /// "UDS" oder "TP 2.0"
@@ -357,7 +365,7 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
                 DtcEntry {
                     text: db.dtc_description(&code).unwrap_or("").to_string(),
                     code,
-                    alt: crate::dtc_db::fehlerart_kurz(d.fehlerart()),
+                    alt: d.sae().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart())),
                     status: uds_status_text(d.status),
                     umgebung: snaps.get(i).cloned().unwrap_or_default(),
                     frueher: vec![],
@@ -707,10 +715,10 @@ impl ScanReport {
         for m in &mut self.modules {
             for d in m.dtcs.iter_mut().flatten() {
                 let mut f = crate::history::earlier_repairs(&key, &d.code);
-                if let Some(a) = &d.alt {
+                if let Some(a) = d.alt_code() {
                     f.extend(crate::history::earlier_repairs(&key, a));
                 }
-                f.extend(crate::history::other_vehicle_repairs(&key, d.alt.as_deref().unwrap_or(&d.code)));
+                f.extend(crate::history::other_vehicle_repairs(&key, d.alt_code().unwrap_or(&d.code)));
                 f.dedup();
                 d.frueher = f;
             }
@@ -1158,6 +1166,14 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_nur_als_code_wenn_genormt() {
+        let e = |alt: &str| DtcEntry { code: "x".into(), alt: Some(alt.into()), text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] };
+        assert_eq!(e("P0304").alt_code(), Some("P0304"));
+        assert_eq!(e("B104B 31").alt_code(), None);
+        assert_eq!(e("Fehlerart 2B: Signal unplausibel").alt_code(), None);
+    }
 
     #[test]
     fn kombi_km_golf6() {

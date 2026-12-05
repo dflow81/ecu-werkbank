@@ -546,7 +546,7 @@ impl App {
             .map(|d| {
                 let code = d.code();
                 let text = self.db.dtc_description(&code).unwrap_or("");
-                let art = ecu_werkbank::dtc_db::fehlerart_kurz(d.fehlerart()).map(|t| format!(" ({t})")).unwrap_or_default();
+                let art = d.sae().or_else(|| ecu_werkbank::dtc_db::fehlerart_kurz(d.fehlerart())).map(|t| format!(" ({t})")).unwrap_or_default();
                 let zeile = format!("{code}{art}  {text}  ({})", ecu_werkbank::report::uds_status_text(d.status));
                 if !d.hersteller {
                     self.dtc_arten.insert(zeile.clone(), d.fehlerart());

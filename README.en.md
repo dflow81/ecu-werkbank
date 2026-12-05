@@ -376,7 +376,7 @@ in turn (values change as in the recording). Requests that were never made get t
 unit's most common rejection and are listed as “gaps” at the end — that becomes the next job
 file. The simulation always replaces the VIN so nothing ends up in the real car's history. GUI:
 connection “Demo” → vehicle “Polo 6R” or “Load recording…”. K-line units behind the gateway
-(Polo: ABS, power steering) are not simulated yet.
+(Polo: ABS, power steering) replay their conversation in the order it was recorded.
 
 ### GUI
 

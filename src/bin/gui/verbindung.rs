@@ -301,7 +301,7 @@ impl App {
             .map(|(_, r)| {
                 r.modules
                     .iter()
-                    .flat_map(|m| m.dtcs.iter().flatten().map(|d| (d.alt.clone().unwrap_or(d.code.clone()), d.text.clone())))
+                    .flat_map(|m| m.dtcs.iter().flatten().map(|d| (d.alt_code().unwrap_or(&d.code).to_string(), d.text.clone())))
                     .collect()
             })
             .unwrap_or_default()

@@ -375,8 +375,8 @@ UDS wird je Sitzung beantwortet, TP 2.0 je Adresse; was öfter gelesen wurde, ko
 häufigste Ablehnung des Steuergeräts und stehen am Ende als „Lücke“ in der Ausgabe — daraus
 wird der nächste Auftrag. Die Fahrgestellnummer wird in der Simulation immer ersetzt, damit
 nichts im Verlauf des echten Autos landet. GUI: Verbindung „Demo“ → Fahrzeug „Polo 6R“ oder
-„Aufnahme laden…“. K-Leitungs-Geräte hinter dem Gateway (Polo: ABS, Lenkhilfe) werden noch
-nicht nachgebildet.
+„Aufnahme laden…“. K-Leitungs-Geräte hinter dem Gateway (Polo: ABS, Lenkhilfe) spielen ihr
+Gespräch der Reihe nach ab, wie es aufgenommen wurde.
 
 ### GUI
 
