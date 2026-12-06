@@ -359,6 +359,12 @@ schreibender Dienst (Schreiben, Löschen, Routinen, Login, Programmiersitzung) l
 bevor etwas gesendet wird. Beispiel mit allen Arten: [beispiele/auftrag.toml](beispiele/auftrag.toml).
 Strg-C (bzw. „⏹ Abbrechen“) beendet nach dem laufenden Teilschritt und packt, was gelesen ist.
 
+**Andere Marken** (Ford, Opel … — erkannt an der Fahrgestellnummer): Das Paket sucht dann wie
+„Andere Marken“ (erst zuhören, nur freie Diagnose-IDs fragen) und sendet kein TP 2.0 und keine
+VW-Codierabfragen; TP-2.0-Schritte eines Auftrags werden übersprungen. Auch der normale Scan
+lässt TP 2.0 bei anderen Marken weg. Beispiel für den ersten Kontakt mit einem Ford:
+[beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml).
+
 ### Virtuelles Auto aus einem Mitschnitt
 
 Ein Mitschnitt (z. B. aus einem Diagnose-Paket) wird zum Auto, das antwortet wie bei der

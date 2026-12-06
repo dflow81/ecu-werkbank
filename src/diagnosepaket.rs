@@ -512,6 +512,12 @@ fn sauber(s: &str) -> String {
     t.chars().take(40).collect()
 }
 
+/// Gehört das Auto laut Fahrgestellnummer sicher zu einer anderen Marke als
+/// dem VW-Konzern? Unbekannte oder nicht lesbare Nummer: nein (wie bisher).
+fn fremd_marke(vin: Option<&str>) -> bool {
+    vin.and_then(crate::marken::aus_vin).is_some_and(|m| !crate::marken::ist_vw_konzern(m))
+}
+
 /// Das Paket erstellen. `abbruch` beendet nach dem laufenden Teilschritt;
 /// alles bis dahin Gelesene bleibt im Paket.
 pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleiter, abbruch: &AtomicBool) -> Result<Paket> {
@@ -528,6 +534,14 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
     l.log.zeile(&format!("Diagnose-Paket ECUWerkbank {} — {}", env!("CARGO_PKG_VERSION"), crate::report::now_local()));
     l.log.zeile(&format!("Verbindung: {}", be.describe()));
     l.log.zeile(&format!("Fahrgestellnummer: {}", vin.as_deref().unwrap_or("nicht lesbar")));
+    // Andere Marke (Ford, Opel …): keine VW-Suchläufe. TP 2.0 sendet auf 0x200 ff.,
+    // was auf einem fremden Bus eine echte Botschaft eines anderen Steuergeräts sein
+    // kann. Stattdessen die vorsichtige Suche (erst zuhören, freie IDs fragen).
+    let marke = vin.as_deref().and_then(crate::marken::aus_vin);
+    let fremd = fremd_marke(vin.as_deref());
+    if let Some(m) = marke {
+        l.log.zeile(&format!("Marke: {m}{}", if fremd { " — andere Marke: vorsichtige Suche, kein TP 2.0, keine VW-Codierung" } else { "" }));
+    }
     let _ = l.datei("notiz.txt", format!("{}\nTachostand: {}\n", opt.notiz.trim(), opt.km.map(|k| format!("{k} km")).unwrap_or_else(|| "—".into())));
     if let Some(a) = &opt.auftrag {
         l.log.zeile(&format!("Auftrag: {} ({} Schritte)", a.titel, a.schritte.len()));
@@ -578,7 +592,17 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
 
     // Scan: Grundlage für alles Weitere
     let scan = l.schritt(&tr!("Fehlerspeicher aller Steuergeräte (voller Suchlauf)"), b, |l, b| {
-        let mut r = crate::report::scan_voll(be, db, true, |p| b.fortschritt(&tr!("Suchlauf: {a}", a = p)))?;
+        let mut r = if fremd {
+            let (r, s) = crate::fremd::scan(be, db, |p| b.fortschritt(&tr!("Suchlauf: {a}", a = p)))?;
+            let mut t = format!("Andere Marke: {}\nIDs mit Verkehr (nicht gefragt): {}\nNur OBD-Adressen gefragt: {}\n\n", marke.unwrap_or("?"), s.verkehr, if s.nur_obd { "ja" } else { "nein" });
+            for (tx, rx) in &s.geraete {
+                let _ = writeln!(t, "{}/{}", crate::fremd::id_text(*tx), crate::fremd::id_text(*rx));
+            }
+            l.datei("fremd-suche.txt", t)?;
+            r
+        } else {
+            crate::report::scan_voll(be, db, true, |p| b.fortschritt(&tr!("Suchlauf: {a}", a = p)))?
+        };
         r.note = opt.notiz.clone();
         if r.km.is_none() {
             r.km = opt.km;
@@ -590,14 +614,14 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
         Ok((r, kurz))
     });
 
-    if let Some(r) = &scan {
+    if let Some(r) = scan.as_ref().filter(|_| !fremd) {
         l.schritt(&tr!("Verbauliste"), b, |l, _| {
             let g = crate::verbauliste::aus_scan(r);
             l.datei("verbauliste.txt", crate::verbauliste::text(&g))?;
             Ok(((), String::from("verbauliste.txt")))
         });
     }
-    if be.supports_tp20() {
+    if be.supports_tp20() && !fremd {
         l.schritt(&tr!("Verbauliste aus dem Gateway (TP 2.0)"), b, |l, _| {
             let e = crate::kwp::gateway_verbauliste(be)?;
             let aeste = crate::verbauliste::baum(&e, scan.as_ref());
@@ -617,17 +641,21 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
         Ok(((), String::from("obd.txt")))
     });
 
-    l.schritt(&tr!("Softwarestände"), b, |l, b| {
-        let s = crate::swinfo::read(be, db, true, |p| b.fortschritt(&tr!("Softwarestände: {a}", a = p)))?;
-        l.datei("software.toml", toml::to_string_pretty(&s)?)?;
-        Ok(((), format!("{} Steuergeräte", s.module.len())))
-    });
+    // Softwarestände und Codierung fragen VW-Adressen ab; bei anderen Marken
+    // stehen die Kennungen (F1xx) schon im Scan
+    if !fremd {
+        l.schritt(&tr!("Softwarestände"), b, |l, b| {
+            let s = crate::swinfo::read(be, db, true, |p| b.fortschritt(&tr!("Softwarestände: {a}", a = p)))?;
+            l.datei("software.toml", toml::to_string_pretty(&s)?)?;
+            Ok(((), format!("{} Steuergeräte", s.module.len())))
+        });
 
-    l.schritt(&tr!("Codierung"), b, |l, b| {
-        let c = crate::backup::backup(be, db, true, |p| b.fortschritt(&tr!("Codierung: {a}", a = p)))?;
-        l.datei("codierung.toml", toml::to_string_pretty(&c)?)?;
-        Ok(((), format!("{} Steuergeräte", c.entries.len())))
-    });
+        l.schritt(&tr!("Codierung"), b, |l, b| {
+            let c = crate::backup::backup(be, db, true, |p| b.fortschritt(&tr!("Codierung: {a}", a = p)))?;
+            l.datei("codierung.toml", toml::to_string_pretty(&c)?)?;
+            Ok(((), format!("{} Steuergeräte", c.entries.len())))
+        });
+    }
 
     if opt.gruendlich {
         if let Some(r) = &scan {
@@ -663,7 +691,11 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
             let titel = tr!("Auftrag {i}/{n}", i = i + 1, n = a.schritte.len());
             l.schritt(&titel, b, |l, b| {
                 // auch bei einem Fehler eine Datei: was gefragt war und was schiefging
-                let r = auftrag_schritt(be, s, l, b);
+                let r = if fremd && matches!(s, AuftragSchritt::Tp20Anfrage { .. } | AuftragSchritt::Tp20Bloecke { .. }) {
+                    Err(anyhow::anyhow!("TP 2.0 nur beim VW-Konzern — bei dieser Marke nicht gesendet"))
+                } else {
+                    auftrag_schritt(be, s, l, b)
+                };
                 let inhalt = match &r {
                     Ok((t, _)) => t.clone(),
                     Err(e) => format!("{s:?}\n\nFEHLER: {e:#}\n"),
@@ -1345,6 +1377,17 @@ mod tests {
         assert!(!kwp_nur_lesen(&[0x31, 0xB8]));
         assert!(!kwp_nur_lesen(&[0x3B, 0x9A, 0x00]));
         assert!(!kwp_nur_lesen(&[0x10, 0x85]));
+    }
+
+    #[test]
+    fn andere_marke_ohne_vw_suchlauf() {
+        assert!(fremd_marke(Some("WF0XXXGCDX0000000")), "Ford");
+        assert!(fremd_marke(Some("W0L0XCF0800000000")), "Opel");
+        assert!(!fremd_marke(Some("WVWZZZ6RZXY000000")), "VW");
+        assert!(!fremd_marke(Some("TMBZZZ1Z0000000000")), "Škoda");
+        // unbekannt oder nicht lesbar: wie bisher (VW-Suchlauf)
+        assert!(!fremd_marke(Some("XXX0000000000000")));
+        assert!(!fremd_marke(None));
     }
 
     #[test]

@@ -51,6 +51,30 @@ kennungen = ["0x2203", "0x2238", "0x2243", "0x2244", "0x2245", "0x2246", "0x2247
 sitzung = "0x03"
 notiz = "Kombi: Wegstrecke und Service"
 
+# Bordnetz (TP 2.0, 0x20): am 05.12. kam der Kanal direkt nach dem Gateway nicht
+# zustande — jetzt wird das Schließen abgewartet. Identifikation, Codierung, Blöcke.
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x20"
+anfragen = ["1A 9B", "22 F1 87", "22 F1 89", "22 F1 97", "22 06 00", "22 06 01"]
+notiz = "Bordnetz: Identifikation und Codierung"
+
+[[schritt]]
+art = "tp20-bloecke"
+adresse = "0x20"
+bloecke = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+notiz = "Bordnetz: Messwertblöcke"
+
+# Kombi: alle Kennungen 0x2200–0x22FF (Stand vor einer Service-Rückstellung;
+# vergleichbar mit „service merken --name nachher“ nach dem Ölwechsel)
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x714"
+rx = "0x77E"
+von = "0x2200"
+bis = "0x22FF"
+notiz = "Kombi: ganzer Bereich 22xx"
+
 # --- 2. Mit dem Werkstattgerät (Y-Kabel), Werkstattcode vorher eintragen ----------
 # Der Werkstattcode wird nur zum SPEICHERN gebraucht. Hier wird nur angezeigt —
 # so sehen wir, ob das Werkstattgerät mit Werkstattcode andere Anfragen stellt.

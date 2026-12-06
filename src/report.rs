@@ -496,6 +496,18 @@ pub fn scan_voll(be: &Backend, db: &LabelDb, with_tp20: bool, progress: impl FnM
 }
 
 pub fn scan_opts(be: &Backend, db: &LabelDb, with_tp20: bool, voll: bool, mut progress: impl FnMut(&str)) -> Result<ScanReport> {
+    // Andere Marke laut Fahrgestellnummer: kein TP 2.0 — die Kanalaufbauten auf
+    // 0x200 ff. können auf einem fremden Bus echte Botschaften anderer Geräte sein
+    let with_tp20 = with_tp20 && {
+        let marke = crate::profil::quick_vin(be).as_deref().and_then(crate::marken::aus_vin);
+        match marke {
+            Some(m) if !crate::marken::ist_vw_konzern(m) => {
+                progress(&crate::tr!("{a}: kein TP 2.0 (nur VW-Konzern) — für alle Steuergeräte „Andere Marken“ nutzen", a = m));
+                false
+            }
+            _ => true,
+        }
+    };
     let profil = if voll {
         None
     } else {

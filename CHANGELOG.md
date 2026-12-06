@@ -4,6 +4,12 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Sicherheit
+- **Kein TP 2.0 bei anderen Marken:** Scan und Diagnose-Paket senden die VW-Kanalaufbauten (CAN-IDs 0x200 ff.)
+  nicht mehr, wenn die Fahrgestellnummer eine andere Marke zeigt — auf einem fremden Bus können das echte
+  Botschaften anderer Steuergeräte sein. Das Paket sucht dann wie „Andere Marken“ (erst zuhören, nur freie IDs);
+  Beispielauftrag `beispiele/auftrag-ford.toml`.
+
 ### Behoben (Polo 6R, 05.12.2026)
 - Frühere Reparaturen und „zuletzt gesehene Codes“ suchten bei UDS-Fehlern nach dem Text der Fehlerart statt nach
   dem Code.

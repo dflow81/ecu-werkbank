@@ -1,0 +1,109 @@
+# Auftrag für einen Ford — erster Kontakt, NUR LESEN.
+#
+#   ecu-werkbank paket --auftrag beispiele/auftrag-ford.toml --notiz "Ford …, Baujahr …" --km <Tacho>
+#
+# Das Paket erkennt Ford an der Fahrgestellnummer (WF0…) und arbeitet dann wie
+# „Andere Marken“: erst 1,5 s zuhören, dann nur freie Diagnose-IDs fragen. Es
+# sendet KEIN TP 2.0 und liest keine VW-Codierung.
+#
+# Voraussetzung: Ford ab etwa 2008 mit CAN an der OBD-Buchse (Pins 6/14, 500 kbit/s).
+# Ältere Fords (J1850 PWM) gehen mit dem CAN-Adapter nicht. Viele Komfort-Steuergeräte
+# (bei älteren Modellen auch das Kombi) hängen am MS-CAN (Pins 3/11, 125 kbit/s) — die
+# sieht der Adapter an Pins 6/14 nicht. Fehlt etwas, liegt es meist daran.
+#
+# Die Anfrage-IDs unten sind die bei Ford üblichen (HS-CAN). Antwortet ein
+# Steuergerät nicht, bricht sein Schritt sofort ab — das ist kein Fehler.
+# Gelesen wird nur in der Standardsitzung (auch bei laufendem Motor unbedenklich).
+#
+# Ausprobieren ohne Auto: ecu-werkbank -t demo paket --auftrag beispiele/auftrag-ford.toml
+
+titel = "Ford, erster Kontakt: Steuergeräte, Kennungen, Kilometerstand finden"
+
+[[schritt]]
+art = "hinweis"
+text = "Bitte notieren: Modell, Baujahr, Motor und den Kilometerstand im Tacho (für die Suche nach der Kilometer-Kennung). Zündung an, Motor aus. Danach Enter."
+sekunden = 600
+
+# --- Motor (PCM) --------------------------------------------------------------
+# F1xx: Identifikation (F188 Software, F111/F113 Teilenummern, F190 VIN)
+# DD00–DD1F: Fahrzeugwerte (bei vielen Fords DD01 = Gesamtstrecke)
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x7E0"
+rx = "0x7E8"
+von = "0xF100"
+bis = "0xF1FF"
+notiz = "Motor (PCM): Identifikation"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x7E0"
+rx = "0x7E8"
+von = "0xDD00"
+bis = "0xDD1F"
+notiz = "Motor (PCM): Fahrzeugwerte (Gesamtstrecke?)"
+
+# --- Kombi (IPC) und Bordnetz (BCM) ----------------------------------------
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x720"
+rx = "0x728"
+von = "0xDD00"
+bis = "0xDD1F"
+notiz = "Kombi (IPC): Fahrzeugwerte (Gesamtstrecke?)"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x720"
+rx = "0x728"
+von = "0xDE00"
+bis = "0xDE0F"
+notiz = "Kombi (IPC): Konfiguration (As-Built)"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x726"
+rx = "0x72E"
+von = "0xDE00"
+bis = "0xDE0F"
+notiz = "Bordnetz (BCM): Konfiguration (As-Built)"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x726"
+rx = "0x72E"
+von = "0xF100"
+bis = "0xF1FF"
+notiz = "Bordnetz (BCM): Identifikation"
+
+# --- Fehlerspeicher roh (Maske wie Werkstattgeräte und „alles“) -------------
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x7E0"
+rx = "0x7E8"
+anfrage = "19 02 FF"
+
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x760"
+rx = "0x768"
+anfrage = "19 02 FF"
+notiz = "ABS"
+
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x737"
+rx = "0x73F"
+anfrage = "19 02 FF"
+notiz = "Airbag (RCM)"
+
+# --- Motor im Leerlauf ------------------------------------------------------
+[[schritt]]
+art = "hinweis"
+text = "Motor starten und im Leerlauf lassen. Danach Enter."
+sekunden = 300
+
+[[schritt]]
+art = "obd-live"
+pids = ["0C", "0D", "05", "42", "0B", "0F"]
+sekunden = 30

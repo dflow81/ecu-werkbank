@@ -360,6 +360,11 @@ a writing service (write, clear, routines, login, programming session) rejects i
 anything is sent. Example with all kinds: [beispiele/auftrag.toml](beispiele/auftrag.toml).
 Ctrl-C (or “⏹ Cancel”) stops after the current sub-step and packs what has been read.
 
+**Other makes** (Ford, Opel … — recognised from the VIN): the package then searches like “Other
+makes” (listen first, only ask free diagnostic IDs) and sends no TP 2.0 and no VW coding requests;
+TP 2.0 steps of a job are skipped. The normal scan also leaves out TP 2.0 for other makes. Example
+for a first contact with a Ford: [beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml).
+
 ### Virtual car from a recording
 
 A capture (e.g. from a diagnostic package) becomes a car that answers like it did during the
