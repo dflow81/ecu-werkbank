@@ -23,6 +23,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   `daten/community/vw/kombi-service.toml` aus eigenen Mitschnitten, jeder Wert gegen die Anzeige am Auto geprüft —
   Polo-Kombi 6R0 920 860 J: km und Tage bis bzw. seit Service; Golf-Kombi 5K0 920 860 F: km und Tage seit Service.
   Die Kombi-Teilenummer kommt jetzt auch aus dem letzten Scan, nicht nur aus gespeicherten Softwareständen.
+- **Golf-6-Simulation näher am echten Auto:** gegen die eigenen Golf-Mitschnitte geprüft (vorher 26, jetzt 63 von 80
+  Antworten gleich) — Hardware-Kennung `1A 91`, echte Codierungen von Kombi, ABS und Bordnetz samt Länge (`0601`),
+  Teilsysteme des Bordnetzes (Wischer, Regen-/Lichtsensor), Service-Werte und Software-Kennungen des Kombis, mit
+  Leerzeichen aufgefüllte Texte wie am Steuergerät. Behoben: Die Simulation antwortete auf jede `1A`-Option mit
+  `5A 9B`.
 - **Virtuelles Auto aus einem Mitschnitt (Aufnahme-Fahrzeug):** `-t aufnahme:<Datei>` antwortet wie das
   aufgenommene Auto — aus `mitschnitt.log`, Ordner oder ZIP eines Diagnose-Pakets oder einer Aufnahme-Datei
   (mehrere mit Komma). UDS je Sitzung, TP 2.0 je Adresse; Messwerte reihum wie bei der Aufnahme; nie gestellte

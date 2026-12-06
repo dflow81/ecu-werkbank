@@ -478,7 +478,8 @@ fn golf6_module() -> Module {
         UdsModule { addr: 0x01, tx: 0x7E0, rx: 0x7E8, name: "Motor (OBD)", part: "", sw: "", system: "", dtcs: vec![], coding: vec![], nur_obd: true },
         u(0x711, 0x77B, "Wegfahrsperre", "5K0920860F", "0402", "IMMO", vec![]),
         // Kombi meldet Einträge „Test nicht abgeschlossen“ (Status 0x50) — sind keine Fehler
-        u(0x714, 0x77E, "Kombiinstrument", "5K0920860F", "0402", "KOMBI", vec![([0x90, 0x12, 0x00], 0x50), ([0xD1, 0x00, 0x00], 0x50)]),
+        // Codierung wie am Auto gelesen (14.11.2026)
+        UdsModule { coding: vec![0x17, 0x0F, 0x00], ..u(0x714, 0x77E, "Kombiinstrument", "5K0920860F", "0402", "KOMBI", vec![([0x90, 0x12, 0x00], 0x50), ([0xD1, 0x00, 0x00], 0x50)]) },
         u(0x715, 0x77F, "Airbag", "5K0959655", "0750", "AirbagVW10", vec![([0x95, 0x13, 0x00], 0x50)]),
         u(0x746, 0x7B0, "Klimaanlage", "5K0907044BD", "0405", "Climatronic", vec![]),
         // Radio: VW-Fehlernummer 0x100006 = 1048582 (das echte RNS 310 nennt
@@ -490,6 +491,8 @@ fn golf6_module() -> Module {
     motor.eigen = Eigenheit { dtc_nur_typ0: true, ident_78: true, erst_besetzt: false };
     let mut abs = k(0x03, 0x790, Ident::Nur22 { teil: "1K0907379CD", sw: "0120", system: "ESP MK60EC1", hw: "1K0907379AD" }, vec![]);
     abs.eigen.erst_besetzt = true;
+    // Lange Codierungen von ABS und Bordnetz wie am Auto gelesen (14.–17.11.2026)
+    abs.codierung = vec![0x11, 0x3B, 0x40, 0x0D, 0x09, 0x22, 0x00, 0xFE, 0x88, 0x0B, 0x02, 0xE7, 0x90, 0x19, 0x00, 0x40, 0x30, 0x00];
     let kwp = vec![
         motor,
         abs,
@@ -497,7 +500,13 @@ fn golf6_module() -> Module {
         k(0x1D, 0x7BA, Ident::Nur22 { teil: "1K9919475", sw: "0001", system: "PARKHILFE 8K", hw: "1K9919475" }, vec![(1627, 0x2E)]),
         KwpModule { ident_9a: GOLF6_GATEWAY_9A.to_vec(), ..k(0x1F, 0x32E, Ident::Vag { teil: "1K0907530AA", sw: *b"0081", name: "J533  Gateway   H07" }, vec![]) },
         // Bordnetz: Anpassungskanäle wie am Golf 6 gelesen (1 = 0, 3 = 0, 17 = 1, 23 = 10)
-        KwpModule { anpass: vec![(1, 0), (3, 0), (17, 1), (23, 10)], ..k(0x20, 0x338, Ident::Nur22 { teil: "5K0937086", sw: "0019", system: "BCM PQ35 M", hw: "5K0937086" }, vec![]) },
+        KwpModule {
+            anpass: vec![(1, 0), (3, 0), (17, 1), (23, 10)],
+            codierung: vec![
+                0x40, 0x18, 0x0E, 0x3A, 0x98, 0x2D, 0x02, 0xC0, 0x40, 0x00, 0x00, 0x80, 0x54, 0x00, 0x81, 0xE0, 0x03, 0x71, 0x00, 0x88, 0x73, 0x7D, 0x8D, 0x60, 0x64, 0xC0,
+                0x00, 0x00, 0x00, 0x00,
+            ],
+            ..k(0x20, 0x338, Ident::Nur22 { teil: "5K0937086", sw: "0019", system: "BCM PQ35 M", hw: "5K0937086" }, vec![]) },
         k(0x22, 0x310, Ident::Vag { teil: "1K0959701AE", sw: *b"1519", name: "J386  TUER-SG FT" }, vec![]),
         k(0x23, 0x312, Ident::Vag { teil: "1K0959702AE", sw: *b"1519", name: "J387  TUER-SG BT" }, vec![(97, 0x6C), (929, 0x28)]),
         k(0x24, 0x314, Ident::Vag { teil: "1K0959703AG", sw: [0xB1, b'4', b'0', b'1'], name: "J388   TUER-SG HL" }, vec![]),
@@ -872,6 +881,11 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     if sid == 0x19 && c.stumm.contains(&tx) {
         return Some(vec![0x7F, 0x19, 0x22]); // conditionsNotCorrect
     }
+    if modell() == Modell::Golf6 && c.uds.iter().any(|m| m.tx == tx) {
+        if let Some(r) = golf6_echt(tx, req) {
+            return Some(r);
+        }
+    }
     if tx == 0x7E0 && sid <= 0x0A && modell() == Modell::Golf6 {
         c.obd_zuletzt = Some(Instant::now());
     }
@@ -1043,10 +1057,12 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
             let did = u16::from_be_bytes([arg(1), arg(2)]);
             let data: Vec<u8> = match did {
                 0xF190 => vin().as_bytes().to_vec(),
+                0xF187 | 0xF191 if golf => format!("{:<11}", m.part).into_bytes(),
                 0xF187 | 0xF191 => m.part.as_bytes().to_vec(),
                 0xF189 => m.sw.as_bytes().to_vec(),
                 0xF1A3 => b"H03".to_vec(),
                 0xF18C => format!("VWZ{}{:07}", m.addr, 4_711_000 + u32::from(m.addr)).into_bytes(),
+                0xF197 if golf => format!("{:<13}", m.system).into_bytes(),
                 0xF197 => m.system.as_bytes().to_vec(),
                 // Golf 6: Kilometerstand im Kombi (2 Byte, 10-km-Schritte, wie am Auto)
                 GOLF6_KM_DID if golf && m.system == "KOMBI" => ((odometer_km() / 10) as u16).to_be_bytes().to_vec(),
@@ -1121,6 +1137,48 @@ pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
         0x2F => vec![0x6F, arg(1), arg(2)],
         _ => vec![0x7F, sid, 0x11],
     })
+}
+
+/// Antworten des echten Golf 6, die die Simulation sonst nicht kennt — aus den
+/// eigenen Mitschnitten vom 14.–27.11.2026 (Werkstattgerät und ECUWerkbank).
+/// Schlüssel: TP-2.0-Adresse bzw. UDS-Anfrage-ID. Nur lesende Anfragen; die
+/// Werkstattcode-Kennung F1A5 fehlt mit Absicht.
+const GOLF6_ECHT: &[(u16, &[u8], &[u8])] = &[
+    // Hardware-Kennung (1A 91): Teilenummer, dann Felder 04/05 (Hardware-Stand)
+    (0x01, &[0x1A, 0x91], b"\x5A\x91\x0E03C906016    \xFF"),
+    (0x1F, &[0x1A, 0x91], b"\x5A\x91\x0E1K0907951    \x04000\x050000\xFF"),
+    (0x22, &[0x1A, 0x91], b"\x5A\x91\x0E1K0959793P   \x04222\x05008V\xFF"),
+    (0x1F, &[0x22, 0x06, 0x00], &[0x7F, 0x22, 0x11]),
+    (0x1F, &[0x21, 0x4A], &[0x61, 0x4A, 0x25, 0x00, 0x00, 0x25, 0x00, 0x00, 0x25, 0x00, 0x00, 0x25, 0x00, 0x00, 0x30, 0x00, 0x01, 0x30, 0x00, 0x01, 0x25, 0x00, 0x67, 0x25, 0x00, 0x67]),
+    // ABS und Bordnetz: Länge der Codierung (0x0601) und weitere Kennungen
+    (0x03, &[0x22, 0x06, 0x01], &[0x62, 0x06, 0x01, 0x12]),
+    (0x20, &[0x22, 0x06, 0x01], &[0x62, 0x06, 0x01, 0x1E]),
+    (0x20, &[0x22, 0x06, 0x06], &[0x62, 0x06, 0x06, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    (0x20, &[0x22, 0x06, 0x10], &[0x62, 0x06, 0x10, 0x00, 0x97, 0x95]),
+    (0x20, &[0x22, 0x06, 0x11], &[0x62, 0x06, 0x11, 0x03, 0x30, 0xAD]),
+    // Bordnetz: Teilsysteme (Wischermotor, Regen-/Lichtsensor) mit Teilenummer und Stand
+    (0x20, &[0x22, 0x06, 0x40], b"\x62\x06\x401K1955119E "),
+    (0x20, &[0x22, 0x06, 0x41], b"\x62\x06\x411K0955559AH"),
+    (0x20, &[0x22, 0x07, 0x30], b"\x62\x07\x30Wischer 03080"),
+    (0x20, &[0x22, 0x07, 0x31], b"\x62\x07\x31RLS 020609 05"),
+    // Kombi (UDS 0x714): Länge der Codierung, Service-Werte, Software-Kennungen
+    (0x714, &[0x22, 0x06, 0x01], &[0x62, 0x06, 0x01, 0x03]),
+    (0x714, &[0x22, 0x22, 0x32], &[0x62, 0x22, 0x32, 0x00]),
+    (0x714, &[0x22, 0x22, 0x38], &[0x62, 0x22, 0x38, 0x0E]),
+    (0x714, &[0x22, 0x22, 0x3E], &[0x62, 0x22, 0x3E, 0x00]),
+    (0x714, &[0x22, 0x22, 0x43], &[0x62, 0x22, 0x43, 0x00, 0xCA]), // 20 200 km seit Service
+    (0x714, &[0x22, 0x22, 0x44], &[0x62, 0x22, 0x44, 0x01, 0xF0]), // 496 Tage seit Service
+    (0x714, &[0x22, 0x22, 0x47], &[0x62, 0x22, 0x47, 0x02, 0xE8]),
+    (0x714, &[0x22, 0x22, 0x48], &[0x62, 0x22, 0x48, 0x02]),
+    (0x714, &[0x22, 0xF1, 0x89], b"\x62\xF1\x890020"),
+    (0x714, &[0x22, 0xF1, 0x9E], b"\x62\xF1\x9EEV_KombiUDSMM9RM10\x00"),
+    (0x714, &[0x22, 0xF1, 0xA2], b"\x62\xF1\xA2A04010"),
+    (0x714, &[0x22, 0xF1, 0xA3], b"\x62\xF1\xA3H08"),
+    (0x714, &[0x22, 0xF1, 0xDF], &[0x62, 0xF1, 0xDF, 0x40]),
+];
+
+fn golf6_echt(geraet: u16, req: &[u8]) -> Option<Vec<u8>> {
+    GOLF6_ECHT.iter().find(|(g, r, _)| *g == geraet && *r == req).map(|(.., a)| a.to_vec())
 }
 
 /// Antworten eines Demo-KWP2000-Steuergeräts (TP 2.0) auf `req`.
@@ -1201,9 +1259,21 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
             _ => {}
         }
     }
+    if golf && c.kwp.iter().any(|m| m.addr == addr) {
+        if let Some(r) = golf6_echt(u16::from(addr), req) {
+            return vec![r];
+        }
+    }
     let Some(m) = c.kwp.iter_mut().find(|m| m.addr == addr) else { return vec![] };
     let Some(&sid) = req.first() else { return vec![] };
-    let did_text = |s: &str| [vec![0x62, req.get(1).copied().unwrap_or(0), req.get(2).copied().unwrap_or(0)], s.as_bytes().to_vec()].concat();
+    // Texte füllt das echte Steuergerät mit Leerzeichen auf (Golf 6: Teilenummer 11, System 13 Zeichen)
+    let breite = |did: u16| match did {
+        0xF187 | 0xF191 if golf => 11,
+        0xF197 if golf => 13,
+        _ => 0,
+    };
+    let did = u16::from_be_bytes([req.get(1).copied().unwrap_or(0), req.get(2).copied().unwrap_or(0)]);
+    let did_text = |s: &str| [vec![0x62, req.get(1).copied().unwrap_or(0), req.get(2).copied().unwrap_or(0)], format!("{s:<w$}", w = breite(did)).into_bytes()].concat();
     match sid {
         0x10 if m.eigen.erst_besetzt && !m.besetzt_gemeldet => {
             m.besetzt_gemeldet = true;
@@ -1317,6 +1387,8 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
             let vin = if manip && addr == 0x17 { "WVWZZZ1KZ8W123456" } else { VIN };
             vec![[vec![0x5A, 0x90], vin.as_bytes().to_vec()].concat()]
         }
+        // Nur 9B ist simuliert; andere Optionen (91, 86 …) kennt das Gerät hier nicht
+        0x1A if req.get(1).is_some_and(|&o| o != 0x9B) => vec![vec![0x7F, 0x1A, 0x12]],
         0x1A => {
             let r = match &m.ident {
                 Ident::Demo { part, name } => {
@@ -1336,7 +1408,8 @@ pub fn kwp_responses(addr: u8, req: &[u8]) -> Vec<Vec<u8>> {
                     r.extend_from_slice(format!("{name:<20}").as_bytes());
                     r
                 }
-                Ident::Nur22 { .. } => vec![0x7F, 0x1A, 0x12],
+                // Golf 6 (am Auto): „Dienst nicht unterstützt“
+                Ident::Nur22 { .. } => vec![0x7F, 0x1A, if golf { 0x11 } else { 0x12 }],
             };
             if m.eigen.ident_78 {
                 vec![vec![0x7F, 0x1A, 0x78], r]
@@ -1655,6 +1728,32 @@ mod tests {
         let v: Vec<u8> = l.iter().filter(|e| e.verbaut()).map(|e| e.adresse).collect();
         assert_eq!(v.len(), 11);
         assert_eq!(l.iter().filter(|e| e.fehler()).map(|e| e.adresse).collect::<Vec<_>>(), [0x01]);
+    }
+
+    #[test]
+    fn golf6_antwortet_wie_im_mitschnitt() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_modell(Modell::Golf6);
+        reset();
+        let hw = kwp_responses(0x01, &[0x1A, 0x91]);
+        let andere_option = kwp_responses(0x09, &[0x1A, 0x86]);
+        let abs_9b = kwp_responses(0x03, &[0x1A, 0x9B]);
+        let abs_system = kwp_responses(0x03, &[0x22, 0xF1, 0x97]);
+        let abs_laenge = kwp_responses(0x03, &[0x22, 0x06, 0x01]);
+        let abs_codierung = kwp_responses(0x03, &[0x22, 0x06, 0x00]);
+        let kombi_seit = uds_response(0x714, &[0x22, 0x22, 0x43]);
+        let kombi_teil = uds_response(0x714, &[0x22, 0xF1, 0x87]);
+        let werkstattcode = uds_response(0x714, &[0x22, 0xF1, 0xA5]);
+        set_modell(Modell::Demo);
+        assert_eq!(hw, vec![b"\x5A\x91\x0E03C906016    \xFF".to_vec()]);
+        assert_eq!(andere_option, vec![vec![0x7F, 0x1A, 0x12]], "nie 5A 9B auf eine andere Option");
+        assert_eq!(abs_9b, vec![vec![0x7F, 0x1A, 0x11]]);
+        assert_eq!(abs_system, vec![b"\x62\xF1\x97ESP MK60EC1  ".to_vec()]);
+        // Länge in 0x0601 passt zur Codierung in 0x0600
+        assert_eq!(abs_laenge[0][3] as usize, abs_codierung[0].len() - 3);
+        assert_eq!(kombi_seit, Some(vec![0x62, 0x22, 0x43, 0x00, 0xCA]));
+        assert_eq!(kombi_teil, Some(b"\x62\xF1\x875K0920860F ".to_vec()));
+        assert_eq!(werkstattcode.map(|r| r[0]), Some(0x7F), "Werkstattcode-Kennung nicht aus dem Mitschnitt");
     }
 
     #[test]
