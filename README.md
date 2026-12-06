@@ -1392,6 +1392,11 @@ kein Treffer bei Tacho 242 847; 0x2002 liefert nichts Passendes) — dort bleibt
 
 GUI: Fahrzeug → Service-Anzeige. CLI: `ecu-werkbank -f <Fahrzeug> service …`
 
+Für einige Kombis bringt ECUWerkbank sie schon mit (nur lesen, aus eigenen Mitschnitten):
+Polo 6R `6R0 920 860 J` (km/Tage bis und seit Service) und Golf 6 `5K0 920 860 F` (km/Tage seit Service).
+Gefunden wird das Kombi über die Teilenummer aus dem letzten Scan; zurückstellen lässt es sich erst, wenn
+die Rückstellung wie unten gelernt wurde.
+
 Die Kennungen der Service-Werte im Kombi sind nicht veröffentlicht und je Kombi anders.
 Sie stehen darum je Fahrzeug in `fahrzeug.toml` unter `[service]` und werden einmal gelernt:
 

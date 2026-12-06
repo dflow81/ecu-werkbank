@@ -19,6 +19,10 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   denen ein Steuergerät „besetzt“ meldet, am Ende erneut gefragt.
 
 ### Neu
+- **Service-Anzeige für Polo 6R und Golf 6 ohne Anlernen** (nur lesen): mitgelieferte Daten
+  `daten/community/vw/kombi-service.toml` aus eigenen Mitschnitten, jeder Wert gegen die Anzeige am Auto geprüft —
+  Polo-Kombi 6R0 920 860 J: km und Tage bis bzw. seit Service; Golf-Kombi 5K0 920 860 F: km und Tage seit Service.
+  Die Kombi-Teilenummer kommt jetzt auch aus dem letzten Scan, nicht nur aus gespeicherten Softwareständen.
 - **Virtuelles Auto aus einem Mitschnitt (Aufnahme-Fahrzeug):** `-t aufnahme:<Datei>` antwortet wie das
   aufgenommene Auto — aus `mitschnitt.log`, Ordner oder ZIP eines Diagnose-Pakets oder einer Aufnahme-Datei
   (mehrere mit Komma). UDS je Sitzung, TP 2.0 je Adresse; Messwerte reihum wie bei der Aufnahme; nie gestellte

@@ -641,7 +641,13 @@ pub fn datenbank_wissen(teilenummer: &str) -> DbWissen {
 /// Teilenummer des Kombis aus der letzten Software-Sicherung des Fahrzeugs.
 pub fn kombi_teilenummer(v: &crate::vehicle::Vehicle) -> Option<String> {
     let tx = v.service.as_ref().map_or_else(kombi_tx, |c| c.tx);
-    crate::swinfo::teilenummer_fuer(&v.key, tx).filter(|t| !t.trim().is_empty())
+    crate::swinfo::teilenummer_fuer(&v.key, tx).filter(|t| !t.trim().is_empty()).or_else(|| {
+        // sonst aus dem letzten Scan (Kennung des Kombis, erster Eintrag = Teilenummer)
+        let (_, r) = crate::history::letzter(&v.key)?;
+        let m = r.modules.iter().find(|m| m.address == Some(KOMBI_ADRESSE) || m.can.to_ascii_lowercase().starts_with(&format!("{tx:#05x}/")))?;
+        let t = crate::db::teile::norm(m.ident.first()?);
+        (t.len() >= 9).then_some(t)
+    })
 }
 
 /// Einstellungen samt Herkunft: im Fahrzeug eingerichtet (wenn damit

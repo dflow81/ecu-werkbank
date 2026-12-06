@@ -1357,6 +1357,10 @@ recognised. Only search when the last digit is 1–9. **Tested on the Golf 6 (20
 
 GUI: Vehicle → Service display. CLI: `ecu-werkbank -f <vehicle> service …`
 
+ECUWerkbank already ships them for some clusters (read only, from own recordings): Polo 6R
+`6R0 920 860 J` (km/days until and since service) and Golf 6 `5K0 920 860 F` (km/days since service). The
+cluster is found by its part number from the last scan; resetting needs the reset to be learned as below.
+
 The identifiers of the service values in the instrument cluster are not published and differ per
 cluster. They are therefore stored per vehicle in `fahrzeug.toml` under `[service]` and learned
 once:

@@ -1,0 +1,98 @@
+# Service-Anzeige im Kombiinstrument (UDS, 0x714/0x77E) — NUR LESEN.
+#
+# Eigene Bezeichnungen von ECUWerkbank. Die Kennungen stammen aus eigenen
+# CAN-Mitschnitten; jeder Wert wurde gegen das abgeglichen, was das Kombi bzw.
+# das Werkstattgerät am selben Auto anzeigte:
+#
+#   Polo 6R (2013), Kombi 6R0 920 860 J, Mitschnitt 05.12.2026 bei 170 790 km:
+#     0x2243 = 2      → 200 km seit Service (Einheit 100 km, abgerundet)
+#     0x2244 = 27     → 27 Tage seit Service (19.11.: 11 Tage, +16 Tage)
+#     0x2260 = 14780  → km bis Service (15 000 − 220)
+#     0x2261 = 338    → Tage bis Service (365 − 27)
+#     0x22A0 = 150    → Service spätestens nach 15 000 km (Einheit 100 km)
+#     0x22A1 = 365    → Service spätestens nach 365 Tagen
+#   Golf 6 (2010), Kombi 5K0 920 860 F, Mitschnitt 14.11.2026:
+#     0x2243 = 202    → 20 200 km seit Service (Anzeige am 15.11.: 20 200 km)
+#     0x2244 = 496    → 496 Tage seit Service (Anzeige am 15.11.: 496 Tage)
+#     0x22A0          → „nicht unterstützt“ (flexibles Intervall)
+#
+# Ohne `reset` wird nichts zurückgestellt: Was eine Rückstellung schreibt, muss
+# erst am Auto mit Vorher/Nachher gelernt werden (Fahrzeug → Service-Anzeige).
+
+[quelle]
+name = "VW Kombi Service-Anzeige (ECUWerkbank)"
+version = "1"
+lizenz = "CC0-1.0"
+herkunft = "Eigene Mitschnitte Polo 6R (05.12.2026) und Golf 6 (14.11.2026), eigene Bezeichnungen"
+
+[[hersteller]]
+name = "Volkswagen"
+wmi = ["WVW", "WV1", "WV2", "WV3"]
+
+# ── Polo 6R: feste Service-Intervalle ───────────────────────────────────────
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+teilenummer = "6R0920860J"
+dids = [
+    { did = 0x2243, name = "Strecke seit Service", einheit = "km", faktor = 100.0 },
+    { did = 0x2244, name = "Tage seit Service", einheit = "d" },
+    { did = 0x2260, name = "Strecke bis Service", einheit = "km" },
+    { did = 0x2261, name = "Tage bis Service", einheit = "d" },
+    { did = 0x22A0, name = "Service-Intervall Strecke", einheit = "km", faktor = 100.0 },
+    { did = 0x22A1, name = "Service-Intervall Zeit", einheit = "d" },
+]
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_bis_inspektion"
+did = 0x2260
+laenge = 2
+vorzeichen = true
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_bis_inspektion"
+did = 0x2261
+laenge = 2
+vorzeichen = true
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_service"
+did = 0x2243
+laenge = 2
+faktor = 100.0
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_seit_service"
+did = 0x2244
+laenge = 2
+
+# ── Golf 6: flexibles Intervall, nur „seit Service“ belegt ─────────────────
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+teilenummer = "5K0920860F"
+dids = [
+    { did = 0x2243, name = "Strecke seit Service", einheit = "km", faktor = 100.0 },
+    { did = 0x2244, name = "Tage seit Service", einheit = "d" },
+]
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_service"
+did = 0x2243
+laenge = 2
+faktor = 100.0
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_seit_service"
+did = 0x2244
+laenge = 2

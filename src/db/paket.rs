@@ -549,7 +549,10 @@ impl Db {
 }
 
 /// Community-Daten, die mit dem Programm ausgeliefert werden (offen lizenziert).
-pub const COMMUNITY: &[(&str, &str)] = &[("vw/adressliste.toml", include_str!("../../daten/community/vw/adressliste.toml"))];
+pub const COMMUNITY: &[(&str, &str)] = &[
+    ("vw/adressliste.toml", include_str!("../../daten/community/vw/adressliste.toml")),
+    ("vw/kombi-service.toml", include_str!("../../daten/community/vw/kombi-service.toml")),
+];
 
 fn norm_code(c: &str) -> String {
     c.trim().to_ascii_uppercase()
@@ -776,5 +779,26 @@ max = 2000.0
         for q in db.quellen().unwrap() {
             assert!(super::super::darf_weitergeben(q.art, &q.lizenz), "Community-Daten brauchen eine Lizenz: {}", q.name);
         }
+    }
+
+    #[test]
+    fn kombi_service_aus_eigenen_mitschnitten() {
+        use crate::service::Art;
+        let db = Db::im_speicher().unwrap();
+        db.community_uebernehmen().unwrap();
+        // Polo 6R: Antworten aus dem Mitschnitt vom 05.12.2026
+        let polo = db.wissen_zur_teilenummer_an("6R0 920 860 J", Some(0x17)).unwrap().unwrap().service.unwrap();
+        assert!(!polo.kann_zuruecksetzen(), "nur lesen, bis eine Rückstellung am Auto gelernt ist");
+        let wert = |c: &crate::service::Config, art: Art, roh: &[u8]| c.werte.iter().find(|w| w.art == art).and_then(|w| w.aus(roh));
+        assert_eq!(wert(&polo, Art::KmBisInspektion, &[0x39, 0xBC]), Some(14780.0));
+        assert_eq!(wert(&polo, Art::TageBisInspektion, &[0x01, 0x52]), Some(338.0));
+        assert_eq!(wert(&polo, Art::KmSeitService, &[0x00, 0x02]), Some(200.0));
+        assert_eq!(wert(&polo, Art::TageSeitService, &[0x00, 0x1B]), Some(27.0));
+        assert_eq!(wert(&polo, Art::KmBisInspektion, &[0xFF, 0x38]), Some(-200.0), "überfällig");
+        // Golf 6: Mitschnitt vom 14.11.2026, Werkstattgerät zeigte 20 200 km / 496 Tage
+        let golf = db.wissen_zur_teilenummer_an("5K0920860F", Some(0x17)).unwrap().unwrap().service.unwrap();
+        assert_eq!(wert(&golf, Art::KmSeitService, &[0x00, 0xCA]), Some(20200.0));
+        assert_eq!(wert(&golf, Art::TageSeitService, &[0x01, 0xF0]), Some(496.0));
+        assert!(golf.werte.iter().all(|w| w.art != Art::KmBisInspektion));
     }
 }
