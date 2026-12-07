@@ -576,6 +576,15 @@ je Fahrzeug, ob es hier neu, gleich oder anders (Konflikt) ist, dazu eigene Text
 Datenquellen der Fahrzeug-Datenbank. Einzelne Fahrzeuge lassen sich dann gezielt einspielen oder
 erst lesbar in einen eigenen Ordner legen, ohne die Daten hier anzufassen.
 
+**Programm-Updates:** Die GUI sieht beim Start höchstens einmal am Tag bei GitHub nach, ob es
+eine neuere Version gibt (nur die Versionsnummer, ohne Konto; ohne Internet passiert nichts).
+Gibt es eine, erscheint oben eine Leiste mit **„⬇ Jetzt aktualisieren“**: die passende Datei
+(AppImage, .deb, Windows- oder Mac-ZIP) wird geladen, gegen die `SHA256SUMS.txt` des Releases
+geprüft und erst dann eingespielt, danach „🔄 Jetzt neu starten“. Das .deb fragt dabei nach dem
+Passwort. Abschalten oder von Hand suchen unter „Fahrzeuge & Wartung“ → „🔄 Programm-Updates“;
+im Terminal `ecu-werkbank update` (nachsehen) bzw. `ecu-werkbank update --installieren`.
+Selbst gebaut (`install.sh`): nur Hinweis, aktualisieren mit `git pull` und `./packaging/install.sh`.
+
 Weitere Hilfen in der GUI:
 
 - **🔎 neben jedem Fehlercode**: Websuche nach Code + Fahrzeugmodell.

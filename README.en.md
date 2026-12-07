@@ -566,6 +566,15 @@ database. Single vehicles can then be restored on their own, or first put readab
 separate folder without touching the data here (CLI: `datensicherung-inhalt <ZIP>`,
 `datensicherung-zurueck <ZIP> --fahrzeug <folder> [--ordner <target>]`).
 
+**Program updates:** at startup the GUI checks GitHub at most once a day for a newer version
+(version number only, no account; without internet nothing happens). If there is one, a bar
+at the top offers **“⬇ Update now”**: the matching file (AppImage, .deb, Windows or Mac ZIP) is
+downloaded, verified against the release's `SHA256SUMS.txt` and only then installed, followed
+by “🔄 Restart now”. The .deb asks for the password. Switch off or check manually under
+“Vehicles & maintenance” → “🔄 Program updates”; in a terminal `ecu-werkbank update` (check)
+or `ecu-werkbank update --installieren`. Self-built (`install.sh`): hint only — update with
+`git pull` and `./packaging/install.sh`.
+
 More helpers in the GUI:
 
 - **🔎 next to every fault code**: web search for code + vehicle model.

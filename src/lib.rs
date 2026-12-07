@@ -93,6 +93,7 @@ pub mod tp20;
 pub mod transport;
 pub mod trend;
 pub mod uds;
+pub mod update;
 pub mod usedcar;
 pub mod vcds;
 pub mod vehicle;

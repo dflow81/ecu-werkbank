@@ -601,6 +601,7 @@ impl App {
         ui.heading(tr!("Fahrzeuge"));
         ui.label(tr!("Je Fahrzeug ein Ordner (nach Fahrgestellnummer) mit allen Berichten, Scans, Sicherungen und Aufzeichnungen. Das Kennzeichen dient zum leichteren Finden."));
         self.ui_datensicherung(ui);
+        self.ui_update_einstellungen(ui);
         self.ui_firmenkopf(ui);
         ui.horizontal_wrapped(|ui| {
             ui.add_sized([120.0, 20.0], egui::TextEdit::singleline(&mut self.veh_new_plate).hint_text(tr!("Kennzeichen")));

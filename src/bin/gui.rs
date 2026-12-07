@@ -71,6 +71,8 @@ mod ziel;
 mod start;
 #[path = "gui/mitschnitt.rs"]
 mod mitschnitt;
+#[path = "gui/aktualisieren.rs"]
+mod aktualisieren;
 
 /// Meldungen des PDF-Protokolls (Scan im Hintergrund-Thread).
 enum PdfMsg {
@@ -355,6 +357,8 @@ struct FilmState {
 }
 
 struct App {
+    /// Programm-Update (GitHub)
+    upd: aktualisieren::UpdZustand,
     labels_dir: PathBuf,
     db: LabelDb,
     iface: String,
@@ -863,6 +867,7 @@ impl eframe::App for App {
         self.ablegen_tick(ctx);
         self.erkennung_tick(ctx);
         self.datensicherung_tick(ctx);
+        self.update_tick(ctx);
         match std::mem::take(&mut self.demo_autostart).as_str() {
             "obd" => {
                 self.run_obd_info();
@@ -1279,6 +1284,7 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
+        self.ui_update_leiste(ctx);
         // Verbindung oder Fahrzeug umgestellt: laufende Abfragen gehören zum alten Stand
         self.verbindung_nr();
 

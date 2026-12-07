@@ -4,6 +4,13 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Neu
+- **Programm-Updates von GitHub:** Die GUI sieht beim Start höchstens einmal am Tag nach einer neuen
+  Version (abschaltbar, ohne Internet still) und zeigt dann oben „⬇ Jetzt aktualisieren“. Die passende
+  Datei (AppImage, .deb, Windows-, Mac-ZIP) wird gegen `SHA256SUMS.txt` geprüft und erst dann eingespielt;
+  danach „🔄 Jetzt neu starten“. Im Terminal: `ecu-werkbank update [--installieren]`. Der Mac-Build trägt
+  seine Prüfsumme jetzt selbst in `SHA256SUMS.txt` des Releases ein.
+
 ### Sicherheit
 - **Kein TP 2.0 bei anderen Marken:** Scan und Diagnose-Paket senden die VW-Kanalaufbauten (CAN-IDs 0x200 ff.)
   nicht mehr, wenn die Fahrgestellnummer eine andere Marke zeigt — auf einem fremden Bus können das echte

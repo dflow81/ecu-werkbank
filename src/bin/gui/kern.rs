@@ -172,6 +172,7 @@ impl App {
             ws_code: String::new(),
             ws_modell: String::new(),
             ws_text: String::new(),
+            upd: Default::default(),
             ds: ecu_werkbank::datensicherung::laden(),
             ds_job: None,
             ds_inhalt_job: None,

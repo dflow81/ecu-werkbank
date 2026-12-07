@@ -48,3 +48,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ inputs.release }}" target/ecu-werkbank-*-macos.zip --clobber
+
+      # Die Update-Funktion spielt nur Dateien ein, deren Prüfsumme im Release steht
+      - name: Prüfsumme in SHA256SUMS.txt eintragen
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p target/summen
+          gh release download "${{ inputs.release }}" -p SHA256SUMS.txt -D target/summen --clobber || touch target/summen/SHA256SUMS.txt
+          cd target
+          ZIP=$(ls ecu-werkbank-*-macos.zip)
+          grep -v "  $ZIP\$" summen/SHA256SUMS.txt > summen/neu.txt || true
+          shasum -a 256 "$ZIP" >> summen/neu.txt
+          mv summen/neu.txt summen/SHA256SUMS.txt
+          gh release upload "${{ inputs.release }}" summen/SHA256SUMS.txt --clobber

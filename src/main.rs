@@ -1128,6 +1128,13 @@ enum Command {
     },
     /// Ersatzteil-Pass (PDF) aus den zuletzt gesicherten Daten neu erzeugen — liest das Auto nicht
     Ersatzteilpass,
+    /// Programm-Update: bei GitHub nach einer neuen Version sehen; mit --installieren laden,
+    /// Prüfsumme prüfen und einspielen (AppImage, .deb, Windows, Mac)
+    Update {
+        /// Neue Version gleich laden und einspielen
+        #[arg(long)]
+        installieren: bool,
+    },
     /// Prüfplan (geführte Fehlersuche) zu einem Fehlercode
     Pruefplan { code: String },
     /// Fehlerspeicher ALLER Steuergeräte löschen (auch OBD/Readiness!)
@@ -1579,6 +1586,30 @@ fn parse_pid(s: &str) -> Result<u16, String> {
         Ok(v) => Ok(u16::from(v)),
         Err(e) => Err(tr!("ungültige PID '{s}' (hex, 00–FF): {e}", s = s, e = e)),
     }
+}
+
+/// `update`: nachsehen und auf Wunsch einspielen.
+fn programm_update(installieren: bool) -> Result<()> {
+    use ecu_werkbank::update;
+    let art = update::art();
+    println!("{}", tr!("Installiert: {a} — {b}", a = update::installiert(), b = art.beschreibung()));
+    let Some(r) = update::pruefen()? else {
+        println!("{}", tr!("Das ist die neueste Version."));
+        return Ok(());
+    };
+    println!("{}", tr!("Neue Version: {a}  ({b})", a = r.version, b = r.seite));
+    if !r.notizen.trim().is_empty() {
+        println!("\n{}\n", r.notizen.trim());
+    }
+    if !installieren {
+        if art.automatisch_moeglich() {
+            println!("{}", tr!("Einspielen mit: ecu-werkbank update --installieren"));
+        }
+        return Ok(());
+    }
+    let e = update::installieren(&r, |m| eprintln!("  {m}"))?;
+    println!("{}", tr!("Aktualisiert auf {a}. Bitte das Programm neu starten.", a = e.version));
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -2208,6 +2239,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Paket { notiz, km, gruendlich, auftrag, out, mitschnitt } => paket(&be, &db, notiz, km, gruendlich, auftrag.as_deref(), out, mitschnitt),
+        Command::Update { installieren } => programm_update(installieren),
         Command::Ersatzteilpass => ersatzteilpass_neu(&be, cli.fahrzeug.as_deref()),
         Command::Fremd { out } => {
             let (mut r, s) = ecu_werkbank::fremd::scan(&be, &db, |p| eprint!("\r{p:<70}"))?;
