@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.4.0 — 07.12.2026
 
 ### Neu
 - **Programm-Updates von GitHub:** Die GUI sieht beim Start höchstens einmal am Tag nach einer neuen
