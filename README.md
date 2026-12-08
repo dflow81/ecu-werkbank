@@ -2,7 +2,7 @@
 
 🇬🇧 [English version](README.en.md)
 
-**Diagnose & Codierung für deutsche Autos** — offenes Werkzeug über **SocketCAN**, in Rust.
+**Diagnose & Codierung für deutsche Autos** — offenes Werkzeug in Rust für Linux, Windows und macOS.
 Geeignet für Fahrzeuge von VW, Audi, Seat und Škoda. Eigenständige
 Implementierung der veröffentlichten Standard-Protokolle:
 
@@ -14,8 +14,10 @@ Implementierung der veröffentlichten Standard-Protokolle:
 > Sicherungen, eigene Labels) übernimmt ECUWerkbank beim ersten Start automatisch,
 > alte Datensicherungen lassen sich weiter einspielen.
 
-Kein proprietärer Code, keine lizenzgebundene Hardware. Funktioniert mit jedem
-SocketCAN-Adapter (CANable/candleLight, PCAN, MCP2515-HAT, …).
+Kein proprietärer Code, keine lizenzgebundene Hardware. Unter Linux funktioniert jeder
+SocketCAN-Adapter (CANable/candleLight, PCAN, MCP2515-HAT, …), unter Windows und macOS
+CAN-Adapter mit candleLight-Firmware direkt über USB. Dazu überall günstige ELM327-Adapter
+(mit weniger Umfang) und ein eingebautes Demo-Fahrzeug.
 
 > **⚠ Benutzung auf eigene Gefahr.** ECUWerkbank kann in Steuergeräte schreiben
 > (Codierung, Anpassungen, Service-Rückstellung, Grundeinstellung, Stellglieder).
@@ -118,6 +120,13 @@ VAG_TRANSPORT=demo ./target/release/ecu-werkbank-gui      # oder in der GUI oben
 
 ## Installieren
 
+**Fertige Pakete:** [GitHub → Releases](https://github.com/dflow81/ecu-werkbank/releases/latest).
+Dort liegen .deb und AppImage (Linux), das Windows-ZIP, das Mac-ZIP, das Handbuch und
+`SHA256SUMS.txt` mit den Prüfsummen. Neue Versionen meldet das Programm danach selbst
+(siehe „Programm-Updates“).
+
+Aus dem Quellcode:
+
 ```bash
 ./packaging/install.sh          # für deinen Benutzer (~/.local), ohne sudo; Eintrag im Startmenü
 ./packaging/install.sh --can    # zusätzlich: CAN-Adapter beim Einstecken automatisch auf 500 kbit/s (sudo)
@@ -205,7 +214,9 @@ vorbelegter Adresse auf die passende Seite.
 
 ### Welcher Adapter kann was? (CAN-Interface vs. ELM327)
 
-**CAN-Interface** = SocketCAN-Adapter (z. B. USB-CAN, `-i can0`). **ELM327** =
+**CAN-Interface** = CAN-Adapter mit direktem Buszugriff (`-i can0`): unter Linux jeder
+SocketCAN-Adapter, unter Windows und macOS ein Adapter mit candleLight-Firmware über USB
+(oben „USB-CAN (candleLight)“). **ELM327** =
 günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
 
 | Funktion | CAN-Interface | ELM327 | Hinweis |
@@ -225,7 +236,7 @@ günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
 | Live-Grafik / Scope | ✅ | ⚠️ | ELM327: nur OBD- und UDS-Kanäle, keine Messwertblöcke |
 | **CAN-Mitschnitt** aufnehmen, Lernhilfe aus Mitschnitt | ✅ | ❌ | braucht direkten Buszugriff |
 | Auto-Erkennung (Auto an/aus, Fahrzeug automatisch wählen) | ✅ | ❌ | liest die Adapter-Zähler |
-| Adapter-Prüfmodus, CAN-Zustand (BUS-OFF …) | ✅ | ❌ | nur SocketCAN |
+| Adapter-Prüfmodus, CAN-Zustand (BUS-OFF …) | ✅ | ❌ | nur CAN-Interface |
 | Mitschnitt auswerten, Fahrzeug-Datenbank, eigene Texte, Codier-Helfer, Wartung, PDFs | ➖ | ➖ | offline, kein Adapter nötig |
 
 ✅ geht · ⚠️ geht eingeschränkt · ❌ geht nicht · ➖ braucht keinen Adapter
@@ -243,8 +254,8 @@ günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
 
 - Adapter DSD TECH SH-C31x (candleLight/gs_usb): startet nach dem Einstecken
   manchmal im Update-Modus (`lsusb` zeigt „STM Device in DFU Mode“).
-  Zurückholen: `sudo dfu-util -a 0 -s 0x08000000:leave`. `restart-ms` kennt
-  diese Firmware nicht.
+  Zurückholen: `sudo dfu-util -a 0 -s 0x08000000:leave` (Windows/macOS: `dfu-util` ohne
+  `sudo`). `restart-ms` kennt diese Firmware nicht.
 - Bus-Off sofort nach dem ersten Senden → CAN-High/-Low vertauscht.
   OBD: Pin 6 = High, Pin 14 = Low, Pin 5 = Masse.
 - TP-2.0-Logikadressen sind NICHT die gewohnten Diagnoseadressen (Golf 6:
@@ -350,7 +361,7 @@ Datenordner unter `diagnosepakete/`, anders mit `--out`). Inhalt: `LIESMICH.md` 
 welche Schritte geklappt haben), `protokoll.txt` (jeder Schritt mit Uhrzeit, Dauer und
 vollständiger Fehlermeldung), Scan als Text/TOML/PDF, Verbauliste (auch aus dem Gateway),
 OBD (Readiness, Freeze-Frame, Mode 06, alle Messwerte einmal), Softwarestände, Codierung und —
-mit SocketCAN — der **ganze CAN-Verkehr** als `mitschnitt.log` samt Klartext. Mit
+mit CAN-Interface — der **ganze CAN-Verkehr** als `mitschnitt.log` samt Klartext. Mit
 `--gruendlich` zusätzlich je UDS-Steuergerät alle lesbaren Kennungen (0x0100–0FFF,
 0x2000–2FFF, 0xF100–F1FF, 0xF400–F4FF in der Standardsitzung, die nicht lesbaren noch einmal in
 der erweiterten Sitzung) mit dem Ablehnungsgrund der übrigen, und je TP-2.0-Steuergerät die
@@ -415,6 +426,10 @@ sudo ip link set can0 type can bitrate 500000 loopback off
 sudo ip link set can0 up
 ```
 
+Unter Windows und macOS (USB-CAN): Umgebungsvariable `VAG_USBCAN_LOOPBACK=1` setzen, dann
+`mockecu can0` und `ecu-werkbank -i can0 autoscan` wie oben. Ohne die Variable ist der
+Prüfmodus aus.
+
 ## TP 2.0 / KWP2000 (ältere CAN-Fahrzeuge ~2004–2010)
 
 ```bash
@@ -473,16 +488,12 @@ Stellglied 0x2F) kommt vor jedem Senden eine Rückfrage; im Terminal zeigen
 OBD-Bereich) und TP 2.0 (Adressen 0x01..0x7F, ca. 8 s). Mit `--no-tp20`
 überspringen.
 
-> **Wichtig:** TP 2.0 ist vom Hersteller nicht offiziell veröffentlicht. Die
-> Implementierung in [`src/tp20.rs`](src/tp20.rs) stützt sich auf öffentliche
-> Community-Reverse-Engineering-Doku. Gesichert sind Setup-ID 0x200, Opcodes
-> 0xC0/0xD0 und das Keep-Alive < 1 s. Byte-Offsets, die mit `TODO(verify)`
-> markiert sind (ID-Kodierung der Setup-Response, Timing-Parameter, Längen-
-> Präfix), **müssen gegen einen echten Mitschnitt deines Fahrzeugs geprüft**
-> werden, bevor man sich darauf verlässt:
-> ```bash
-> candump -L can0 > handshake.log   # während ein Kanal geöffnet wird
-> ```
+> **Hinweis:** TP 2.0 ist vom Hersteller nicht offiziell veröffentlicht. Die
+> Umsetzung in [`src/tp20.rs`](src/tp20.rs) beruht auf öffentlicher Community-Dokumentation
+> und ist inzwischen an zwei Autos mit Mitschnitten eines Werkstattgeräts abgeglichen
+> (Golf 6 und Polo 6R, 2010): Kanalaufbau, Timing, Identifikation, Fehlerspeicher,
+> Messwertblöcke, Codierung. Andere Modelle können abweichen — ein Mitschnitt
+> (`record` oder Diagnose-Paket) zeigt, was dein Auto anders macht.
 
 ### Quellen zur TP-2.0-Struktur
 - Autosport Labs Forum – TP 2.0 Reverse Engineering:
@@ -904,7 +915,7 @@ man für den Tausch braucht** — Teilenummer, Software- und Hardwarestand,
 Codierung und Anpassungen aller Steuergeräte (UDS und TP 2.0) — und erstellt
 das PDF **„Ersatzteil-Pass“** (pro Steuergerät: welches Teil kaufen, Codierung,
 was nach dem Einbau zu tun ist, z. B. Wegfahrsperre online anlernen).
-Nur lesen, Dauer etwa 10–20 Minuten. GUI: **Sicherung → „🛟 Komplett-Sicherung starten“**.
+Nur lesen, Dauer etwa 10–20 Minuten. GUI: **Fahrzeug → Codier-Sicherung → „🛟 Komplett-Sicherung starten“**.
 
 ```bash
 ecu-werkbank notfall-sicherung
@@ -972,8 +983,8 @@ ecu-werkbank login --geraet 714 --loeschen                               # wiede
 In der Oberfläche steht das Feld unter **Anpassungen zurückschreiben → „🔑 Login"**.
 Ist ein Login hinterlegt, meldet sich das Zurückschreiben bei „Zugriff
 verweigert" automatisch an und schreibt dann. Der Login öffnet nur das Tor zum
-**Codieren und Anpassen** — ECUWerkbank kann kein Steuergerät flashen. Für die
-älteren TP-2.0-Geräte ist der Login noch nicht eingebaut (dort läuft er anders).
+**Codieren und Anpassen** — ECUWerkbank kann kein Steuergerät flashen. Ältere TP-2.0-Geräte
+melden sich anders an: `login --kwp` (KWP-Verfahren, am Auto noch nicht geprüft).
 
 Die SA2-Rechenmaschine ist eigener Code nach öffentlich dokumentierter
 Beschreibung, gegengeprüft an bekannten Werten (Seed `1a1b1c1d` → Key
@@ -1085,7 +1096,7 @@ Kennung (UDS-Kennungen F187, F18C, F189, F191, F197 … bzw. KWP2000 0x1A) und F
 ./target/release/ecu-werkbank -i can0 fremd          # suchen, lesen, PDF (nur lesen)
 ```
 
-So wird gesucht (nur SocketCAN): 1,5 s zuhören; CAN-IDs mit Verkehr werden nie benutzt. Bei
+So wird gesucht (nur CAN-Interface): 1,5 s zuhören; CAN-IDs mit Verkehr werden nie benutzt. Bei
 mehr als 20 belegten IDs (Buchse hängt an einem Fahrzeug-Bus) nur 0x7E0–0x7E7, sonst:
 
 - alle freien IDs 0x400–0x7FF, je 25 ms, nur „Tester Present“ (0x3E),
@@ -1125,10 +1136,9 @@ Strg-C verliert nichts). In der GUI: „⏺ CSV aufzeichnen“ neben „Live“.
 `decode-log` übersetzt TP 2.0/KWP2000, UDS und OBD-II in Klartext und gibt
 einen **Prüfbericht** aus: Stimmt die Reihenfolge der Kanal-IDs? Passt das
 Längenfeld? Läuft die Sequenznummer über den Kanal weiter? Welche
-Messwert-Formeln kommen vor? Damit lassen sich die `TODO(verify)`-Stellen in
-`src/tp20.rs` mit einem einzigen Mitschnitt deines Autos klären — am besten
-während ein anderes, funktionierendes Diagnosegerät einen Kanal öffnet. In der
-GUI: Reiter **„Mitschnitt“**.
+Messwert-Formeln kommen vor? So lässt sich mit einem einzigen Mitschnitt deines Autos
+prüfen, ob es TP 2.0 so spricht wie Golf 6 und Polo 6R — am besten während ein anderes,
+funktionierendes Diagnosegerät einen Kanal öffnet. In der GUI: Reiter **„Mitschnitt“**.
 
 ### Mitschnitte in andere Programme, DBC-Signale
 
@@ -1296,7 +1306,7 @@ etwas betätigen, etwa den Blinker: Hervorgehoben werden nur noch die Bits, die
 sich dadurch ändern, und neue IDs (★). Mit **„Mitschnitt speichern“** landet
 alles als candump-Datei im Fahrzeugordner. Eine eigene DBC-Datei zeigt
 Botschaftsnamen und Signale; mit 📈 kommt ein Signal als Kurve in die Live-Grafik
-(der Monitor muss dafür weiterlaufen). Geht mit SocketCAN-Adapter und im Demo-Fahrzeug
+(der Monitor muss dafür weiterlaufen). Geht mit CAN-Interface und im Demo-Fahrzeug
 (dort mit erfundenem Verkehr und einem Blinker zum Ausprobieren).
 
 Hinweis Golf 6: Am OBD-Stecker kommt durch das Gateway meist nur Diagnose-Verkehr an.
@@ -1469,8 +1479,8 @@ im Kombi nie gestellt worden — ECUWerkbank schreibt das dazu. Unbekannte Antwo
 |---|---|---|---|
 | **K-Leitung hinter dem Gateway** | ältere Steuergeräte, die das Gateway über CAN durchreicht (Polo 6R: ABS, Lenkhilfe) | automatisch im Scan; einzeln `ktunnel --adresse 0x03` | ✅ am Polo 6R (2010) |
 | DoIP (Ethernet) | neuere Autos mit Diagnose über Netzwerk (etwa ab Golf 8) | `-t doip --port 169.254.1.10`, GUI-Transport „DoIP“ | 🟡 nur gegen simuliertes Gateway |
-| CAN FD | Steuergeräte mit schnellem CAN | Adapter mit `fd on`, dann `VAG_CANFD=1` | 🟡 auf vcan geprüft |
-| K-Leitung mit KKL-Kabel | sehr alte VW (vor ~2004, KW1281) | `kline --port /dev/ttyUSB0 --adresse 0x01` | 🟡 nur Simulation |
+| CAN FD | Steuergeräte mit schnellem CAN | Adapter mit `fd on`, dann `VAG_CANFD=1` (nur Linux) | 🟡 auf vcan geprüft |
+| K-Leitung mit KKL-Kabel | sehr alte VW (vor ~2004, KW1281) | `kline --port /dev/ttyUSB0 --adresse 0x01` (nur Terminal) | 🟡 nur Simulation |
 | J2534-Adapter | nur Windows, 64-Bit-Treiber | `-t j2534`, GUI-Transport „J2534-Adapter“ | 🟡 nur gebaut |
 
 **Automatisch erkennen:** `ecu-werkbank erkennen` (GUI: 🔎 neben dem Transport) fragt
@@ -1480,7 +1490,7 @@ beide, wird DoIP genommen. CAN-Adapter und DoIP-Kabel dürfen gleichzeitig steck
 es spricht aber immer nur eine Verbindung mit dem Auto. Für DoIP am USB-Ethernet-Adapter in den
 Netzwerkeinstellungen „Nur Link-Local“ wählen.
 
-**Läuft auch von selbst:** Ist in der Oberfläche SocketCAN oder DoIP gewählt, sucht die
+**Läuft auch von selbst:** Ist in der Oberfläche ein CAN-Interface oder DoIP gewählt, sucht die
 Fahrzeug-Erkennung beim Start und nach dem Einstecken auf beiden Wegen und stellt den Zugang
 selbst um (auch wenn der CAN-Adapter nach dem Umstecken `can1` heißt). **Welche Adapter stecken?**
 `ecu-werkbank adapter` bzw. „🔌 Verbindung“ listet CAN-Schnittstellen, serielle Adapter (FTDI/KKL,
@@ -1510,12 +1520,12 @@ lesend und nur, wenn der Bus seit 5 s frei ist: erst das Kombi (UDS 0x714, Kennu
 0xF190), sonst OBD Mode 09. Danach alle 10 s ein „Tester Present“ an dasselbe
 Steuergerät — antwortet es nicht mehr, heißt es „Auto getrennt“. Ohne Auto (Adapter in
 ERROR-PASSIVE) wird nicht dauernd gesendet, sondern nur auf die Zähler des Adapters
-geschaut. Nur SocketCAN und Demo, nicht ELM327. Klick auf die Anzeige schaltet die
+geschaut. Nur CAN-Interface und Demo, nicht ELM327. Klick auf die Anzeige schaltet die
 Erkennung aus/an (gemerkt in `~/.local/share/ecu-werkbank/erkennung-aus`).
 
 ## Stand & Fahrplan
 
-Ausführlich: [ROADMAP.md](ROADMAP.md) (50 Funktionen nach Nutzen/Aufwand),
+Ausführlich: [ROADMAP.md](ROADMAP.md) (Funktionen nach Nutzen/Aufwand),
 Aufbau: [ARCHITECTURE.md](ARCHITECTURE.md), Sicherheit: [SECURITY_REVIEW.md](SECURITY_REVIEW.md),
 Änderungen: [CHANGELOG.md](CHANGELOG.md), Mitmachen: [CONTRIBUTING.md](CONTRIBUTING.md),
 Erweitern: [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md).
@@ -1562,7 +1572,8 @@ Als Nächstes:
 - Restliche Messwert-Formeln (Bremsdruck, Beschleunigung, Drehrate …) mit einer
   gleichzeitigen Vergleichsmessung festnageln
 - Gateway-Verbauliste bei neueren UDS-Gateways
-- DoIP, KKL-Kabel und J2534 an echter Hardware prüfen
+- DoIP, KKL-Kabel und J2534 an echter Hardware prüfen; KKL-Kabel auch in der Oberfläche
+- USB-CAN unter Windows und macOS am Auto prüfen (unter Linux mit demselben Adapter getestet)
 - **Steuergeräte-Adresskarte** aus eigenen `discover`-Mitschnitten
 
 ## Lizenz, Marken, Quellen
