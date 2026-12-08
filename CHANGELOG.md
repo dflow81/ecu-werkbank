@@ -2,6 +2,13 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## 1.5.1 — 08.12.2026
+
+### Sicherheit
+- Bibliothek `serde_json` auf 1.0.157 aktualisiert (RUSTSEC-2026-0649, -0650, -0659): manipulierte JSON-Daten,
+  etwa in einer Update-Antwort oder einer eingelesenen Datei, konnten das Programm zum Absturz bringen.
+  Außerdem `rustix` auf 1.1.6 (RUSTSEC-2026-0486).
+
 ## 1.5.0 — 08.12.2026
 
 ### Neu
