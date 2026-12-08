@@ -134,7 +134,7 @@ impl App {
                 }
             }
             if let Backend::SocketCan { iface } = self.backend() {
-                if !std::path::Path::new(&format!("/sys/class/net/{iface}")).exists() {
+                if !ecu_werkbank::connect::iface_vorhanden(&iface) {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         dot(ui, stufe_color(Stufe::Hinweis));

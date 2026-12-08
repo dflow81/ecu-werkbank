@@ -1098,11 +1098,11 @@ impl eframe::App for App {
                         "doip" => tr!("DoIP (Ethernet)"),
                         "j2534" => tr!("J2534-Adapter"),
                         "demo" => tr!("🚗 Demo-Fahrzeug"),
-                        _ => tr!("SocketCAN"),
+                        _ => ecu_werkbank::can::anzeigename(),
                     })
                     .show_ui(ui, |ui| {
                         if ecu_werkbank::can::VERFUEGBAR {
-                            ui.selectable_value(&mut self.transport, "socketcan".into(), tr!("SocketCAN"));
+                            ui.selectable_value(&mut self.transport, "socketcan".into(), ecu_werkbank::can::anzeigename());
                         }
                         ui.selectable_value(&mut self.transport, "elm327".into(), tr!("ELM327 (USB/BT)"));
                         ui.selectable_value(&mut self.transport, "wifi".into(), tr!("ELM327 WiFi"));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ecu-werkbank für Windows bauen (Light-Version: ELM327, Demo, alles ohne Auto —
+# ecu-werkbank für Windows bauen (ELM327, USB-CAN mit candleLight-Firmware, Demo, alles ohne Auto —
 # kein SocketCAN). Wird unter Linux quer übersetzt.
 #
 #   ./packaging/build-windows.sh

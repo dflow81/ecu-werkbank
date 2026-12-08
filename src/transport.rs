@@ -10,7 +10,8 @@
 use anyhow::Result;
 
 /// Standard-Transport: unter Linux SocketCAN, sonst (Windows) ELM327.
-pub const STANDARD_TRANSPORT: &str = if crate::can::VERFUEGBAR { "socketcan" } else { "elm327" };
+/// (Windows/macOS: ELM327 ist dort der häufigere Adapter; USB-CAN oben wählbar.)
+pub const STANDARD_TRANSPORT: &str = if cfg!(target_os = "linux") { "socketcan" } else { "elm327" };
 /// Standard-Port für ELM327 über USB.
 /// (macOS: Name hängt vom USB-Chip ab, z. B. /dev/cu.usbserial-110 — im Feld anpassen.)
 pub const STANDARD_PORT: &str = if cfg!(windows) {

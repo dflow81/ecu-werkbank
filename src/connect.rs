@@ -11,7 +11,61 @@ fn read(p: &str) -> Option<String> {
 }
 
 /// Alle CAN-Interfaces des Systems (Name, aktiv?, Bitrate falls bekannt).
+/// Linux: SocketCAN; Windows/macOS: gefundene gs_usb-Adapter (can0, can1 …).
 pub fn can_interfaces() -> Vec<(String, bool, Option<u32>)> {
+    if cfg!(target_os = "linux") {
+        return can_interfaces_linux();
+    }
+    crate::usbcan::liste().into_iter().map(|(n, _)| (n.clone(), true, crate::usbcan::name_lesen(&n).map(|x| x.1))).collect()
+}
+
+/// Bitrate des Interfaces (Windows/macOS: die eingestellte).
+pub fn bitrate(iface: &str) -> Option<u32> {
+    if cfg!(target_os = "linux") {
+        return bitrate_linux(iface);
+    }
+    crate::usbcan::name_lesen(iface).map(|x| x.1)
+}
+
+/// CAN-Zustand des Controllers, z. B. "ERROR-ACTIVE", "ERROR-PASSIVE", "BUS-OFF".
+/// Windows/macOS: nur solange der Adapter von diesem Programm geöffnet ist.
+pub fn can_state(iface: &str) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return can_state_linux(iface);
+    }
+    crate::usbcan::zustand(iface).map(String::from)
+}
+
+/// Gibt es das Interface (Linux) bzw. den Adapter (Windows/macOS)?
+pub fn iface_vorhanden(iface: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        return Path::new(&format!("/sys/class/net/{iface}")).exists();
+    }
+    let name = iface.split('@').next().unwrap_or(iface);
+    crate::usbcan::liste().iter().any(|(n, _)| n == name)
+}
+
+/// Ist das Interface eingeschaltet? (Windows/macOS: immer, der Adapter wird beim Öffnen gestartet.)
+pub fn iface_aktiv(iface: &str) -> bool {
+    if !cfg!(target_os = "linux") {
+        return iface_vorhanden(iface);
+    }
+    read(&crate::platzhalter!("/sys/class/net/{iface}/flags", iface = iface))
+        .and_then(|f| u32::from_str_radix(f.trim_start_matches("0x"), 16).ok())
+        .is_some_and(|f| f & 1 != 0)
+}
+
+/// Wie man einen abgeschalteten Adapter wieder einschaltet.
+pub fn neustart_befehl(iface: &str) -> String {
+    if cfg!(target_os = "linux") {
+        crate::platzhalter!("sudo ip link set {iface} down && sudo ip link set {iface} up", iface = iface)
+    } else {
+        tr!("alle Abfragen beenden (dann startet die nächste den Adapter neu) oder den Adapter ab- und wieder anstecken")
+    }
+}
+
+/// Alle CAN-Interfaces des Systems (Name, aktiv?, Bitrate falls bekannt).
+fn can_interfaces_linux() -> Vec<(String, bool, Option<u32>)> {
     let mut v = Vec::new();
     for e in std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -28,7 +82,7 @@ pub fn can_interfaces() -> Vec<(String, bool, Option<u32>)> {
 }
 
 /// Bitrate über `ip -details link show` (ohne Root lesbar).
-pub fn bitrate(iface: &str) -> Option<u32> {
+fn bitrate_linux(iface: &str) -> Option<u32> {
     let out = std::process::Command::new("ip").args(["-details", "link", "show", iface]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut it = text.split_whitespace();
@@ -41,7 +95,7 @@ pub fn bitrate(iface: &str) -> Option<u32> {
 }
 
 /// CAN-Zustand des Controllers, z. B. "ERROR-ACTIVE", "ERROR-PASSIVE", "BUS-OFF".
-pub fn can_state(iface: &str) -> Option<String> {
+fn can_state_linux(iface: &str) -> Option<String> {
     let out = std::process::Command::new("ip").args(["-details", "link", "show", iface]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let mut it = text.split_whitespace();
@@ -59,7 +113,7 @@ pub fn can_state(iface: &str) -> Option<String> {
 
 /// Hinweis zum CAN-Zustand, wenn nichts antwortet.
 pub fn state_hint(iface: &str, state: &str) -> Option<(Stufe, String)> {
-    let reset = crate::platzhalter!("sudo ip link set {iface} down && sudo ip link set {iface} up", iface = iface);
+    let reset = neustart_befehl(iface);
     match state {
         "BUS-OFF" => Some((
             Stufe::Warnung,
@@ -79,6 +133,9 @@ pub fn state_hint(iface: &str, state: &str) -> Option<(Stufe, String)> {
 
 /// STM32 im Update-Modus (USB 0483:df11)? Liefert die Seriennummer.
 pub fn dfu_device() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return crate::usbcan::dfu_geraet();
+    }
     let rd = std::fs::read_dir("/sys/bus/usb/devices").ok()?;
     for e in rd.flatten() {
         let p = e.path();
@@ -94,6 +151,9 @@ pub fn dfu_device() -> Option<String> {
 /// eigenen Nachrichten — ohne Auto testbar.
 pub fn hw_loopback(iface: &str) -> bool {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
+    if !cfg!(target_os = "linux") {
+        return crate::usbcan::loopback_gewuenscht();
+    }
     let m = CACHE.get_or_init(Default::default);
     if let Some(v) = m.lock().unwrap().get(iface) {
         return *v;
@@ -155,6 +215,41 @@ pub fn check(be: &Backend) -> Vec<(Stufe, String)> {
                 }
             }
         }
+        #[cfg(not(target_os = "linux"))]
+        Backend::SocketCan { iface } => {
+            let all = crate::usbcan::liste();
+            let name = iface.split('@').next().unwrap_or(iface);
+            match all.iter().find(|(n, _)| n == name) {
+                Some((n, was)) => out.push((Stufe::Gut, tr!("USB-CAN-Adapter {a}: {b}", a = n, b = was))),
+                None => {
+                    if let Some(serial) = dfu_device() {
+                        out.push((Stufe::Warnung, tr!("Ein Adapter steckt im Update-Modus (DFU, Seriennr. {serial}). Ab- und wieder anstecken; hilft das nicht, mit dfu-util zurückholen: dfu-util -a 0 -s 0x08000000:leave", serial = serial)));
+                    } else if all.is_empty() {
+                        out.push((
+                            Stufe::Warnung,
+                            if cfg!(windows) {
+                                tr!("Kein USB-CAN-Adapter (candleLight/gs_usb) gefunden. Eingesteckt? Erscheint er im Geräte-Manager ohne Treiber: mit Zadig den Treiber „WinUSB“ zuweisen. Für ELM327-Adapter oben „ELM327“ wählen.")
+                            } else {
+                                tr!("Kein USB-CAN-Adapter (candleLight/gs_usb) gefunden. Adapter eingesteckt? USB-Kabel/Port prüfen. Für ELM327-Adapter oben „ELM327“ wählen.")
+                            },
+                        ));
+                    } else {
+                        let names: Vec<String> = all.iter().map(|(n, _)| n.clone()).collect();
+                        out.push((Stufe::Warnung, tr!("'{iface}' gibt es nicht — gefunden: {a}. Oben als Interface eintragen.", iface = iface, a = names.join(", "))));
+                    }
+                    return out;
+                }
+            }
+            if hw_loopback(iface) {
+                out.push((Stufe::Warnung, tr!("Prüfmodus (VAG_USBCAN_LOOPBACK=1): der Adapter hört nur sich selbst — fürs Auto ohne diese Einstellung starten.")));
+            }
+            match bitrate(iface) {
+                Some(500_000) => out.push((Stufe::Gut, tr!("Bitrate 500 kbit/s (Antriebs-CAN, passt für die OBD-Buchse)"))),
+                Some(b) => out.push((Stufe::Hinweis, tr!("Bitrate {a} kbit/s — an der OBD-Buchse meist 500 kbit/s (Interface „can0“ ohne @… eintragen).", a = b / 1000))),
+                None => {}
+            }
+        }
+        #[cfg(target_os = "linux")]
         Backend::SocketCan { iface } => {
             let all = can_interfaces();
             let virt = read(&crate::platzhalter!("/sys/class/net/{iface}/type", iface = iface)).is_some() && iface.starts_with("vcan");

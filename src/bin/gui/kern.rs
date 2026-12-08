@@ -628,21 +628,18 @@ impl App {
                 return v.clone();
             }
         }
-        let v = if !std::path::Path::new(&format!("/sys/class/net/{iface}")).exists() {
+        let v = if !ecu_werkbank::connect::iface_vorhanden(&iface) {
             match ecu_werkbank::connect::dfu_device() {
-                Some(serial) => (Stufe::Warnung, tr!("Update-Modus").to_string(), tr!("Adapter steckt im Update-Modus (Seriennr. {serial}). Zurückholen: sudo dfu-util -a 0 -s 0x08000000:leave — Klick: Verbindungs-Assistent", serial = serial)),
+                Some(serial) => (Stufe::Warnung, tr!("Update-Modus").to_string(), if cfg!(target_os = "linux") { tr!("Adapter steckt im Update-Modus (Seriennr. {serial}). Zurückholen: sudo dfu-util -a 0 -s 0x08000000:leave — Klick: Verbindungs-Assistent", serial = serial) } else { tr!("Adapter steckt im Update-Modus (Seriennr. {serial}). Ab- und wieder anstecken — Klick: Verbindungs-Assistent", serial = serial) }),
                 None => (Stufe::Warnung, tr!("kein Adapter").to_string(), tr!("'{iface}' nicht gefunden — Adapter anstecken. Klick: Verbindungs-Assistent", iface = iface)),
             }
         } else {
-            let up = ecu_werkbank::ablage::lesen(format!("/sys/class/net/{iface}/flags"))
-                .ok()
-                .and_then(|f| u32::from_str_radix(f.trim().trim_start_matches("0x"), 16).ok())
-                .is_some_and(|f| f & 1 != 0);
+            let up = ecu_werkbank::connect::iface_aktiv(&iface);
             if !up {
                 (Stufe::Warnung, "aus".to_string(), tr!("'{iface}' ist ausgeschaltet. Einschalten: sudo ip link set {iface} type can bitrate 500000 && sudo ip link set {iface} up", iface = iface))
             } else {
                 match ecu_werkbank::connect::can_state(&iface).as_deref() {
-                    Some("BUS-OFF") => (Stufe::Warnung, tr!("Bus-Off").to_string(), tr!("Adapter hat sich abgeschaltet — CAN-High/-Low vertauscht? Wieder einschalten: sudo ip link set {iface} down && sudo ip link set {iface} up", iface = iface)),
+                    Some("BUS-OFF") => (Stufe::Warnung, tr!("Bus-Off").to_string(), tr!("Adapter hat sich abgeschaltet — CAN-High/-Low vertauscht? Wieder einschalten: {a}", a = ecu_werkbank::connect::neustart_befehl(&iface))),
                     Some("ERROR-PASSIVE") | Some("ERROR-WARNING") => (Stufe::Hinweis, tr!("keine Verbindung").to_string(), tr!("Niemand bestätigt die Nachrichten: Stecker, Leitungen oder Zündung prüfen.").to_string()),
                     _ => (Stufe::Gut, "bereit".to_string(), tr!("Adapter '{iface}' ist eingeschaltet (Bitrate {a} kbit/s).", iface = iface, a = ecu_werkbank::connect::bitrate(&iface).map(|b| b / 1000).unwrap_or(0))),
                 }

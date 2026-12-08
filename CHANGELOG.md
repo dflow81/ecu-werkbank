@@ -2,6 +2,14 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## 1.5.0 — 08.12.2026
+
+### Neu
+- **Voller CAN-Zugang unter Windows und macOS:** CAN-Adapter mit candleLight-/gs_usb-Firmware (candleLight,
+  CANable 2.0 mit candleLight-Firmware, DSD TECH SH-C30A/C31A …) werden direkt über USB angesprochen (macOS ohne
+  Treiber; Windows meist ebenso, sonst einmal WinUSB mit Zadig zuweisen). Damit gehen dort TP 2.0, KWP2000, CAN-Monitor, Mitschnitt und Diagnose-Paket wie unter
+  Linux. Oben „USB-CAN (candleLight)“, Interface `can0` (Bitrate `can0@250000`, Standard 500 kbit/s).
+
 ## 1.4.0 — 07.12.2026
 
 ### Neu

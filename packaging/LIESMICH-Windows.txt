@@ -1,5 +1,5 @@
-ECUWerkbank für Windows (Light-Version)
-=======================================
+ECUWerkbank für Windows
+=======================
 
 Start: ecu-werkbank-gui.exe doppelklicken. Keine Installation nötig.
 
@@ -14,16 +14,23 @@ Was geht unter Windows
   Geräte-Manager unter „Anschlüsse (COM & LPT)“) oder über WLAN (host:port).
   Damit: Fehlerspeicher lesen/löschen, Live-Werte, OBD-II, Service-Anzeige
   und alles, was über UDS läuft (neuere Fahrzeuge).
+- CAN-Adapter mit candleLight-/gs_usb-Firmware (candleLight, CANable 2.0
+  mit candleLight-Firmware, DSD TECH SH-C30A/C31A, CANtact …) direkt über USB:
+  voller CAN-Zugang wie unter Linux — TP 2.0 und KWP2000 (ältere
+  Steuergeräte ca. 2004–2010), CAN-Monitor, Mitschnitt, Diagnose-Paket.
+  Oben bei der Verbindung „USB-CAN (candleLight)“ wählen, Interface „can0“.
+  Treiber: candleLight-Firmware meldet sich von selbst als WinUSB-Gerät an.
+  Steht der Adapter im Geräte-Manager ohne Treiber da: mit Zadig
+  (zadig.akeo.ie) den Treiber „WinUSB“ zuweisen.
+  Andere Bitrate: Interface „can0@250000“.
 - Demo-Fahrzeug: alles ausprobieren, ganz ohne Adapter.
 - Alles ohne Auto: Fahrzeuge, Wartung, gewechselte Teile, PDFs, Mitschnitte
   auswerten, Label-Editor, eigene Namen, Lexikon.
 
 Was (noch) nicht geht
 ---------------------
-- CAN-Adapter (CANable, candleLight, DSD TECH SH-C31x, PCAN …): dafür
-  braucht es SocketCAN, das gibt es nur unter Linux.
-- Damit auch kein TP 2.0 / KWP2000, also keine älteren Steuergeräte
-  (ca. 2004–2010). Dafür die Linux-Version nehmen.
+- CAN-Adapter mit anderem Protokoll (PCAN, Kvaser, CANable mit
+  slcan-Firmware): unter Windows nur Adapter mit candleLight-/gs_usb-Firmware.
 
 
 Daten

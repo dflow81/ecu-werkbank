@@ -138,27 +138,32 @@ einstecken, fertig. Labels liegen dann in `~/.config/ecu-werkbank/labels`
 (Projektordner `./labels` hat Vorrang, `VAG_LABELS` überschreibt beides),
 Historie und Codierungs-Sicherungen in `~/.local/share/ecu-werkbank/`.
 
-### Windows (Light-Version)
+### Windows
 
 ```bash
 ./packaging/build-windows.sh    # unter Linux quer übersetzt → target/ecu-werkbank-<version>-windows-x86_64.zip
 ```
 
-ZIP entpacken, `ecu-werkbank-gui.exe` starten — keine Installation. Unter Windows gibt
-es kein SocketCAN, daher: **ELM327** (COM-Port oder WLAN), **Demo-Fahrzeug** und alles
-ohne Auto (Fahrzeuge, Wartung, Teile, PDFs, Mitschnitte, Fahrzeug-Datenbank). **Nicht**:
-CAN-Adapter und damit TP 2.0 (ältere Steuergeräte). Daten liegen in
-`%APPDATA%\ecu-werkbank`. Einmalig zum Bauen nötig: `rustup target add x86_64-pc-windows-gnu`
-und `sudo apt install mingw-w64`. Der CAN-Zugang ist in `src/can.rs` gekapselt — ein
-Windows-Treiber (z. B. slcan oder gs_usb) ließe sich dort später einhängen.
+ZIP entpacken, `ecu-werkbank-gui.exe` starten — keine Installation. Adapter: **ELM327**
+(COM-Port oder WLAN) und **CAN-Adapter mit candleLight-/gs_usb-Firmware** (candleLight,
+CANable 2.0 mit candleLight-Firmware, DSD TECH SH-C30A/C31A …) direkt über USB — damit
+der volle CAN-Umfang wie unter Linux: TP 2.0, KWP2000, CAN-Monitor, Mitschnitt,
+Diagnose-Paket. Oben „USB-CAN (candleLight)“ wählen, Interface `can0` (zweiter Adapter
+`can1`, andere Bitrate `can0@250000`, Standard 500 kbit/s). Die candleLight-Firmware meldet
+sich von selbst als WinUSB-Gerät an; sonst mit Zadig „WinUSB“ zuweisen. Nicht unterstützt:
+PCAN, Kvaser, CANable mit slcan-Firmware. Daten liegen in `%APPDATA%\ecu-werkbank`.
+Einmalig zum Bauen nötig: `rustup target add x86_64-pc-windows-gnu` und
+`sudo apt install mingw-w64`. Der USB-Treiber steckt in `src/usbcan.rs` (Protokoll wie
+der Linux-Treiber `gs_usb`); `src/can.rs` hängt ihn unter Windows und macOS ein.
 
-### macOS (Light-Version, ungetestet)
+### macOS
 
-Gleicher Umfang wie unter Windows (ELM327, Demo, alles ohne Auto; kein CAN-Adapter).
-Gebaut wird auf einem Mac mit `./packaging/build-mac.sh` → `target/ecu-werkbank-<version>-macos.zip`
-(`ecu-werkbank.app` für Intel und Apple-Chip). Ohne eigenen Mac baut GitHub sie: Reiter
-„Actions“ → „Mac-Version“ → „Run workflow“. Die App ist nicht bei Apple registriert:
-beim ersten Start Rechtsklick → „Öffnen“. Daten liegen in `~/.local/share/ecu-werkbank/`.
+Gleicher Umfang wie unter Windows (ELM327, CAN-Adapter mit candleLight-Firmware ohne
+Treiber, Demo, alles ohne Auto). Gebaut wird auf einem Mac mit `./packaging/build-mac.sh`
+→ `target/ecu-werkbank-<version>-macos.zip` (`ecu-werkbank.app` für Intel und Apple-Chip).
+Ohne eigenen Mac baut GitHub sie: Reiter „Actions“ → „Mac-Version“ → „Run workflow“. Die
+App ist nicht bei Apple registriert: beim ersten Start Rechtsklick → „Öffnen“. Daten liegen
+in `~/.local/share/ecu-werkbank/`.
 
 ## Bauen
 

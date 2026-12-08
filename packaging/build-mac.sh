@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ecu-werkbank für macOS bauen (Light-Version: ELM327, Demo, alles ohne Auto —
+# ecu-werkbank für macOS bauen (ELM327, USB-CAN mit candleLight-Firmware, Demo, alles ohne Auto —
 # kein SocketCAN). Läuft nur auf einem Mac (Apple-SDK); ohne eigenen Mac
 # über GitHub Actions: .github/workflows/mac.yml
 #

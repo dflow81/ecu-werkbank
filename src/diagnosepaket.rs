@@ -374,7 +374,6 @@ struct Mitschnitt {
 }
 
 impl Mitschnitt {
-    #[cfg(target_os = "linux")]
     fn starten(iface: &str, datei: &Path) -> Result<Self> {
         use crate::can::{CanSocket, EmbeddedFrame, Id, Socket};
         let sock = CanSocket::open(iface).with_context(|| tr!("CAN-Interface '{iface}' öffnen", iface = iface))?;
@@ -409,11 +408,6 @@ impl Mitschnitt {
             Ok(n)
         });
         Ok(Self { stopp, faden })
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn starten(_iface: &str, _datei: &Path) -> Result<Self> {
-        bail!(tr!("Mitschneiden geht nur mit SocketCAN (Linux)"))
     }
 
     fn beenden(self) -> Result<usize> {

@@ -140,27 +140,32 @@ adapter, done. Labels then live in `~/.config/ecu-werkbank/labels` (the project 
 `./labels` takes precedence, `VAG_LABELS` overrides both), history and coding backups in
 `~/.local/share/ecu-werkbank/`.
 
-### Windows (light version)
+### Windows
 
 ```bash
 ./packaging/build-windows.sh    # cross-compiled on Linux → target/ecu-werkbank-<version>-windows-x86_64.zip
 ```
 
-Unpack the ZIP, start `ecu-werkbank-gui.exe` — no installation. Windows has no SocketCAN,
-therefore: **ELM327** (COM port or Wi-Fi), **demo vehicle** and everything without a car
-(vehicles, maintenance, parts, PDFs, captures, vehicle database). **Not**: CAN adapters and
-thus TP 2.0 (older control units). Data lives in `%APPDATA%\ecu-werkbank`. Needed once for
-building: `rustup target add x86_64-pc-windows-gnu` and `sudo apt install mingw-w64`. CAN
-access is encapsulated in `src/can.rs` — a Windows driver (e.g. slcan or gs_usb) could be
-plugged in there later.
+Unpack the ZIP, start `ecu-werkbank-gui.exe` — no installation. Adapters: **ELM327** (COM
+port or Wi-Fi) and **CAN adapters with candleLight/gs_usb firmware** (candleLight, CANable 2.0
+with candleLight firmware, DSD TECH SH-C30A/C31A …) directly over USB — the full CAN scope as
+on Linux: TP 2.0, KWP2000, CAN monitor, capture, diagnostic package. Choose “USB CAN
+(candleLight)” at the top, interface `can0` (second adapter `can1`, other bitrate
+`can0@250000`, default 500 kbit/s). The candleLight firmware registers itself as a WinUSB
+device; otherwise assign “WinUSB” with Zadig. Not supported: PCAN, Kvaser, CANable with slcan
+firmware. Data lives in `%APPDATA%\ecu-werkbank`. Needed once for building:
+`rustup target add x86_64-pc-windows-gnu` and `sudo apt install mingw-w64`. The USB driver is
+`src/usbcan.rs` (protocol as in the Linux `gs_usb` driver); `src/can.rs` plugs it in on
+Windows and macOS.
 
-### macOS (light version, untested)
+### macOS
 
-Same scope as on Windows (ELM327, demo, everything without a car; no CAN adapter). Built on
-a Mac with `./packaging/build-mac.sh` → `target/ecu-werkbank-<version>-macos.zip`
-(`ecu-werkbank.app` for Intel and Apple silicon). Without your own Mac, GitHub builds it:
-tab “Actions” → “Mac-Version” → “Run workflow”. The app is not registered with Apple: on
-first start right-click → “Open”. Data lives in `~/.local/share/ecu-werkbank/`.
+Same scope as on Windows (ELM327, CAN adapters with candleLight firmware without a driver,
+demo, everything without a car). Built on a Mac with `./packaging/build-mac.sh` →
+`target/ecu-werkbank-<version>-macos.zip` (`ecu-werkbank.app` for Intel and Apple silicon).
+Without your own Mac, GitHub builds it: tab “Actions” → “Mac-Version” → “Run workflow”. The
+app is not registered with Apple: on first start right-click → “Open”. Data lives in
+`~/.local/share/ecu-werkbank/`.
 
 ## Building
 

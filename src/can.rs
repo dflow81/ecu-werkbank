@@ -1,7 +1,7 @@
 //! Roher CAN-Zugang. Unter Linux SocketCAN; auf anderen Systemen (Windows, macOS)
-//! gleichnamige Platzhalter, deren `open` sauber mit einer Erklärung
-//! scheitert. So läuft dort alles andere (ELM327, Demo, Auswertungen), und
-//! ein echter Windows-CAN-Treiber kann später hier eingehängt werden.
+//! gleichnamige Typen, hinter denen ein gs_usb-Adapter (candleLight & Co.)
+//! direkt über USB steht ([`crate::usbcan`]). Der übrige Code merkt keinen
+//! Unterschied: ISO-TP, TP 2.0, Mitschnitt, Monitor laufen überall gleich.
 
 #[cfg(target_os = "linux")]
 pub use socketcan::{CanFrame, CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, StandardId};
@@ -9,8 +9,17 @@ pub use socketcan::{CanFrame, CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, 
 #[cfg(not(target_os = "linux"))]
 pub use ersatz::*;
 
-/// Gibt es auf diesem System direkten CAN-Zugang (SocketCAN)?
-pub const VERFUEGBAR: bool = cfg!(target_os = "linux");
+/// Gibt es auf diesem System direkten CAN-Zugang? Linux: SocketCAN, sonst gs_usb über USB.
+pub const VERFUEGBAR: bool = true;
+
+/// Name des direkten CAN-Zugangs für die Auswahl oben.
+pub fn anzeigename() -> String {
+    if cfg!(target_os = "linux") {
+        crate::tr!("SocketCAN")
+    } else {
+        crate::tr!("USB-CAN (candleLight)")
+    }
+}
 
 #[cfg(not(target_os = "linux"))]
 mod ersatz {
@@ -78,19 +87,18 @@ mod ersatz {
         }
     }
 
-    /// Platzhalter: lässt sich nie öffnen.
-    pub struct CanSocket(());
+    /// Socket auf einem USB-CAN-Adapter (gs_usb).
+    pub struct CanSocket(crate::usbcan::Sockel);
 
-    // wie das echte Socket (schließt beim Freigeben) — der Code gibt es ausdrücklich frei
-    impl Drop for CanSocket {
-        fn drop(&mut self) {}
+    impl CanSocket {
+        /// CAN-Zustand des Adapters („ERROR-ACTIVE“, „BUS-OFF“ …).
+        pub fn zustand(&self) -> &'static str {
+            self.0.zustand()
+        }
     }
 
-    fn fehlt() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            crate::trs!("Direkter CAN-Zugang (SocketCAN) gibt es nur unter Linux. Unter Windows und macOS: ELM327 oder Demo-Fahrzeug wählen."),
-        )
+    fn zeit(t: Duration) -> Option<Duration> {
+        (!t.is_zero()).then_some(t)
     }
 
     pub trait Socket: Sized {
@@ -102,23 +110,32 @@ mod ersatz {
         fn set_nonblocking(&self, an: bool) -> io::Result<()>;
     }
     impl Socket for CanSocket {
-        fn open(_iface: &str) -> io::Result<Self> {
-            Err(fehlt())
+        fn open(iface: &str) -> io::Result<Self> {
+            crate::usbcan::Sockel::oeffnen(iface).map(CanSocket)
         }
         fn read_frame(&self) -> io::Result<CanFrame> {
-            Err(fehlt())
+            let r = self.0.lesen()?;
+            let id: Id = if r.erweitert { ExtendedId(r.id).into() } else { StandardId(r.id as u16).into() };
+            Ok(CanFrame { id, data: r.daten })
         }
-        fn write_frame(&self, _frame: &CanFrame) -> io::Result<()> {
-            Err(fehlt())
+        fn write_frame(&self, frame: &CanFrame) -> io::Result<()> {
+            let (id, erweitert) = match frame.id {
+                Id::Standard(s) => (u32::from(s.0), false),
+                Id::Extended(e) => (e.0, true),
+            };
+            self.0.schreiben(&crate::usbcan::Rahmen { id, erweitert, daten: frame.data.clone() })
         }
-        fn set_read_timeout(&self, _t: Duration) -> io::Result<()> {
-            Err(fehlt())
+        fn set_read_timeout(&self, t: Duration) -> io::Result<()> {
+            self.0.set_lese_timeout(zeit(t));
+            Ok(())
         }
-        fn set_write_timeout(&self, _t: Duration) -> io::Result<()> {
-            Err(fehlt())
+        fn set_write_timeout(&self, t: Duration) -> io::Result<()> {
+            self.0.set_schreib_timeout(zeit(t));
+            Ok(())
         }
-        fn set_nonblocking(&self, _an: bool) -> io::Result<()> {
-            Err(fehlt())
+        fn set_nonblocking(&self, an: bool) -> io::Result<()> {
+            self.0.set_nicht_blockieren(an);
+            Ok(())
         }
     }
 }
