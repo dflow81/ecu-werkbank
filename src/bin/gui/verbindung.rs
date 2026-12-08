@@ -150,7 +150,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let laeuft = self.fm_job.is_some();
-            if ui.add_enabled(!laeuft, egui::Button::new(tr!("🔍 Steuergeräte suchen und Fehler lesen"))).on_hover_text(tr!("Dauert mit SocketCAN etwa 30 Sekunden. Zündung an, Motor aus.")).clicked() {
+            if ui.add_enabled(!laeuft, egui::Button::new(tr!("🔍 Steuergeräte suchen und Fehler lesen"))).on_hover_text(tr!("Dauert mit CAN-Adapter etwa 30 Sekunden. Zündung an, Motor aus.")).clicked() {
                 let be = self.backend();
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
@@ -182,7 +182,7 @@ impl App {
         let Some((r, s)) = self.fm_result.clone() else { return };
         ui.separator();
         if s.nur_obd {
-            ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Nur die OBD-Adressen wurden gefragt ({a} CAN-IDs mit Verkehr gesehen bzw. kein SocketCAN). Weitere Steuergeräte sind so nicht erreichbar.", a = s.verkehr));
+            ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Nur die OBD-Adressen wurden gefragt ({a} CAN-IDs mit Verkehr gesehen bzw. kein CAN-Adapter). Weitere Steuergeräte sind so nicht erreichbar.", a = s.verkehr));
         }
         if let Some(v) = &r.vin {
             ui.label(tr!("Fahrgestellnummer: {a}", a = v));

@@ -1043,7 +1043,7 @@ impl App {
         ui.heading(tr!("Ältere Steuergeräte (TP 2.0)"));
         ui.label(tr!("Für Fahrzeuge etwa 2004–2012 (z. B. Golf 6). Erst „Steuergeräte suchen“, dann ein Steuergerät anklicken — darunter stehen Fehler, Messwerte, Grundeinstellung, Stellglieddiagnose und Anpassung. Geht nur mit dem CAN-Interface, nicht mit dem ELM327."));
         if !self.backend().supports_tp20() {
-            ui.colored_label(egui::Color32::from_rgb(220, 160, 40), tr!("⚠ TP 2.0 geht nur mit SocketCAN oder Demo — oben umstellen."));
+            ui.colored_label(egui::Color32::from_rgb(220, 160, 40), tr!("⚠ TP 2.0 geht nur mit CAN-Adapter oder Demo — oben umstellen."));
         }
         ui.add_space(6.0);
 

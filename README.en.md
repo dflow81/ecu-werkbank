@@ -391,7 +391,7 @@ recording — so the whole program can be checked against real answers without a
 ```bash
 ecu-werkbank -t aufnahme:logs/diagnosepaket-….zip report          # also a folder, mitschnitt.log, several separated by commas
 ecu-werkbank aufnahme logs/diagnosepaket-….zip --anonym --out polo.aufnahme   # table for sharing
-ecu-werkbank -t polo6r gateway-verbauliste                          # built in: Polo 6R from 05.12.2026
+ecu-werkbank -t polo6r gateway-verbauliste                          # built in: Polo 6R from 5 and 6 Dec 2026
 ```
 
 UDS is answered per session, TP 2.0 per address; whatever was read more than once is returned

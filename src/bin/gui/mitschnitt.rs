@@ -107,7 +107,7 @@ impl App {
                                 });
                                 self.rec_job = Some((stop, count, path, std::time::Instant::now()));
                             }
-                            _ => self.status = tr!("Mitschneiden geht nur mit SocketCAN (oder Demo)."),
+                            _ => self.status = tr!("Mitschneiden geht nur mit CAN-Adapter (oder Demo)."),
                         }
                     }
                 }

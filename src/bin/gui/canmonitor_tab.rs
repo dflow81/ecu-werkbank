@@ -39,7 +39,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if !laeuft {
                 let knopf = ui.add_enabled(quelle.is_some(), egui::Button::new(tr!("▶ Mithören starten")));
-                let knopf = knopf.on_disabled_hover_text(tr!("Geht nur mit SocketCAN-Adapter oder im Demo-Fahrzeug — ein ELM327 kann den Bus nicht mithören."));
+                let knopf = knopf.on_disabled_hover_text(tr!("Geht nur mit CAN-Adapter oder im Demo-Fahrzeug — ein ELM327 kann den Bus nicht mithören."));
                 if knopf.clicked() {
                     if let Some(q) = quelle.clone() {
                         match Lauf::starten(q) {

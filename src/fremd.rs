@@ -133,7 +133,7 @@ fn kandidaten_fuer(roh: &[(u16, u16)], sammel: &BTreeSet<u16>, rx: u16) -> Vec<u
     k
 }
 
-/// Steuergeräte suchen. Dauert mit SocketCAN etwa 30 s.
+/// Steuergeräte suchen. Dauert mit CAN-Adapter etwa 30 s.
 pub fn suchen(be: &Backend, mut fortschritt: impl FnMut(&str)) -> Result<Suche> {
     let Backend::SocketCan { iface } = be else {
         // ELM327 / Demo: nur die OBD-Adressen, über die normale Verbindung
@@ -600,8 +600,8 @@ mod tests {
         assert_eq!(text, "0x6f1:12/0x612:f1");
         assert_eq!(ids_aus_text(&text), Some((t, r)));
         assert!(!ist_obd_adresse(t));
-        // ohne SocketCAN geht erweiterte Adressierung nicht — klare Meldung statt falscher IDs
+        // ohne CAN-Adapter geht erweiterte Adressierung nicht — klare Meldung statt falscher IDs
         let e = Backend::Demo.open_id(t, r).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(e.contains("SocketCAN"), "{e}");
+        assert!(e.contains("CAN-Adapter"), "{e}");
     }
 }

@@ -20,9 +20,9 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
-#[command(name = "ecu-werkbank", version, about = "ECUWerkbank — offene Fahrzeugdiagnose über SocketCAN (UDS/ISO-TP, TP 2.0)")]
+#[command(name = "ecu-werkbank", version, about = "ECUWerkbank — offene Fahrzeugdiagnose (UDS/ISO-TP, TP 2.0, OBD-II) für Linux, Windows und macOS")]
 struct Cli {
-    /// CAN-Interface für SocketCAN (z. B. can0, vcan0)
+    /// CAN-Interface (z. B. can0; unter Linux auch vcan0)
     #[arg(short, long, default_value = "can0")]
     iface: String,
     /// Transport: socketcan | elm327 (seriell USB/BT) | wifi (ELM327 TCP) | doip (Ethernet) |
@@ -80,7 +80,7 @@ impl Cli {
                         for h in &e.hinweise {
                             eprintln!("{h}");
                         }
-                        eprintln!("{}", ecu_werkbank::tr!("Nichts erkannt — weiter mit SocketCAN ({a}).", a = self.iface));
+                        eprintln!("{}", ecu_werkbank::tr!("Nichts erkannt — weiter mit dem CAN-Adapter ({a}).", a = self.iface));
                         Backend::SocketCan { iface: self.iface.clone() }
                     }
                 }
@@ -3234,7 +3234,7 @@ fn detect(be: &Backend) -> Result<()> {
         (false, false, false) => {
             println!("{}", tr!("→ Keine CAN-Diagnose erkannt. Prüfe: Zündung an, Bitrate (meist"));
             println!("{}", tr!("  500 kbit/s), Verkabelung. Vor ~2004 ist es evtl. K-Line (nicht"));
-            println!("{}", tr!("  über SocketCAN erreichbar)."));
+            println!("{}", tr!("  über den CAN-Adapter erreichbar)."));
         }
     }
     Ok(())

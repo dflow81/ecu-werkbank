@@ -29,7 +29,7 @@ pub(super) fn record(be: &Backend, iface: &str, out: &std::path::Path, seconds: 
         return Ok(());
     }
     let Backend::SocketCan { .. } = be else {
-        anyhow::bail!(tr!("Mitschneiden geht nur mit SocketCAN (oder -t demo für ein Beispiel)"));
+        anyhow::bail!(tr!("Mitschneiden geht nur mit CAN-Adapter (oder -t demo für ein Beispiel)"));
     };
     let sock = CanSocket::open(iface).with_context(|| tr!("CAN-Interface '{iface}' öffnen", iface = iface))?;
     sock.set_read_timeout(Duration::from_millis(200))?;

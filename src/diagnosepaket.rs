@@ -563,7 +563,7 @@ pub fn erstellen(be: &Backend, db: &LabelDb, opt: &Optionen, b: &mut dyn Begleit
             }
         }
         _ => {
-            l.log.zeile("Kein Mitschnitt (nur mit SocketCAN-Adapter)");
+            l.log.zeile("Kein Mitschnitt (nur mit CAN-Adapter)");
             None
         }
     };

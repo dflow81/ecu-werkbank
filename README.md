@@ -390,7 +390,7 @@ Aufnahme — so lässt sich das ganze Programm ohne Auto gegen echte Antworten p
 ```bash
 ecu-werkbank -t aufnahme:logs/diagnosepaket-….zip report          # auch Ordner, mitschnitt.log, mehrere mit Komma
 ecu-werkbank aufnahme logs/diagnosepaket-….zip --anonym --out polo.aufnahme   # Tabelle zum Weitergeben
-ecu-werkbank -t polo6r gateway-verbauliste                          # eingebaut: Polo 6R vom 05.12.2026
+ecu-werkbank -t polo6r gateway-verbauliste                          # eingebaut: Polo 6R vom 05. und 06.12.2026
 ```
 
 UDS wird je Sitzung beantwortet, TP 2.0 je Adresse; was öfter gelesen wurde, kommt reihum

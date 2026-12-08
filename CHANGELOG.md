@@ -16,6 +16,15 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Diagnose-Paket:** Kennungen mit bekannter Bedeutung bekommen ihren Namen dazu — die
   Identifikation (0xF1xx) und die OBD-Werte, die UDS-Motoren unter 0xF4xx liefern (0xF40C =
   Drehzahl …; am Polo 6R mit den OBD-Antworten verglichen).
+- **Polo-6R-Simulation** (`-t polo6r`) um das Paket vom 06.12. ergänzt: alle lesbaren Kennungen von
+  Motor und Wegfahrsperre, OBD-Werte im Leerlauf, Motorkennbuchstabe.
+- **Anonyme Aufnahmen** schwärzen zusätzlich die Kennungen 0x02E0–0x02EF (Bedeutung unbekannt,
+  u. a. bei der Wegfahrsperre).
+- **Meldungen** sagen „CAN-Adapter“ statt „SocketCAN“ (unter Windows/macOS heißt der Zugang USB-CAN);
+  Berichte nennen die Verbindung dort „USB-CAN (candleLight) (can0)“.
+- **Identifikations-Kennungen** (Teilenummer, Software-Version, FAZIT …) jetzt auch auf Englisch.
+- **Tests** arbeiten nie mehr im echten Datenordner (einige öffneten die Fahrzeug-Datenbank des
+  Nutzers), und ein abgestürzter Test reißt keine anderen mehr mit.
 - **Kurzer Polo-Auftrag** [beispiele/auftrag-polo-kurz.toml](beispiele/auftrag-polo-kurz.toml): holt
   nach, was im abgebrochenen Paket vom 06.12. fehlt (Kombi, Airbag, Lenkwinkel, TP-2.0-Geräte),
   und lässt das Werkstattgerät die Nockenwellen-Lage zeigen — Grundlage für die

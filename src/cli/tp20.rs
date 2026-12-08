@@ -333,7 +333,7 @@ pub(super) fn ident_cmd(be: &Backend, geraet: u16, rx: Option<u16>) -> Result<()
         match uds.read_data_by_id(*did) {
             Ok(d) if !d.is_empty() => {
                 let wert = swinfo::ident_wert(*did, &d);
-                println!("  {a:<32} {b}", a = name, b = wert);
+                println!("  {a:<32} {b}", a = ecu_werkbank::i18n::t(name), b = wert);
                 if *did == 0xF187 {
                     teil = wert;
                 }

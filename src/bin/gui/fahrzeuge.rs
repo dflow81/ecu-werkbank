@@ -151,7 +151,7 @@ impl App {
             (None, true) => (tr!("kein Auto"), ui.visuals().weak_text_color()),
         };
         let hilfe = if self.erk_an {
-            tr!("ECUWerkbank schaut alle paar Sekunden (nur lesend), ob ein Auto antwortet, und wählt es automatisch aus. Bei SocketCAN und DoIP wird auch der Zugang selbst umgestellt (CAN-Adapter oder Ethernet). Klick: Erkennung ausschalten.")
+            tr!("ECUWerkbank schaut alle paar Sekunden (nur lesend), ob ein Auto antwortet, und wählt es automatisch aus. Bei CAN-Adapter und DoIP wird auch der Zugang selbst umgestellt (CAN-Adapter oder Ethernet). Klick: Erkennung ausschalten.")
         } else {
             tr!("Automatische Fahrzeug-Erkennung ist aus. Klick: einschalten.")
         };

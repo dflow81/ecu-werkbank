@@ -62,7 +62,7 @@ impl Backend {
             anyhow::bail!(crate::tr!("CAN-ID zu groß (höchstens 29 Bit)"));
         }
         if erweitert && !matches!(self, Backend::SocketCan { .. }) {
-            anyhow::bail!(crate::trs!("Erweiterte Adressierung (BMW/Mini) geht nur mit einem SocketCAN-Adapter"));
+            anyhow::bail!(crate::trs!("Erweiterte Adressierung (BMW/Mini) geht nur mit einem CAN-Adapter"));
         }
         match self {
             Backend::SocketCan { iface } => {
@@ -95,7 +95,7 @@ impl Backend {
         let io: Box<dyn CanIo + Send> = match self {
             Backend::SocketCan { iface } => Box::new(crate::tp20::SocketIo::open(iface, setup_timeout)?),
             Backend::Demo => Box::new(crate::sim::DemoCanIo::new()),
-            _ => anyhow::bail!(crate::trs!("TP 2.0 braucht SocketCAN (oder Demo) — ELM327 kann es nicht")),
+            _ => anyhow::bail!(crate::trs!("TP 2.0 braucht einen CAN-Adapter (oder Demo) — ELM327 kann es nicht")),
         };
         let ch = Tp20::connect_io(io, address)?;
         ch.set_timeout(std::time::Duration::from_millis(1000))?;
@@ -107,14 +107,14 @@ impl Backend {
         match self {
             Backend::SocketCan { iface } => Ok(Box::new(crate::tp20::SocketIo::open(iface, std::time::Duration::from_millis(500))?)),
             Backend::Demo => Ok(Box::new(crate::sim::DemoCanIo::new())),
-            _ => anyhow::bail!(crate::trs!("Der Tunnel braucht einen SocketCAN-Adapter.")),
+            _ => anyhow::bail!(crate::trs!("Der Tunnel braucht einen CAN-Adapter.")),
         }
     }
 
     /// Kurzer Klartext fürs Log.
     pub fn describe(&self) -> String {
         match self {
-            Backend::SocketCan { iface } => format!("SocketCAN ({iface})"),
+            Backend::SocketCan { iface } => format!("{} ({iface})", crate::can::anzeigename()),
             Backend::Elm327Serial { port, baud } => format!("ELM327 seriell ({port} @ {baud})"),
             Backend::Elm327Tcp { addr } => format!("ELM327 TCP ({addr})"),
             Backend::Doip { addr } => format!("DoIP ({addr})"),

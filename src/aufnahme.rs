@@ -613,9 +613,18 @@ impl Fahrzeug {
 /// FAZIT-Kennung (F17C), Airbag-Bauteile (0702–0705).
 const SERIEN_DIDS: &[u16] = &[0xF18C, 0xF17C, 0x0702, 0x0703, 0x0704, 0x0705];
 
+/// Kennungen 0x02E0–0x02EF: Bedeutung nicht bekannt, bei der Wegfahrsperre (Polo 6R)
+/// und im Motor vorhanden, teils bei jedem Lesen anders. Zum Weitergeben vorsichtshalber
+/// ganz auf 00 (Länge bleibt).
+const UNBEKANNT_SCHWAERZEN: std::ops::RangeInclusive<u16> = 0x02E0..=0x02EF;
+
 /// In Antworten auf `SERIEN_DIDS` alle Buchstaben und Ziffern durch „0“ ersetzen
-/// (Länge und Trennzeichen bleiben).
+/// (Länge und Trennzeichen bleiben), Antworten auf [`UNBEKANNT_SCHWAERZEN`] ganz auf 00.
 fn seriennummer_schwaerzen(d: &mut [u8]) {
+    if d.len() > 3 && d[0] == 0x62 && UNBEKANNT_SCHWAERZEN.contains(&u16::from_be_bytes([d[1], d[2]])) {
+        d[3..].fill(0);
+        return;
+    }
     if d.len() > 3 && d[0] == 0x62 && SERIEN_DIDS.contains(&u16::from_be_bytes([d[1], d[2]])) {
         for b in &mut d[3..] {
             if b.is_ascii_alphanumeric() {
@@ -886,5 +895,11 @@ mod tests {
         serie.extend_from_slice(b"AB-12");
         seriennummer_schwaerzen(&mut serie);
         assert_eq!(&serie[3..], b"00-00");
+        let mut unbekannt = vec![0x62, 0x02, 0xE4, 0x20, 0x68, 0x2E, 0x86];
+        seriennummer_schwaerzen(&mut unbekannt);
+        assert_eq!(&unbekannt[3..], &[0, 0, 0, 0]);
+        let mut anderes = vec![0x62, 0x02, 0xF0, 0x12];
+        seriennummer_schwaerzen(&mut anderes);
+        assert_eq!(anderes[3], 0x12);
     }
 }

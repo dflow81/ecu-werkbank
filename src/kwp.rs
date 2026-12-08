@@ -745,7 +745,7 @@ pub fn sweep_addrs(be: &crate::transport::Backend, addrs: &[u8], mut progress: i
             crate::tp20::SocketIo::open(iface, std::time::Duration::from_millis(10))?;
         }
         Backend::Demo => {}
-        _ => bail!(tr!("TP 2.0 braucht SocketCAN (oder Demo) — ELM327 kann es nicht")),
+        _ => bail!(tr!("TP 2.0 braucht einen CAN-Adapter (oder Demo) — ELM327 kann es nicht")),
     }
     let mut found = Vec::new();
     for &address in addrs {
