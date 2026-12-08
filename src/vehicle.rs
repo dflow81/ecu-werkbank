@@ -47,6 +47,9 @@ pub struct Vehicle {
     pub km: Option<u32>,
     #[serde(default)]
     pub km_datum: String,
+    /// Motorkennbuchstabe (z. B. „CGPA“), aus dem Scan übernommen
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub motor: String,
     /// Hubraum in Litern (für Plausibilitätsprüfungen, optional)
     #[serde(default)]
     pub hubraum_l: Option<f64>,

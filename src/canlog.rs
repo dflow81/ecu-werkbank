@@ -499,6 +499,10 @@ pub fn describe(proto: Proto, msg: &[u8]) -> String {
             let pid = a(1);
             match (obd::pid_info(pid), obd::decode_pid(pid, msg.get(2..).unwrap_or(&[]))) {
                 (Some((n, u)), Some(v)) => format!("{n} = {v:.1} {u}"),
+                _ if obd::pid_text(pid, msg.get(2..).unwrap_or(&[])).is_some() => {
+                    let (n, t) = obd::pid_text(pid, msg.get(2..).unwrap_or(&[])).unwrap_or_default();
+                    format!("{} = {t}", crate::i18n::t(n))
+                }
                 _ if pid == 0x01 && msg.len() >= 6 => {
                     let r = obd::parse_readiness([a(2), a(3), a(4), a(5)]);
                     tr!("MIL {a}, {b} Fehler, Readiness {c}", a = if r.mil { crate::trs!("an") } else { crate::trs!("aus") }, b = r.dtc_count, c = if r.all_complete() { crate::trs!("fertig") } else { crate::trs!("unvollständig") })

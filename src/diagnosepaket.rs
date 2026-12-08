@@ -829,8 +829,12 @@ fn obd_text(be: &Backend) -> Result<String> {
     for p in sup.iter().copied().filter(|p| !p.is_multiple_of(0x20)) {
         match o.read_pid(p) {
             Ok(d) => {
-                let (name, einheit) = obd::pid_info(p).unwrap_or(("?", ""));
-                let w = obd::decode_pid(p, &d).map(|v| format!("{v:.2} {einheit}")).unwrap_or_default();
+                let (name, w) = if let Some((n, text)) = obd::pid_text(p, &d) {
+                    (crate::i18n::t(n), text)
+                } else {
+                    let (name, einheit) = obd::pid_info(p).map(|(n, e)| (crate::i18n::t(n), e)).unwrap_or(("?".into(), ""));
+                    (name, obd::decode_pid(p, &d).map(|v| format!("{v:.2} {einheit}")).unwrap_or_default())
+                };
                 let _ = writeln!(t, "  {p:02X} {name:<32} {w:<14} roh {}", hex(&d));
             }
             Err(e) => {
@@ -930,7 +934,8 @@ fn bereiche_text(v: &[u16]) -> String {
 fn suchlauf_text(t: &mut String, s: &Suchlauf) {
     let _ = writeln!(t, "Lesbar: {}", s.lesbar.len());
     for (did, d) in &s.lesbar {
-        let _ = writeln!(t, "  {did:04X} ({:3} B)  {}  |{}|", d.len(), hex(d), ascii(d));
+        let was = crate::swinfo::kennung_text(*did, d).map(|w| format!("  ← {w}")).unwrap_or_default();
+        let _ = writeln!(t, "  {did:04X} ({:3} B)  {}  |{}|{was}", d.len(), hex(d), ascii(d));
     }
     for (nrc, v) in &s.abgelehnt {
         let _ = writeln!(t, "Abgelehnt NRC {nrc:#04x} ({}) — {} Kennungen:", crate::uds::nrc_name(*nrc), v.len());

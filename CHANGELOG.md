@@ -2,6 +2,25 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Neu
+- **14 weitere genormte OBD-Werte** mit Formel statt „?“: Katalysatortemperatur, Lambda-Sollwert,
+  Lambdasonden-Spannung, absolute Last, Drosselklappe B/C und Sollwert, Fahrpedal E/F, AGR und
+  Tankentlüftung, Gemischkorrektur Bank 2 und der zweiten Lambdasonde. Zustände im Klartext
+  (Diagnose-Paket, Mitschnitt): Kraftstoffsystem (Regelkreis offen/geschlossen), vorhandene
+  Lambdasonden, OBD-Norm (z. B. EOBD), Abgas-Tests der laufenden Fahrt.
+- **Motorkennbuchstabe** (z. B. „CGPA“) aus dem Motorsteuergerät (UDS-Kennung 0xF1AD): steht im
+  Scan bei der Kennung, wird ins Fahrzeug übernommen (Fahrzeuge & Wartung → „Motor“) und steht
+  in der Fahrzeugakte. Am Polo 6R gelesen.
+- **Diagnose-Paket:** Kennungen mit bekannter Bedeutung bekommen ihren Namen dazu — die
+  Identifikation (0xF1xx) und die OBD-Werte, die UDS-Motoren unter 0xF4xx liefern (0xF40C =
+  Drehzahl …; am Polo 6R mit den OBD-Antworten verglichen).
+- **Kurzer Polo-Auftrag** [beispiele/auftrag-polo-kurz.toml](beispiele/auftrag-polo-kurz.toml): holt
+  nach, was im abgebrochenen Paket vom 06.12. fehlt (Kombi, Airbag, Lenkwinkel, TP-2.0-Geräte),
+  und lässt das Werkstattgerät die Nockenwellen-Lage zeigen — Grundlage für die
+  Steuerketten-Prüfung an UDS-Motoren.
+
 ## 1.5.1 — 08.12.2026
 
 ### Sicherheit

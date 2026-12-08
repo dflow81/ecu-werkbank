@@ -380,7 +380,8 @@ Ctrl-C (or “⏹ Cancel”) stops after the current sub-step and packs what has
 **Other makes** (Ford, Opel … — recognised from the VIN): the package then searches like “Other
 makes” (listen first, only ask free diagnostic IDs) and sends no TP 2.0 and no VW coding requests;
 TP 2.0 steps of a job are skipped. The normal scan also leaves out TP 2.0 for other makes. Example
-for a first contact with a Ford: [beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml).
+for a first contact with a Ford: [beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml). Short follow-up for the Polo 6R (about 10 minutes, without `--gruendlich`):
+[beispiele/auftrag-polo-kurz.toml](beispiele/auftrag-polo-kurz.toml).
 
 ### Virtual car from a recording
 

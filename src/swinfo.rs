@@ -54,6 +54,8 @@ pub const STD_DIDS: &[(u16, &str)] = &[
     (0xF17C, "Fertigungskennung (FAZIT)"),
     (0xF199, "Programmierdatum"),
     (0xF1AA, "VW-Werkstatt-System-Name"),
+    (0xF1AD, "Motorkennbuchstabe"),
+    (0xF1AB, "Versionen der Software-Blöcke"),
     (0xF18A, "Zulieferer-Kennung"),
     (0xF192, "Zulieferer-Hardwarenummer"),
     (0xF193, "Zulieferer-Hardwareversion"),
@@ -62,6 +64,26 @@ pub const STD_DIDS: &[(u16, &str)] = &[
     (0xF1DF, "ECU-Programmierzustand"),
     (0xF186, "Aktive Diagnosesitzung"),
 ];
+
+/// Bekannte Bedeutung einer UDS-Kennung samt Wert, für Listen roher Kennungen
+/// (Diagnose-Paket): Identifikation (0xF1xx, Namen aus [`STD_DIDS`]) und
+/// OBD-Werte über UDS — 0xF4xx ist der OBD-Wert xx (am Polo-6R-Motor mit den
+/// OBD-Antworten verglichen). `None` = Bedeutung nicht bekannt.
+pub fn kennung_text(did: u16, d: &[u8]) -> Option<String> {
+    if let Some((_, name)) = STD_DIDS.iter().find(|(k, _)| *k == did) {
+        return Some(crate::i18n::t(name));
+    }
+    if did >> 8 == 0xF4 {
+        let pid = (did & 0xFF) as u8;
+        if let Some((n, t)) = crate::obd::pid_text(pid, d) {
+            return Some(format!("OBD {pid:02X} {} = {t}", crate::i18n::t(n)));
+        }
+        let (n, e) = crate::obd::pid_info(pid)?;
+        let w = crate::obd::decode_pid(pid, d).map(|v| format!(" = {v:.2} {e}")).unwrap_or_default();
+        return Some(format!("OBD {pid:02X} {}{w}", crate::i18n::t(n)).trim_end().to_string());
+    }
+    None
+}
 
 /// Was die Fahrzeug-Datenbank zur Teilenummer weiß, als Zeilen für die
 /// Identifikation: Zusammenfassung und ASAM-Datensätze (zum Vergleich mit F19E).
@@ -270,6 +292,16 @@ pub fn compare(old: &Stand, new: &Stand) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn kennung_text_obd_und_ident() {
+        assert_eq!(kennung_text(0xF40C, &[0x0E, 0xB8]).unwrap(), "OBD 0C Drehzahl = 942.00 1/min");
+        assert_eq!(kennung_text(0xF41C, &[0x06]).unwrap(), "OBD 1C OBD-Norm = EOBD (6)");
+        assert_eq!(kennung_text(0xF1AD, b"CGPA").unwrap(), "Motorkennbuchstabe");
+        assert_eq!(kennung_text(0xF4FE, &[0x00]), None);
+        assert_eq!(kennung_text(0x2002, &[0x02, 0xD4]), None);
+    }
+
     use super::*;
 
     #[test]

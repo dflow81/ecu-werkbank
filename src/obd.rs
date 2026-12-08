@@ -411,6 +411,8 @@ pub fn pid_info(pid: u8) -> Option<(&'static str, &'static str)> {
         0x05 => (crate::trn!("Kühlmitteltemperatur"), "°C"),
         0x06 => (crate::trn!("Kurzzeit-Gemischkorrektur B1"), "%"),
         0x07 => (crate::trn!("Langzeit-Gemischkorrektur B1"), "%"),
+        0x08 => (crate::trn!("Kurzzeit-Gemischkorrektur B2"), "%"),
+        0x09 => (crate::trn!("Langzeit-Gemischkorrektur B2"), "%"),
         0x0A => (crate::trn!("Kraftstoffdruck"), "kPa"),
         0x0B => (crate::trn!("Saugrohrdruck"), "kPa"),
         0x0C => (crate::trn!("Drehzahl"), "1/min"),
@@ -419,22 +421,101 @@ pub fn pid_info(pid: u8) -> Option<(&'static str, &'static str)> {
         0x0F => (crate::trn!("Ansauglufttemperatur"), "°C"),
         0x10 => (crate::trn!("Luftmasse"), "g/s"),
         0x11 => (crate::trn!("Drosselklappe"), "%"),
+        0x14 => (crate::trn!("Lambdasonde B1 S1 Spannung"), "V"),
+        0x15 => (crate::trn!("Lambdasonde B1 S2 Spannung"), "V"),
+        0x16 => (crate::trn!("Lambdasonde B1 S3 Spannung"), "V"),
+        0x17 => (crate::trn!("Lambdasonde B1 S4 Spannung"), "V"),
+        0x18 => (crate::trn!("Lambdasonde B2 S1 Spannung"), "V"),
+        0x19 => (crate::trn!("Lambdasonde B2 S2 Spannung"), "V"),
+        0x1A => (crate::trn!("Lambdasonde B2 S3 Spannung"), "V"),
+        0x1B => (crate::trn!("Lambdasonde B2 S4 Spannung"), "V"),
         0x1F => (crate::trn!("Laufzeit seit Start"), "s"),
         0x21 => (crate::trn!("Strecke mit MIL an"), "km"),
         0x23 => (crate::trn!("Kraftstoff-Raildruck"), "kPa"),
+        0x2C => (crate::trn!("AGR-Sollwert"), "%"),
+        0x2D => (crate::trn!("AGR-Abweichung"), "%"),
+        0x2E => (crate::trn!("Tankentlüftung Sollwert"), "%"),
         0x2F => (crate::trn!("Tankfüllstand"), "%"),
         0x30 => (crate::trn!("Warmlaufzyklen seit Löschen"), ""),
         0x31 => (crate::trn!("Strecke seit Löschen"), "km"),
         0x33 => (crate::trn!("Luftdruck"), "kPa"),
+        0x3C => (crate::trn!("Katalysatortemperatur B1 S1"), "°C"),
+        0x3D => (crate::trn!("Katalysatortemperatur B2 S1"), "°C"),
+        0x3E => (crate::trn!("Katalysatortemperatur B1 S2"), "°C"),
+        0x3F => (crate::trn!("Katalysatortemperatur B2 S2"), "°C"),
         0x42 => (crate::trn!("Steuergerätespannung"), "V"),
+        0x43 => (crate::trn!("Absolute Motorlast"), "%"),
+        0x44 => (crate::trn!("Lambda-Sollwert"), "λ"),
         0x45 => (crate::trn!("Rel. Drosselklappe"), "%"),
         0x46 => (crate::trn!("Umgebungstemperatur"), "°C"),
+        0x47 => (crate::trn!("Drosselklappe B"), "%"),
+        0x48 => (crate::trn!("Drosselklappe C"), "%"),
         0x49 => (crate::trn!("Fahrpedal D"), "%"),
+        0x4A => (crate::trn!("Fahrpedal E"), "%"),
+        0x4B => (crate::trn!("Fahrpedal F"), "%"),
+        0x4C => (crate::trn!("Drosselklappe Sollwert"), "%"),
         0x4D => (crate::trn!("Zeit mit MIL an"), "min"),
         0x4E => (crate::trn!("Zeit seit Löschen"), "min"),
+        0x55 => (crate::trn!("Kurzzeit-Korrektur Lambdasonde 2 B1"), "%"),
+        0x56 => (crate::trn!("Langzeit-Korrektur Lambdasonde 2 B1"), "%"),
+        0x57 => (crate::trn!("Kurzzeit-Korrektur Lambdasonde 2 B2"), "%"),
+        0x58 => (crate::trn!("Langzeit-Korrektur Lambdasonde 2 B2"), "%"),
         0x5C => (crate::trn!("Öltemperatur"), "°C"),
         0x5E => (crate::trn!("Kraftstoffverbrauch"), "l/h"),
         0xA6 => (crate::trn!("Kilometerstand"), "km"),
+        _ => return None,
+    })
+}
+
+/// PIDs, die keinen Zahlenwert haben, sondern einen Zustand (SAE J1979), als Text —
+/// für Diagnose-Paket und Mitschnitt. `None` = kein solcher PID oder zu kurz.
+pub fn pid_text(pid: u8, d: &[u8]) -> Option<(&'static str, String)> {
+    let a = *d.first()?;
+    Some(match pid {
+        0x03 => {
+            let art = |x: u8| match x {
+                0 => "—",
+                1 => crate::trn!("offener Regelkreis (noch kalt)"),
+                2 => crate::trn!("geschlossener Regelkreis"),
+                4 => crate::trn!("offener Regelkreis (Last/Schub)"),
+                8 => crate::trn!("offener Regelkreis (Fehler)"),
+                16 => crate::trn!("geschlossener Regelkreis, Fehler im Rückmeldesystem"),
+                _ => "?",
+            };
+            let mut t = crate::i18n::t(art(a));
+            if let Some(&b) = d.get(1).filter(|&&b| b != 0) {
+                t = format!("{t} · B2: {}", crate::i18n::t(art(b)));
+            }
+            (crate::trn!("Kraftstoffsystem"), t)
+        }
+        0x13 => {
+            let s: Vec<String> = (0..8).filter(|i| a & (1 << i) != 0).map(|i| format!("B{}S{}", i / 4 + 1, i % 4 + 1)).collect();
+            (crate::trn!("Lambdasonden vorhanden"), s.join(" "))
+        }
+        0x1C => {
+            let t = match a {
+                1 => "OBD-II (CARB)",
+                2 => "OBD (EPA)",
+                3 => "OBD + OBD-II",
+                4 => "OBD-I",
+                5 => crate::trn!("keine OBD-Pflicht"),
+                6 => "EOBD",
+                7 => "EOBD + OBD-II",
+                8 => "EOBD + OBD",
+                9 => "EOBD + OBD + OBD-II",
+                10 => "JOBD",
+                13 => "JOBD + EOBD",
+                17 => "EMD",
+                _ => "?",
+            };
+            (crate::trn!("OBD-Norm"), format!("{} ({a})", crate::i18n::t(t)))
+        }
+        0x41 if d.len() >= 4 => {
+            let r = parse_readiness([0, d[1], d[2], d[3]]);
+            let offen: Vec<String> = r.monitors.iter().filter(|m| m.available && !m.complete).map(|m| crate::i18n::t(m.name)).collect();
+            let t = if offen.is_empty() { crate::i18n::t(crate::trn!("alle fertig")) } else { format!("{}: {}", crate::i18n::t(crate::trn!("offen")), offen.join(", ")) };
+            (crate::trn!("Abgas-Tests in dieser Fahrt"), t)
+        }
         _ => return None,
     })
 }
@@ -445,9 +526,14 @@ pub fn decode_pid(pid: u8, d: &[u8]) -> Option<f64> {
     let b = d.get(1).map(|&x| f64::from(x));
     let ab = || b.map(|b| a * 256.0 + b);
     Some(match pid {
-        0x04 | 0x11 | 0x2F | 0x45 | 0x49 => a * 100.0 / 255.0,
+        0x04 | 0x11 | 0x2C | 0x2E | 0x2F | 0x45 | 0x47..=0x4C => a * 100.0 / 255.0,
         0x05 | 0x0F | 0x46 | 0x5C => a - 40.0,
-        0x06 | 0x07 => (a - 128.0) * 100.0 / 128.0,
+        0x06..=0x09 | 0x2D | 0x55..=0x58 => (a - 128.0) * 100.0 / 128.0,
+        // Lambdasonde (schmalbandig): Spannung = A/200; B ist die Korrektur (FF = nicht benutzt)
+        0x14..=0x1B => a / 200.0,
+        0x3C..=0x3F => ab()? / 10.0 - 40.0,
+        0x43 => ab()? * 100.0 / 255.0,
+        0x44 => ab()? * 2.0 / 65536.0,
         0x0A => a * 3.0,
         0x0B | 0x0D | 0x33 | 0x30 => a,
         0x0C => ab()? / 4.0,
@@ -519,6 +605,35 @@ pub fn parse_readiness(d: [u8; 4]) -> Readiness {
 
 #[cfg(test)]
 mod tests {
+
+    /// Werte aus dem Diagnose-Paket des Polo 6R (06.12.2026, Motor im Leerlauf).
+    #[test]
+    fn weitere_pids_polo() {
+        let w = |pid, d: &[u8]| decode_pid(pid, d).unwrap();
+        assert!((w(0x3C, &[0x16, 0xB5]) - 541.3).abs() < 0.01); // Kat-Temperatur
+        assert!((w(0x44, &[0x80, 0x00]) - 1.0).abs() < 1e-9); // Lambda-Sollwert
+        assert!((w(0x14, &[0x9B, 0x7B]) - 0.775).abs() < 1e-9); // Sondenspannung
+        assert!((w(0x43, &[0x00, 0x37]) - 21.57).abs() < 0.01); // absolute Last
+        assert!((w(0x4A, &[0x25]) - 14.51).abs() < 0.01);
+        assert!((w(0x56, &[0x61]) + 24.22).abs() < 0.01);
+        assert!((w(0x08, &[0x80])).abs() < 1e-9);
+        for pid in [0x08, 0x14, 0x2E, 0x3C, 0x43, 0x44, 0x47, 0x4A, 0x4C, 0x56] {
+            assert!(pid_info(pid).is_some(), "{pid:02X}");
+        }
+    }
+
+    #[test]
+    fn zustands_pids() {
+        assert_eq!(pid_text(0x03, &[0x02, 0x00]).unwrap().1, "geschlossener Regelkreis");
+        assert_eq!(pid_text(0x03, &[0x01, 0x02]).unwrap().1, "offener Regelkreis (noch kalt) · B2: geschlossener Regelkreis");
+        assert_eq!(pid_text(0x13, &[0x03]).unwrap().1, "B1S1 B1S2");
+        assert_eq!(pid_text(0x1C, &[0x06]).unwrap().1, "EOBD (6)");
+        assert_eq!(pid_text(0x41, &[0x00, 0x05, 0x65, 0x25]).unwrap().1, "offen: Katalysator, Tankentlüftung (EVAP), Lambdasonde");
+        assert_eq!(pid_text(0x41, &[0x00, 0x05, 0x65, 0x00]).unwrap().1, "alle fertig");
+        assert!(pid_text(0x0C, &[0x0E, 0x94]).is_none());
+        assert!(pid_text(0x03, &[]).is_none());
+    }
+
     use super::*;
     use crate::sim::DemoUds;
 

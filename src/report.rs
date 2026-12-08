@@ -330,6 +330,15 @@ fn uds_name(db: &LabelDb, addr: Option<u16>, tx: u16, ident: &[String]) -> Strin
     }
 }
 
+/// Vorsilbe des Motorkennbuchstabens in [`ModuleReport::ident`] (fest, nicht übersetzt).
+pub const MKB: &str = "MKB ";
+
+/// Motorkennbuchstabe aus der Antwort auf 0xF1AD: 3–4 Buchstaben/Ziffern, sonst None.
+pub fn motorkennbuchstabe(d: &[u8]) -> Option<String> {
+    let t = String::from_utf8_lossy(d).trim().trim_matches('\0').trim().to_string();
+    ((3..=4).contains(&t.len()) && t.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).then_some(t)
+}
+
 /// Ein UDS-Steuergerät abfragen (Kennung, VIN, Fehler mit Umgebung). None = keine Antwort.
 fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) -> Option<ModuleReport> {
     type Snap = Vec<Vec<(String, String)>>;
@@ -342,6 +351,12 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
             // Systemname anhängen (für den Namen, z. B. „RNS310“)
             part.push(b'|');
             part.extend_from_slice(&sys);
+        }
+        // Motorsteuergerät: Motorkennbuchstabe (0xF1AD, z. B. „CGPA“) — am Polo 6R gelesen
+        if tx == 0x7E0 {
+            if let Some(mkb) = uds.read_data_by_id(0xF1AD).ok().and_then(|d| motorkennbuchstabe(&d)) {
+                part.extend_from_slice(format!("|{MKB}{mkb}").as_bytes());
+            }
         }
         let v = uds.read_data_by_id(0xF190).unwrap_or_default();
         let dtcs = uds.read_dtcs(0xFF).ok();
@@ -705,14 +720,24 @@ fn snapshot_values(raw: &[u8], db: &LabelDb) -> Vec<(String, String)> {
 }
 
 impl ScanReport {
+    /// Motorkennbuchstabe, falls das Motorsteuergerät ihn im Scan gemeldet hat.
+    pub fn motorkennbuchstabe(&self) -> Option<String> {
+        self.modules.iter().flat_map(|m| &m.ident).find_map(|i| i.strip_prefix(MKB)).map(str::to_string)
+    }
+
     /// Fahrzeug zuordnen (VIN → bekanntes Fahrzeug, sonst `active`) und
     /// Kennzeichen/Bezeichnung übernehmen.
     pub fn assign_vehicle(&mut self, active: Option<&str>) -> Result<crate::vehicle::Vehicle> {
         let mut v = crate::vehicle::resolve(self.vin.as_deref(), active)?;
-        if let Some(km) = self.km {
-            if v.note_km(km) {
-                crate::vehicle::save(&v)?;
+        let mut geaendert = self.km.is_some_and(|km| v.note_km(km));
+        if let Some(mkb) = self.motorkennbuchstabe() {
+            if v.motor != mkb {
+                v.motor = mkb;
+                geaendert = true;
             }
+        }
+        if geaendert {
+            crate::vehicle::save(&v)?;
         }
         self.vehicle = v.key.clone();
         self.kennzeichen = v.kennzeichen.clone();
@@ -1177,6 +1202,20 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn motorkennbuchstabe_aus_f1ad() {
+        assert_eq!(motorkennbuchstabe(b"CGPA").as_deref(), Some("CGPA"));
+        assert_eq!(motorkennbuchstabe(b"CAX\0").as_deref(), Some("CAX"));
+        assert_eq!(motorkennbuchstabe(b"    "), None);
+        assert_eq!(motorkennbuchstabe(&[0xFF, 0x00, 0x12]), None);
+        let r = ScanReport {
+            modules: vec![ModuleReport { ident: vec!["03E906019B".into(), "SIMOS11.1".into(), format!("{MKB}CGPA")], ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(r.motorkennbuchstabe().as_deref(), Some("CGPA"));
+    }
+
     use super::*;
 
     #[test]

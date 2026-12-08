@@ -22,6 +22,7 @@ pub fn to_pdf(v: &Vehicle, db: &LabelDb) -> Vec<u8> {
         (crate::trs!("Kennzeichen"), v.kennzeichen.clone()),
         (crate::trs!("Fahrzeug"), v.bezeichnung.clone()),
         (crate::trs!("Fahrgestellnummer"), v.vin.clone()),
+        (crate::trs!("Motorkennbuchstabe"), v.motor.clone()),
         (crate::trs!("Kilometerstand"), v.km.map(|k| tr!("{a} km (Stand {b})", a = group_thousands(k), b = v.km_datum)).unwrap_or_default()),
         (crate::trs!("Notiz"), v.notiz.clone()),
     ];

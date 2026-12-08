@@ -379,7 +379,8 @@ Strg-C (bzw. „⏹ Abbrechen“) beendet nach dem laufenden Teilschritt und pac
 „Andere Marken“ (erst zuhören, nur freie Diagnose-IDs fragen) und sendet kein TP 2.0 und keine
 VW-Codierabfragen; TP-2.0-Schritte eines Auftrags werden übersprungen. Auch der normale Scan
 lässt TP 2.0 bei anderen Marken weg. Beispiel für den ersten Kontakt mit einem Ford:
-[beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml).
+[beispiele/auftrag-ford.toml](beispiele/auftrag-ford.toml). Kurzer Nachtrag für den Polo 6R (etwa
+10 Minuten, ohne `--gruendlich`): [beispiele/auftrag-polo-kurz.toml](beispiele/auftrag-polo-kurz.toml).
 
 ### Virtuelles Auto aus einem Mitschnitt
 

@@ -1,0 +1,129 @@
+# Kurzer Auftrag für den Polo 6R — holt nach, was im Paket vom 06.12.2026 fehlt
+# (der Laptop war unterwegs in den Ruhezustand gegangen). NUR LESEN.
+#
+#   ecu-werkbank paket --auftrag beispiele/auftrag-polo-kurz.toml --notiz "Polo, Nachtrag" --km …
+#
+# Ohne --gruendlich: Scan, Verbauliste, OBD, Softwarestände und Codierung laufen wie
+# immer (wenige Minuten), danach nur die Schritte unten. Ohne Werkstattgerät etwa
+# 10 Minuten; die Hinweise mit dem Werkstattgerät lassen sich mit Enter überspringen.
+# Laptop am Netzteil und Deckel offen lassen.
+#
+# Ausprobieren ohne Auto: ecu-werkbank -t polo6r paket --auftrag beispiele/auftrag-polo-kurz.toml
+
+titel = "Polo 6R, Nachtrag: Kombi, Airbag, Lenkwinkel, TP 2.0, Werkstattgerät (Nockenwelle)"
+
+# --- 1. Was am 06.12. nicht mehr gelaufen ist -------------------------------------
+
+# Gateway: Verbauliste (04A1) und Codierung
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x1F"
+anfragen = ["1A 9F", "22 04 A1", "1A 9A", "22 06 00"]
+notiz = "Gateway: Verbauliste und Codierung"
+
+# Wegfahrsperre (im Kombi): Fehlerspeicher mit der Maske des Werkstattgeräts
+[[schritt]]
+art = "uds-anfrage"
+tx = "0x711"
+rx = "0x77B"
+anfrage = "19 02 AE"
+
+# Kombi: Wegstrecke und die Service-Kanäle
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x714"
+rx = "0x77E"
+kennungen = ["0x2203", "0x2238", "0x2243", "0x2244", "0x2245", "0x2246", "0x2247", "0x04FE"]
+sitzung = "0x03"
+notiz = "Kombi: Wegstrecke und Service"
+
+# Kombi, Airbag, Lenkwinkelsensor: Kennungen, die am 06.12. fehlten
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x714"
+rx = "0x77E"
+von = "0x2200"
+bis = "0x22FF"
+notiz = "Kombi: Bereich 22xx"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x714"
+rx = "0x77E"
+von = "0xF100"
+bis = "0xF1FF"
+notiz = "Kombi: Identifikation"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x715"
+rx = "0x77F"
+von = "0xF100"
+bis = "0xF1FF"
+notiz = "Airbag: Identifikation"
+
+[[schritt]]
+art = "uds-kennungen"
+tx = "0x751"
+rx = "0x7BB"
+von = "0xF100"
+bis = "0xF1FF"
+notiz = "Lenkwinkelsensor: Identifikation"
+
+# TP 2.0: Identifikation und erste Messwertblöcke
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x20"
+anfragen = ["1A 9B", "22 F1 87", "22 F1 89", "22 F1 97", "22 06 00", "22 06 01"]
+notiz = "Bordnetz: Identifikation und Codierung"
+
+[[schritt]]
+art = "tp20-bloecke"
+adresse = "0x20"
+bloecke = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+notiz = "Bordnetz: Messwertblöcke"
+
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x2C"
+anfragen = ["1A 9B", "22 F1 87", "22 06 00"]
+notiz = "Klimaanlage: Identifikation und Codierung"
+
+[[schritt]]
+art = "tp20-bloecke"
+adresse = "0x2C"
+bloecke = [1, 2, 3, 4, 5]
+notiz = "Klimaanlage: Messwertblöcke"
+
+[[schritt]]
+art = "tp20-anfrage"
+adresse = "0x52"
+anfragen = ["1A 9B", "22 F1 87", "22 06 00"]
+notiz = "Radio: Identifikation und Codierung"
+
+# --- 2. Mit dem Werkstattgerät (Y-Kabel) — überspringen mit Enter, wenn keins da ist ---
+# Am wichtigsten ist der erste Hinweis: Er zeigt, unter welchen Kennungen der Motor
+# die Nockenwellen-Lage liefert. Damit lässt sich die Steuerketten-Prüfung auch für
+# diesen Motor (UDS, Fehler P0019) einbauen.
+
+[[schritt]]
+art = "hinweis"
+text = "Motor starten, Leerlauf, warm fahren lassen. Werkstattgerät: Motor (01) → Messwerte. Nacheinander anzeigen: Drehzahl, Kühlmitteltemperatur, Nockenwellenverstellung Ist und Soll (bzw. Nockenwellen-Winkel / Phasenlage), Ansaugkrümmerdruck. Je Wert ein paar Sekunden stehen lassen und notieren, was angezeigt wird. Danach Enter."
+sekunden = 900
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Gateway (19) → Verbauliste anzeigen. Bitte notieren, welche Bus-Namen dort neben den Steuergeräten stehen. Danach Enter."
+sekunden = 600
+
+[[schritt]]
+art = "hinweis"
+text = "Werkstattgerät: Kombi (17) → Anpassung öffnen. Falls nach einem Login gefragt wird: abbrechen und notieren. Sonst die Service-Kanäle anzeigen, NICHT speichern. Danach Werkstattgerät abziehen und Enter."
+sekunden = 600
+
+# --- 3. Motor im Leerlauf: dieselben Werte über OBD zum Vergleich -----------------
+
+[[schritt]]
+art = "obd-live"
+pids = ["0C", "05", "0B", "0E", "06", "07", "3C"]
+sekunden = 30

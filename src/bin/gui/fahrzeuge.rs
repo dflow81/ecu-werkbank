@@ -841,6 +841,9 @@ impl App {
             ui.label("Fahrgestellnr.:");
             ui.add_sized([160.0, 20.0], egui::TextEdit::singleline(&mut self.veh_edit.vin));
             ui.end_row();
+            ui.label(tr!("Motor:"));
+            ui.add_sized([160.0, 20.0], egui::TextEdit::singleline(&mut self.veh_edit.motor).hint_text(tr!("Kennbuchstabe, kommt aus dem Scan")));
+            ui.end_row();
             ui.label(tr!("Hubraum:"));
             let mut h = self.veh_edit.hubraum_l.unwrap_or(0.0);
             if ui.add(egui::DragValue::new(&mut h).speed(0.1).range(0.0..=8.0).suffix(" l")).on_hover_text(tr!("für die Luftmassen-Plausibilität im Gemisch-Assistenten (0 = unbekannt)")).changed() {
