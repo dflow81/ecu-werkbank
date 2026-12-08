@@ -4,9 +4,9 @@ die Helfer (h1, p, bild, tabelle …) kommen von dort."""
 # ---------------------------------------------------------------- Titelseite
 story += [Spacer(1, 60 * mm), Paragraph("ECUWerkbank", S["titel"]), Spacer(1, 6 * mm),
           Paragraph("Handbuch", S["unter"]), Spacer(1, 3 * mm),
-          Paragraph("Diagnose &amp; Codierung für deutsche Autos — unter Linux", S["unter"]),
+          Paragraph("Diagnose &amp; Codierung für deutsche Autos — unter Linux, Windows und macOS", S["unter"]),
           Spacer(1, 70 * mm),
-          Paragraph(f"Version {VERSION} · Stand {STAND} · geprüft an einem Golf 6 (2010, 1.4 TSI)", S["unter"]),
+          Paragraph(f"Version {VERSION} · Stand {STAND} · geprüft an Golf 6 (2010) und Polo 6R (2013)", S["unter"]),
           PageBreak()]
 
 # ---------------------------------------------------------------- Inhalt
@@ -45,9 +45,10 @@ kasten("Lesen ist immer sicher",
 # ---------------------------------------------------------------- 2
 h1("2  Was du brauchst")
 tabelle(["Teil", "Hinweis"], [
-    ["Laptop mit Linux", "Getestet mit Linux Mint. Ein Kernel mit SocketCAN (Standard)."],
-    ["CAN-Adapter", "Jeder SocketCAN-Adapter, z. B. DSD TECH SH-C31x, CANable, candleLight, PCAN. "
-                    "Er erscheint als <b>can0</b>."],
+    ["Laptop", "<b>Linux</b> (getestet mit Linux Mint), <b>Windows</b> oder <b>macOS</b>."],
+    ["CAN-Adapter", "Linux: jeder SocketCAN-Adapter, z. B. DSD TECH SH-C31x, CANable, candleLight, PCAN. "
+                    "Windows und macOS: Adapter mit <b>candleLight-Firmware</b> (z. B. DSD TECH SH-C31x, CANable 2.0), "
+                    "oben „USB-CAN (candleLight)“. Er heißt überall <b>can0</b>."],
     ["OBD-Kabel", "Pin 6 = CAN-High, Pin 14 = CAN-Low, Pin 5 = Masse."],
     ["Fahrzeug", "VW, Audi, Seat, Škoda mit CAN-Diagnose (etwa ab 2004)."],
 ], [40, 130])
@@ -61,8 +62,8 @@ tabelle(["Funktion", "CAN-Adapter", "ELM327"], [
     ["TP 2.0: Messwertblöcke, Favoriten, Motor-Checks, Grundeinstellung", "ja", "nein"],
     ["CAN-Mitschnitt, Auto-Erkennung", "ja", "nein"],
 ], [100, 30, 40])
-klein("Am Golf 6 geprüft ist nur der CAN-Adapter. Der ELM327-Teil ist noch nicht an echter Hardware getestet.")
-h2("Weitere Anschlüsse (neu in 1.0, noch nicht am Auto geprüft)")
+klein("Beide Adapter sind am Golf 6 geprüft, der ELM327 nur lesend.")
+h2("Weitere Anschlüsse")
 p("<b>Ältere Steuergeräte hinter dem Gateway</b> (z. B. ABS und Lenkhilfe im Polo 6R) hängen an einer "
   "K-Leitung, die das Gateway über CAN durchreicht. Das erkennt ECUWerkbank beim Scan von selbst — "
   "dafür reicht der normale CAN-Adapter (am Polo 6R geprüft).")
@@ -83,7 +84,7 @@ p("Mehrere Adapter dürfen gleichzeitig stecken, auch über einen <b>USB-Hub</b>
 liste(
     "<b>🔎</b> neben der Verbindungsart sucht gleichzeitig über alle CAN-Adapter und über jede Netzwerkkarte nach "
     "einem DoIP-Gateway — nur lesend — und stellt die Verbindungsart selbst ein. Antworten beide, wird DoIP genommen.",
-    "Ist <b>SocketCAN</b> oder <b>DoIP</b> gewählt, macht die Fahrzeug-Erkennung das beim Start und nach dem "
+    "Ist ein <b>CAN-Adapter</b> oder <b>DoIP</b> gewählt, macht die Fahrzeug-Erkennung das beim Start und nach dem "
     "Einstecken von selbst — auch wenn der CAN-Adapter nach dem Umstecken <b>can1</b> statt can0 heißt.",
     "Das Fenster <b>🔌 Verbindung</b> listet alle <b>angesteckten Adapter</b> mit Ampel: CAN-Schnittstellen, "
     "serielle Adapter (FTDI/KKL, ELM327 — mit festem Namen unter <font face='DV-M'>/dev/serial/by-id</font>) und "
@@ -93,7 +94,11 @@ klein("Für DoIP braucht der USB-Ethernet-Adapter eine Adresse: in den Netzwerke
       "„Nur Link-Local“ wählen (ohne sudo). Im Terminal: <font face='DV-M'>ecu-werkbank erkennen</font>, "
       "<font face='DV-M'>ecu-werkbank adapter</font>, oder bei jedem Befehl <font face='DV-M'>-t auto</font>.")
 h2("Installieren")
-p("Im Projektordner einmal bauen und für deinen Benutzer installieren (ohne sudo):")
+p("Am einfachsten: das fertige Paket von <b>GitHub → Releases</b> laden (github.com/dflow81/ecu-werkbank). "
+  "Linux: .deb oder AppImage. Windows: ZIP entpacken und <b>ecu-werkbank-gui.exe</b> starten. macOS: ZIP entpacken, "
+  "beim ersten Start Rechtsklick → „Öffnen“. Neue Versionen meldet das Programm danach selbst: oben erscheint eine "
+  "Leiste mit <b>„⬇ Jetzt aktualisieren“</b> (die Datei wird vor dem Einspielen geprüft).")
+p("Oder unter Linux selbst bauen und für deinen Benutzer installieren (ohne sudo):")
 code("cargo build --release", "./packaging/install.sh")
 p("Danach steht <b>ECUWerkbank</b> im Startmenü. Optional richtet <font face='DV-M'>./packaging/install.sh --can</font> "
   "den Adapter so ein, dass er beim Einstecken automatisch bereit ist (fragt einmal nach dem Passwort).")
@@ -106,6 +111,8 @@ schritte(
     "Wenn du <font face='DV-M'>install.sh --can</font> nicht genutzt hast, den Adapter einschalten:",
 )
 code("sudo ip link set can0 type can bitrate 500000", "sudo ip link set can0 up")
+klein("Unter Windows und macOS entfällt das: ECUWerkbank schaltet den Adapter selbst ein (500 kbit/s). "
+      "Windows: Erkennt Windows den Adapter nicht, einmal mit dem Programm Zadig den Treiber „WinUSB“ zuweisen.")
 p("In der GUI oben auf <b>Verbindung</b> klicken. Der Verbindungs-Assistent prüft Adapter, Bitrate und ob ein "
   "Steuergerät antwortet, und sagt dir, was zu tun ist. Darunter stehen alle angesteckten Adapter mit Ampel "
   "(Kapitel 2).")
@@ -162,7 +169,7 @@ h2("Auto automatisch erkennen")
 p("Oben neben der Adapter-Anzeige steht „kein Auto“. Steckst du den Adapter ans Auto und schaltest die Zündung "
   "ein, erscheint nach ein paar Sekunden ein Auto-Symbol mit dem Fahrzeug, und ECUWerkbank wählt es selbst aus. Gefragt wird "
   "nur lesend und nur, wenn gerade nichts anderes läuft. Ein Klick auf die Anzeige schaltet die Erkennung aus "
-  "oder wieder an. Bei SocketCAN und DoIP stellt sie auch die Verbindungsart selbst um (Kapitel 2).")
+  "oder wieder an. Bei CAN-Adapter und DoIP stellt sie auch die Verbindungsart selbst um (Kapitel 2).")
 
 # ---------------------------------------------------------------- 6
 h1("6  Fehler lesen")

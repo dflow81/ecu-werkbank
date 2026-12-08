@@ -4,9 +4,9 @@ the helpers (h1, p, bild, tabelle …) come from there. Pictures from bilder-en/
 # ---------------------------------------------------------------- Title page
 story += [Spacer(1, 60 * mm), Paragraph("ECUWerkbank", S["titel"]), Spacer(1, 6 * mm),
           Paragraph("Manual", S["unter"]), Spacer(1, 3 * mm),
-          Paragraph("Diagnostics &amp; coding for German cars — on Linux", S["unter"]),
+          Paragraph("Diagnostics &amp; coding for German cars — on Linux, Windows and macOS", S["unter"]),
           Spacer(1, 70 * mm),
-          Paragraph(f"Version {VERSION} · as of {STAND} · tested on a Golf 6 (2010, 1.4 TSI)", S["unter"]),
+          Paragraph(f"Version {VERSION} · as of {STAND} · tested on a Golf 6 (2010) and Polo 6R (2013)", S["unter"]),
           PageBreak()]
 
 # ---------------------------------------------------------------- Contents
@@ -47,9 +47,10 @@ p("Language note: the program is available in German and English. Command names 
 # ---------------------------------------------------------------- 2
 h1("2  What you need")
 tabelle(["Part", "Note"], [
-    ["Laptop with Linux", "Tested with Linux Mint. A kernel with SocketCAN (standard)."],
-    ["CAN adapter", "Any SocketCAN adapter, e.g. DSD TECH SH-C31x, CANable, candleLight, PCAN. "
-                    "It appears as <b>can0</b>."],
+    ["Laptop", "<b>Linux</b> (tested with Linux Mint), <b>Windows</b> or <b>macOS</b>."],
+    ["CAN adapter", "Linux: any SocketCAN adapter, e.g. DSD TECH SH-C31x, CANable, candleLight, PCAN. "
+                    "Windows and macOS: adapter with <b>candleLight firmware</b> (e.g. DSD TECH SH-C31x, CANable 2.0), "
+                    "top: “USB CAN (candleLight)”. It is called <b>can0</b> everywhere."],
     ["OBD cable", "Pin 6 = CAN high, pin 14 = CAN low, pin 5 = ground."],
     ["Vehicle", "VW, Audi, Seat, Škoda with CAN diagnostics (from about 2004)."],
 ], [40, 130])
@@ -86,7 +87,7 @@ p("Several adapters may be plugged in at the same time, also via a <b>USB hub</b
 liste(
     "<b>🔎</b> next to the connection type searches all CAN adapters and every network card for a DoIP gateway at "
     "the same time — read-only — and sets the connection type itself. If both answer, DoIP is used.",
-    "With <b>SocketCAN</b> or <b>DoIP</b> selected, vehicle detection does this by itself at start-up and after "
+    "With a <b>CAN adapter</b> or <b>DoIP</b> selected, vehicle detection does this by itself at start-up and after "
     "plugging in — also when the CAN adapter is called <b>can1</b> instead of can0 after replugging.",
     "The <b>🔌 Connection</b> window lists all <b>connected adapters</b> with a traffic light: CAN interfaces, serial "
     "adapters (FTDI/KKL, ELM327 — with a fixed name under <font face='DV-M'>/dev/serial/by-id</font>) and network "
@@ -96,7 +97,11 @@ klein("For DoIP the USB Ethernet adapter needs an address: choose “Link-Local 
       "settings (no sudo). In the terminal: <font face='DV-M'>ecu-werkbank erkennen</font>, "
       "<font face='DV-M'>ecu-werkbank adapter</font>, or <font face='DV-M'>-t auto</font> with any command.")
 h2("Installing")
-p("Build once in the project folder and install for your user (no sudo):")
+p("Easiest: download the ready-made package from <b>GitHub → Releases</b> (github.com/dflow81/ecu-werkbank). "
+  "Linux: .deb or AppImage. Windows: unpack the ZIP and start <b>ecu-werkbank-gui.exe</b>. macOS: unpack the ZIP, "
+  "on first start right-click → “Open”. After that the program reports new versions itself: a bar with "
+  "<b>“⬇ Update now”</b> appears at the top (the file is checked before it is installed).")
+p("Or on Linux build it yourself and install for your user (no sudo):")
 code("cargo build --release", "./packaging/install.sh")
 p("After that <b>ECUWerkbank</b> is in the start menu. Optionally <font face='DV-M'>./packaging/install.sh --can</font> "
   "sets up the adapter so that it is ready automatically when plugged in (asks for the password once).")
@@ -109,6 +114,8 @@ schritte(
     "If you did not use <font face='DV-M'>install.sh --can</font>, switch the adapter on:",
 )
 code("sudo ip link set can0 type can bitrate 500000", "sudo ip link set can0 up")
+klein("On Windows and macOS this is not needed: ECUWerkbank switches the adapter on itself (500 kbit/s). "
+      "Windows: if Windows does not recognise the adapter, assign the “WinUSB” driver once with the Zadig program.")
 p("In the GUI click <b>Connection</b> at the top. The connection assistant checks adapter, bitrate and whether a "
   "control unit answers, and tells you what to do. Below, all connected adapters are listed with a traffic light "
   "(chapter 2).")
@@ -165,7 +172,7 @@ h2("Detect the car automatically")
 p("At the top next to the adapter display it says “no car”. When you plug the adapter into the car and switch on "
   "the ignition, a car symbol with the vehicle appears after a few seconds, and ECUWerkbank selects it by itself. "
   "It only asks read-only and only when nothing else is running. A click on the display switches detection off "
-  "or on again. With SocketCAN and DoIP it also switches the connection type itself (chapter 2).")
+  "or on again. With a CAN adapter and DoIP it also switches the connection type itself (chapter 2).")
 
 # ---------------------------------------------------------------- 6
 h1("6  Reading faults")

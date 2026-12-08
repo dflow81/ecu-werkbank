@@ -46,10 +46,12 @@ HIER = Path(__file__).resolve().parent
 EN = "--en" in sys.argv[1:]
 BILDER = HIER / ("bilder-en" if EN else "bilder")
 AUSGABE = HIER / ("ecu-werkbank-Manual.pdf" if EN else "ecu-werkbank-Handbuch.pdf")
-STAND = "02.12.2026"
+# Stand = Bautag, Version aus Cargo.toml — so veralten beide nicht
+import datetime, tomllib
+STAND = datetime.date.today().strftime("%d.%m.%Y")
 # Ausschnitt (oben, unten in Pixeln) aus dem Bild grundeinstellung.png: Abschnitt „Grundeinstellung“
 GRUND_AUSSCHNITT = (306, 462)
-VERSION = "1.3.2"
+VERSION = tomllib.loads((HIER.parent.parent / "Cargo.toml").read_text())["package"]["version"]
 
 FONTS = Path("/usr/share/fonts/truetype/dejavu")
 pdfmetrics.registerFont(TTFont("DV", str(FONTS / "DejaVuSans.ttf")))

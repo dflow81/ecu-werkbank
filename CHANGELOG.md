@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.6.0 — 08.12.2026
 
 ### Neu
 - **14 weitere genormte OBD-Werte** mit Formel statt „?“: Katalysatortemperatur, Lambda-Sollwert,
@@ -22,6 +22,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   u. a. bei der Wegfahrsperre).
 - **Meldungen** sagen „CAN-Adapter“ statt „SocketCAN“ (unter Windows/macOS heißt der Zugang USB-CAN);
   Berichte nennen die Verbindung dort „USB-CAN (candleLight) (can0)“.
+- **Handbuch** auf dem Stand: Windows und macOS mit USB-CAN, fertige Pakete und Updates unter
+  „Installieren“; Version und Stand kommen beim Bauen aus Cargo.toml bzw. dem Datum.
 - **Identifikations-Kennungen** (Teilenummer, Software-Version, FAZIT …) jetzt auch auf Englisch.
 - **Tests** arbeiten nie mehr im echten Datenordner (einige öffneten die Fahrzeug-Datenbank des
   Nutzers), und ein abgestürzter Test reißt keine anderen mehr mit.

@@ -1,6 +1,6 @@
 [package]
 name = "ecu-werkbank"
-version = "1.5.1"
+version = "1.6.0"
 edition = "2021"
 description = "ECUWerkbank: open diagnostic and coding workbench for German cars (UDS, TP 2.0, OBD-II)"
 authors = ["dflow81"]
