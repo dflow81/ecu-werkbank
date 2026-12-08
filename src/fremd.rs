@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn demo_findet_obd_steuergeraete() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let (r, s) = scan(&Backend::Demo, &LabelDb::default(), |_| {}).unwrap();
         assert!(s.nur_obd);
@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn neunundzwanzig_bit_in_der_simulation() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let (t, r) = paar_29(0x10);
         assert_eq!((t, r), (0x18DA_10F1, 0x18DA_F110));

@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn create_resolve_rename() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("ecu-werkbank-veh-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &d);
         // Ohne VIN: vorläufig Ordner nach Kennzeichen

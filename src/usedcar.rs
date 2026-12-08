@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn demo_clean_and_manipulated() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let db = LabelDb::default();
         crate::sim::reset();
         let ok = run(&Backend::Demo, &db, |_| {}).unwrap();

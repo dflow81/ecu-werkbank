@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn reparaturfall_nach_neustart_fortsetzen() {
         use ecu_werkbank::reparaturfall;
-        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = testumgebung();
         ecu_werkbank::sim::reset();
         let wurzel = std::env::temp_dir().join(format!("vag-gui-fall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&wurzel);
@@ -578,14 +578,29 @@ mod tests {
         neu.poll_repair(&ctx);
         assert!(neu.rp_before.is_none());
 
-        std::env::remove_var("VAG_DATA_DIR");
-        std::env::remove_var("XDG_CONFIG_HOME");
+        grundordner_setzen();
         let _ = std::fs::remove_dir_all(&wurzel);
         ecu_werkbank::sim::reset();
     }
 
     /// Simulator, Adapter-Sperre und Umgebungsvariablen sind prozessweit.
     static SIM_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Datenordner und Konfiguration auf einen eigenen Testordner — nie die echten
+    /// Ordner des Nutzers (dort liegt seine Fahrzeug-Datenbank).
+    fn grundordner_setzen() {
+        let w = std::env::temp_dir().join(format!("vag-gui-test-{}", std::process::id()));
+        std::env::set_var("VAG_DATA_DIR", w.join("daten"));
+        std::env::set_var("XDG_CONFIG_HOME", w.join("config"));
+    }
+
+    /// Jeder Test, der Daten, Simulator oder Adapter anfasst: Sperre nehmen und
+    /// den Testordner setzen (der Test darf danach einen eigenen setzen).
+    fn testumgebung() -> std::sync::MutexGuard<'static, ()> {
+        let g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        grundordner_setzen();
+        g
+    }
 
     /// Reparatur-Auftrag der GUI abwarten und auswerten (wie je Bild).
     fn rp_abwarten(app: &mut App, ctx: &egui::Context) {
@@ -616,7 +631,7 @@ mod tests {
     /// Vorher-Stand, Wechsel verwirft, Bericht, Speicherfehler, „ohne VIN“ einmalig.
     #[test]
     fn reparatur_ablauf_mit_simulator() {
-        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = testumgebung();
         ecu_werkbank::sim::reset();
         let wurzel = std::env::temp_dir().join(format!("vag-gui-rep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&wurzel);
@@ -746,8 +761,7 @@ mod tests {
         assert!(app.rp_before.is_none(), "{}", app.status);
         assert!(app.status.contains("keinordner"), "{}", app.status);
 
-        std::env::remove_var("VAG_DATA_DIR");
-        std::env::remove_var("XDG_CONFIG_HOME");
+        grundordner_setzen();
         let _ = std::fs::remove_dir_all(&wurzel);
         ecu_werkbank::sim::reset();
     }
@@ -755,7 +769,7 @@ mod tests {
     /// Historie: „Offene erneut prüfen“ ergänzt den gespeicherten Scan — nur am selben Auto.
     #[test]
     fn offene_steuergeraete_nachholen() {
-        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = testumgebung();
         ecu_werkbank::sim::reset();
         let wurzel = std::env::temp_dir().join(format!("vag-gui-nach-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&wurzel);
@@ -786,8 +800,7 @@ mod tests {
         assert_eq!(neu.offen(), 0, "{}", app.status);
         assert_eq!(neu.nachgeholt.len(), 1);
         assert!(app.pdf_last.as_ref().is_some_and(|p| p.exists()), "{}", app.status);
-        std::env::remove_var("VAG_DATA_DIR");
-        std::env::remove_var("XDG_CONFIG_HOME");
+        grundordner_setzen();
         let _ = std::fs::remove_dir_all(&wurzel);
         ecu_werkbank::sim::reset();
     }
@@ -795,6 +808,7 @@ mod tests {
     /// Scope: Ereignis markieren, Aufzeichnung mit Markern laden, zwei Fahrten am Ereignis vergleichen.
     #[test]
     fn ereignisse_und_fahrtvergleich() {
+        let _g = testumgebung();
         use ecu_werkbank::csvlog::{CsvLog, EREIGNIS};
         let wurzel = std::env::temp_dir().join(format!("vag-gui-ereignis-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&wurzel);
@@ -839,7 +853,7 @@ mod tests {
     #[test]
     fn sicherung_ansehen_und_ein_fahrzeug_einspielen() {
         use ecu_werkbank::datensicherung as ds;
-        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = testumgebung();
         let wurzel = std::env::temp_dir().join(format!("vag-gui-ds-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&wurzel);
         let daten = wurzel.join("daten");
@@ -878,12 +892,13 @@ mod tests {
         }
         assert!(app.ds_inhalt.is_none());
         assert!(app.status.contains("nicht gelesen"), "{}", app.status);
-        std::env::remove_var("VAG_DATA_DIR");
+        grundordner_setzen();
         let _ = std::fs::remove_dir_all(&wurzel);
     }
 
     #[test]
     fn anonym_fenster() {
+        let _g = testumgebung();
         let ctx = egui::Context::default();
         let mut app = App::new();
         let b = ecu_werkbank::anonym::Bekannt { kennzeichen: vec!["M AB 123".into()], ..Default::default() };
@@ -897,7 +912,7 @@ mod tests {
     #[test]
     fn wartender_schreibauftrag_sendet_nach_wechsel_nichts() {
         use ecu_werkbank::{bussperre as bs, sim};
-        let _g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = testumgebung();
         sim::reset();
         let be = Backend::Demo;
         let stand = std::sync::Arc::new(AtomicU64::new(1));

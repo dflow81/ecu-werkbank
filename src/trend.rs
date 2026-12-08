@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn store_and_load() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("vag-trend-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &d);
         add("WVW", Some(1000), &[("Ruhespannung".into(), 12.6, "V".into())]).unwrap();

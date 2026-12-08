@@ -504,7 +504,7 @@ Kein Fehlercode gefunden.\r
 
     #[test]
     fn latin1_und_import() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-vcds-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         // Latin-1 wie in alten Protokollen

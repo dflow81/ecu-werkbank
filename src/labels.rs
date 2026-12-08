@@ -283,7 +283,13 @@ pub fn nutzer_dir() -> std::path::PathBuf {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"));
+        .unwrap_or_else(|| {
+            // Tests nie im echten Konfigurationsordner des Nutzers
+            if cfg!(test) {
+                return std::env::temp_dir().join(format!("ecuwb-test-{}", std::process::id())).join("config");
+            }
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config")
+        });
     crate::history::programmordner(&base).join("labels")
 }
 

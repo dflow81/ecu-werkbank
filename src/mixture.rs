@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn demo_vacuum_leak() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::sim::{set_fehlerbild, set_muster, Fehlerbild, Param};
         set_fehlerbild(Fehlerbild::Falschluft);
         let tp = crate::sim::DemoUds::new(crate::obd::DEFAULT_TX);

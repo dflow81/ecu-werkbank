@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn clear_and_report_on_demo() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let be = Backend::Demo;
         let db = crate::labels::LabelDb::default();
         crate::sim::reset();

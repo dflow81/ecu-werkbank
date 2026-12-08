@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn namen_speichern() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-kt-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         let g = crate::anpassung::Geraet { name: "Kombi".into(), tx: 0x714, rx: 0x77E, kennungen: Default::default(), tp20: None, teil: String::new() };

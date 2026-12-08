@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn sichern_aufraeumen_zurueckspielen() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let wurzel = std::env::temp_dir().join(format!("vag-ds-{}", std::process::id()));
         let daten = wurzel.join("daten");
         let ziel = wurzel.join("stick");

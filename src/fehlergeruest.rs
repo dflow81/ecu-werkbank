@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn geruest_und_uebernehmen() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-fg-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         crate::fehlertexte::setzen("B1000", "schon da").unwrap();
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn lesen_in_der_simulation() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let db = LabelDb::load_dir(std::path::Path::new("/nonexistent")).unwrap();
         let g = lesen(&Backend::Demo, &db, |_| {}).unwrap();
         assert!(!g.is_empty());

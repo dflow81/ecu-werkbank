@@ -13,6 +13,12 @@ pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("VAG_DATA_DIR") {
         return PathBuf::from(d);
     }
+    // Tests ohne eigenen Ordner landen nie im echten Datenordner des Nutzers
+    // (sie würden dort die Fahrzeug-Datenbank öffnen und sich mit einer laufenden
+    // Oberfläche in die Quere kommen).
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("ecuwb-test-{}", std::process::id())).join("ecu-werkbank");
+    }
     // Windows: %APPDATA%\ecu-werkbank
     #[cfg(windows)]
     if let Ok(d) = std::env::var("APPDATA") {
@@ -677,7 +683,7 @@ mod tests {
 
     #[test]
     fn save_list_roundtrip() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("ecu-werkbank-hist-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         let a = scan(100, &["P0300"]);

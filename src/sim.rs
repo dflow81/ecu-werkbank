@@ -1668,7 +1668,7 @@ mod tests {
 
     #[test]
     fn golf6_wie_echter_scan() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_modell(Modell::Golf6);
         let r = crate::report::scan_voll(&crate::transport::Backend::Demo, &crate::labels::LabelDb::default(), true, |_| {});
         let gw = crate::kwp::gateway_verbauliste(&crate::transport::Backend::Demo);
@@ -1855,7 +1855,7 @@ mod tests {
 
     #[test]
     fn golf6_motor_nach_obd_kurz_gesperrt() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_modell(Modell::Golf6);
         let be = crate::transport::Backend::Demo;
         // wie am 29.10.2026: OBD-Abfrage, danach lehnt der Motor TP 2.0 ~3 s ab

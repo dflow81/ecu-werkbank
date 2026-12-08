@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn demo_regler_holds_and_releases() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_muster(crate::sim::Param::Geschwindigkeit, Some(Muster::Halten(0.0)));
         let mut r = Regler::start(&Backend::Demo, demo_stellfunktion()).unwrap();
         let mut last = None;

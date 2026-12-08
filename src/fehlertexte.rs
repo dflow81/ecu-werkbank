@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn eigene_texte_setzen_und_loeschen() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-ft-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         setzen(" 01627 ", "Einparkhilfe: Sensor hinten").unwrap();

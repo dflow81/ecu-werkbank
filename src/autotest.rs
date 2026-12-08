@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn testlauf_demo() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let s = run(&Backend::Demo, &LabelDb::default(), None, |_| {});
         let t = to_text(&s, "Demo");

@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn add_and_find() {
-        let _g = crate::history::TEST_LOCK.lock().unwrap();
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("vag-wissen-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &d);
         hinzufuegen(Eintrag { modell: "Golf 6 TSI".into(), code: "16684".into(), text: "oft Zündspule".into(), datum: String::new() }).unwrap();

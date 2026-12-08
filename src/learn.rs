@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn learns_from_demo_action_log() {
-        let _g = crate::sim::TEST_LOCK.lock().unwrap();
+        let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let action = crate::canlog::demo_log_aktion();
         let plain = crate::canlog::demo_log();
         let v = lernen(&action, Some(&plain));
