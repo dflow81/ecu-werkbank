@@ -25,8 +25,8 @@ struct Cli {
     /// CAN-Interface (z. B. can0; unter Linux auch vcan0)
     #[arg(short, long, default_value = "can0")]
     iface: String,
-    /// Transport: socketcan | elm327 (seriell USB/BT) | wifi (ELM327 TCP) | doip (Ethernet) |
-    /// auto (CAN oder DoIP selbst erkennen) | demo (ohne Adapter) | golf6 |
+    /// Transport: socketcan (CAN-Adapter; unter Windows/macOS USB-CAN candleLight) | elm327 (seriell USB/BT) |
+    /// wifi (ELM327 TCP) | doip (Ethernet) | auto (CAN oder DoIP selbst erkennen) | demo (ohne Adapter) | golf6 | polo6r |
     /// aufnahme:<Mitschnitt, Paketordner, ZIP oder Aufnahme-Datei> (antwortet wie das aufgenommene Auto)
     #[arg(short, long, default_value = ecu_werkbank::transport::STANDARD_TRANSPORT)]
     transport: String,

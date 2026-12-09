@@ -2,6 +2,21 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Behoben
+- **Aufnahmen anonymisieren alle Fahrgestellnummern:** Enthielt eine Aufnahme mehrere (z. B. Paket
+  plus Simulationslauf), blieb bisher eine echte stehen. Betroffen war die eingebaute
+  Polo-Simulation (`-t polo6r`) in 1.6.0; dort ist die Nummer jetzt ersetzt.
+- **Nachgespielte Pakete anderer Marken bleiben bei ihrer Marke:** Die anonyme Fahrgestellnummer
+  behält die Herstellerkennung (z. B. `WF0…` für Ford). Bisher wurde jede Aufnahme zu einem VW,
+  und ein Ford-Paket lief ohne Auto mit TP 2.0 und VW-Codierung nach.
+- **Hilfe zu `--transport`:** `polo6r` fehlt nicht mehr; `socketcan` meint unter Windows/macOS den
+  USB-CAN-Adapter.
+
+### Neu
+- **OBD-Wert 01** (Status seit Löschen) im Klartext statt „?“: MIL, Anzahl Fehler, Readiness.
+
 ## 1.6.0 — 08.12.2026
 
 ### Neu

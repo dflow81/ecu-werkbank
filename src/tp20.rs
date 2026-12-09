@@ -9,6 +9,8 @@
 //! documentation (see README sources). Parts marked "gesichert" are well
 //! established; parts marked "TODO(verify)" must be confirmed against a real
 //! handshake on your vehicle (`candump -L can0` while a channel is opened).
+//! Der Kanalaufbau (Setup-Antwort, IDs, Kanalparameter) ist an Golf 6 und
+//! Polo 6R mit eigenen Mitschnitten bestätigt.
 //!
 //! Documented example handshake (engine, address 0x01):
 //! ```text
@@ -276,7 +278,8 @@ impl<I: CanIo> Tp20<I> {
 
         // Response: bytes 2-3 = ID the ECU transmits on, bytes 4-5 = ID the
         // tester must transmit on (per documented example: 0x300 / 0x740).
-        // TODO(verify) against your own capture.
+        // Geprüft am Mitschnitt Polo 6R (06.12.2026): Gateway 0x1F antwortet
+        // 21F#00D000032E0301, danach sendet der Tester auf 0x32E, das Gateway auf 0x300.
         // Ab jetzt läuft die Verbindung: Steuergeräte hinter dem Gateway
         // brauchen für die Parameter länger als für die Setup-Antwort.
         io.set_timeout(Duration::from_millis(1000))?;

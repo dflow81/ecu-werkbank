@@ -288,7 +288,8 @@ pub fn parse_test_records(r: &[u8]) -> Vec<TestResult> {
 }
 
 /// Einheit und Skalierung (SAE J1979, Tabelle „Unit and Scaling ID“) — häufige
-/// Einträge; unbekannte werden roh angezeigt. TODO(verify) seltene IDs.
+/// Einträge; unbekannte werden roh angezeigt. Am Polo 6R (06.12.2026) kamen 0x05,
+/// 0x06, 0x14, 0x24 und 0x8B mit plausiblen Werten. TODO(verify) seltene IDs.
 pub fn uas_scaling(id: u8) -> (f64, f64, &'static str, bool) {
     match id {
         0x01 => (1.0, 0.0, "", false),
@@ -472,6 +473,11 @@ pub fn pid_info(pid: u8) -> Option<(&'static str, &'static str)> {
 pub fn pid_text(pid: u8, d: &[u8]) -> Option<(&'static str, String)> {
     let a = *d.first()?;
     Some(match pid {
+        0x01 => {
+            let r = parse_readiness([a, *d.get(1)?, *d.get(2)?, *d.get(3)?]);
+            let t = crate::tr!("MIL {a}, {b} Fehler, Readiness {c}", a = if r.mil { crate::trs!("an") } else { crate::trs!("aus") }, b = r.dtc_count, c = if r.all_complete() { crate::trs!("fertig") } else { crate::trs!("unvollständig") });
+            (crate::trn!("Status seit Löschen"), t)
+        }
         0x03 => {
             let art = |x: u8| match x {
                 0 => "—",
@@ -605,6 +611,17 @@ pub fn parse_readiness(d: [u8; 4]) -> Readiness {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pid_01_als_text() {
+        // Polo 6R, 06.12.2026: MIL aus, keine Fehler, Readiness noch nicht ganz fertig
+        let (name, t) = pid_text(0x01, &[0x00, 0x07, 0x65, 0x00]).unwrap();
+        assert_eq!(name, "Status seit Löschen");
+        assert!(t.contains("MIL aus") && t.contains("0 Fehler"), "{t}");
+        let (_, t) = pid_text(0x01, &[0x83, 0x07, 0x00, 0x00]).unwrap();
+        assert!(t.contains("MIL an") && t.contains("3 Fehler"), "{t}");
+        assert!(pid_text(0x01, &[0x00, 0x07]).is_none(), "zu kurz");
+    }
+
 
     /// Werte aus dem Diagnose-Paket des Polo 6R (06.12.2026, Motor im Leerlauf).
     #[test]

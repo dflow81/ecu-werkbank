@@ -33,8 +33,19 @@ const KOPF: &str = "# ECUWerkbank Aufnahme-Fahrzeug v1";
 const STANDARD_AB: usize = 3;
 /// Eine physische UDS-Anfrage ohne Antwort gilt nach dieser Zeit als verfallen.
 const OFFEN_MAX_S: f64 = 2.0;
-/// Fahrgestellnummer in der anonymen Textform.
+/// Fahrgestellnummer in der anonymen Textform (für VW; andere Marken behalten ihre
+/// Herstellerkennung, siehe [`anonym_vin`]).
 pub const ANONYM_VIN: &str = "WVWZZZ6RZXY000000";
+
+/// Anonyme Fahrgestellnummer: Die Herstellerkennung (die ersten drei Zeichen) bleibt,
+/// damit die Marke erkannt wird — sonst spielt etwa ein Ford-Paket als VW nach. Der
+/// Rest kommt aus [`ANONYM_VIN`].
+pub fn anonym_vin(echt: &str) -> String {
+    match echt.get(..3) {
+        Some(wmi) if echt.len() == 17 && wmi.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{wmi}{}", &ANONYM_VIN[3..]),
+        _ => ANONYM_VIN.to_string(),
+    }
+}
 
 /// Antworten eines Steuergeräts.
 #[derive(Debug, Default, Clone)]
@@ -224,30 +235,55 @@ impl Fahrzeug {
     }
 
     fn vin_suchen(&self) -> Option<String> {
+        self.alle_vins().into_iter().next()
+    }
+
+    /// Alle Fahrgestellnummern in den Antworten (UDS 22 F1 90, OBD 09 02, KWP 1A 90),
+    /// in dieser Reihenfolge und ohne doppelte. Eine Aufnahme aus mehreren Quellen kann
+    /// mehrere enthalten — beim Anonymisieren müssen alle weg.
+    fn alle_vins(&self) -> Vec<String> {
         let gueltig = |b: &[u8]| -> Option<String> {
             let s = std::str::from_utf8(b).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
             (s.len() == 17 && s.chars().all(|c| c.is_ascii_alphanumeric())).then(|| s.to_string())
         };
-        for u in self.uds.values() {
-            for ((_, req), saetze) in &u.g.antworten {
-                if req == &[0x22, 0xF1, 0x90] {
-                    if let Some(v) = saetze.iter().filter_map(|s| s.first()).find_map(|r| r.get(3..).and_then(gueltig)) {
-                        return Some(v);
+        let mut v: Vec<String> = Vec::new();
+        let mut dazu = |saetze: &Vec<Vec<Vec<u8>>>, ab: usize| {
+            for r in saetze.iter().flatten() {
+                if let Some(n) = r.get(ab..).and_then(gueltig) {
+                    if !v.contains(&n) {
+                        v.push(n);
+                    }
+                }
+            }
+        };
+        for (anfrage, ab) in [(&[0x22u8, 0xF1, 0x90][..], 3), (&[0x09, 0x02][..], 3)] {
+            for u in self.uds.values() {
+                for ((_, req), saetze) in &u.g.antworten {
+                    if req == anfrage {
+                        dazu(saetze, ab);
                     }
                 }
             }
         }
-        // OBD 09 02
-        for u in self.uds.values() {
-            for ((_, req), saetze) in &u.g.antworten {
-                if req == &[0x09, 0x02] {
-                    if let Some(v) = saetze.iter().filter_map(|s| s.first()).find_map(|r| r.get(3..).and_then(gueltig)) {
-                        return Some(v);
-                    }
+        for g in self.kwp.values() {
+            for ((_, req), saetze) in &g.antworten {
+                if req == &[0x1A, 0x90] {
+                    dazu(saetze, 2);
                 }
             }
         }
-        None
+        v
+    }
+
+    /// Paare (echt → anonym) für alle Fahrgestellnummern der Aufnahme.
+    fn vin_ersatz(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut alle = self.alle_vins();
+        if let Some(v) = &self.vin {
+            if !alle.contains(v) {
+                alle.insert(0, v.clone());
+            }
+        }
+        alle.iter().map(|v| (v.as_bytes().to_vec(), anonym_vin(v).into_bytes())).filter(|(a, n)| a != n && a.len() == n.len()).collect()
     }
 
     /// Einen Mitschnitt (candump -L oder Bildschirmformat) einlesen.
@@ -446,15 +482,18 @@ impl Fahrzeug {
         }
     }
 
-    /// Fahrgestellnummer in allen Antworten durch [`ANONYM_VIN`] ersetzen. Die
+    /// Alle Fahrgestellnummern in allen Antworten durch [`anonym_vin`] ersetzen. Die
     /// Simulation macht das immer: sonst landen simulierte Scans im Verlauf des
     /// echten Fahrzeugs.
     pub fn vin_ersetzen(&mut self) {
-        let Some(alt) = self.vin.replace(ANONYM_VIN.to_string()) else { return };
-        let alt = alt.into_bytes();
+        let paare = self.vin_ersatz();
+        let Some(v) = self.vin.clone().or_else(|| self.vin_suchen()) else { return };
+        self.vin = Some(anonym_vin(&v));
         let saetze = self.uds.values_mut().map(|u| &mut u.g).chain(self.kwp.values_mut()).flat_map(|g| g.antworten.values_mut());
         for r in saetze.flatten().flatten() {
-            ersetzen(r, &alt, ANONYM_VIN.as_bytes());
+            for (alt, neu) in &paare {
+                ersetzen(r, alt, neu);
+            }
         }
     }
 
@@ -492,14 +531,14 @@ impl Fahrzeug {
     /// Textform. Mit `anonym`: Fahrgestellnummer, Wegfahrsperren-Kennung und Seriennummern
     /// ersetzt, Antworten gleich der Standardablehnung weggelassen.
     pub fn als_text(&self, anonym: bool) -> String {
-        let vin = self.vin.as_deref().filter(|_| anonym).map(|v| v.as_bytes().to_vec());
+        let paare = if anonym { self.vin_ersatz() } else { Vec::new() };
         let ersetze = |d: &[u8]| -> Vec<u8> {
             let mut d = d.to_vec();
             if anonym {
                 seriennummer_schwaerzen(&mut d);
             }
-            if let Some(v) = &vin {
-                ersetzen(&mut d, v, ANONYM_VIN.as_bytes());
+            for (alt, neu) in &paare {
+                ersetzen(&mut d, alt, neu);
             }
             if anonym {
                 immo_kennung_entfernen(&mut d);
@@ -512,7 +551,7 @@ impl Fahrzeug {
         let _ = writeln!(s, "# Zeilen: uds <tx> <rx> <Sitzung> | Anfrage | Antwort");
         let _ = writeln!(s, "#         kwp <Adresse> | Anfrage | Antwort ; Antwort …   (mehrere Zeilen = reihum)");
         if let Some(v) = &self.vin {
-            let _ = writeln!(s, "vin = {}", if anonym { ANONYM_VIN } else { v });
+            let _ = writeln!(s, "vin = {}", if anonym { anonym_vin(v) } else { v.clone() });
         }
         for a in &self.tunnel {
             let _ = writeln!(s, "tunnel {a:02X}");
@@ -866,6 +905,33 @@ mod tests {
         assert_eq!(g.uds.get(&0x714).unwrap().g.antworten, f.uds.get(&0x714).unwrap().g.antworten);
         assert_eq!(g.kwp.get(&0x1F).unwrap().antworten, f.kwp.get(&0x1F).unwrap().antworten);
         assert_eq!(g.uds_antwort(0x714, &[0x22, 0x99, 0x99]), Some(vec![0x7F, 0x22, 0x31]));
+    }
+
+    #[test]
+    fn anonym_behaelt_marke_und_ersetzt_alle_vins() {
+        assert_eq!(anonym_vin("WVWZZZ6RZDY123456"), ANONYM_VIN);
+        assert_eq!(anonym_vin("WF0XXXGCDX1234567"), "WF0ZZZ6RZXY000000");
+        assert_eq!(anonym_vin("kaputt"), ANONYM_VIN);
+        assert!(crate::marken::aus_vin(&anonym_vin("WF0XXXGCDX1234567")) == Some("Ford"));
+        // Zwei verschiedene Nummern (z. B. Paket + Simulationslauf): beide müssen weg
+        let mut f = Fahrzeug::default();
+        let mut a = vec![0x49, 0x02, 0x01];
+        a.extend_from_slice(ANONYM_VIN.as_bytes());
+        let mut b = vec![0x49, 0x02, 0x01];
+        b.extend_from_slice(b"WVWZZZ6RZDY123456");
+        let mut c = vec![0x62, 0xF1, 0x90];
+        c.extend_from_slice(b"WVWZZZ6RZDY654321");
+        f.uds.insert(0x7E0, UdsGeraet { rx: 0x7E8, g: Geraet::default() });
+        let g = &mut f.uds.get_mut(&0x7E0).unwrap().g;
+        g.neu_eintrag(1, vec![0x09, 0x02], vec![a]);
+        g.neu_eintrag(1, vec![0x09, 0x02], vec![b]);
+        g.neu_eintrag(1, vec![0x22, 0xF1, 0x90], vec![c]);
+        f.vin = Some(ANONYM_VIN.to_string());
+        let t = f.als_text(true);
+        assert!(!t.contains(&hex(b"DY123456")) && !t.contains(&hex(b"DY654321")), "{t}");
+        f.vin_ersetzen();
+        let t = f.als_text(false);
+        assert!(!t.contains(&hex(b"DY123456")) && !t.contains(&hex(b"DY654321")), "{t}");
     }
 
     #[test]

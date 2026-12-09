@@ -1489,4 +1489,32 @@ mod tests {
         assert!(p.zip.as_ref().is_some_and(|z| z.exists()));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Nachgespieltes Ford-Paket: Die Simulation anonymisiert die Fahrgestellnummer,
+    /// muss dabei aber die Marke behalten — sonst liefe ein Ford als VW mit TP 2.0.
+    #[test]
+    fn ford_aus_aufnahme_ohne_tp20() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ford = "# ECUWerkbank Aufnahme-Fahrzeug v1\n\
+            vin = WF0XXXGCDX1234567\n\
+            uds-standard 7E0 7E8 22 | 7F 22 31\n\
+            uds 7E0 7E8 01 | 10 01 | 50 01 00 32 01 F4\n\
+            uds 7E0 7E8 01 | 01 00 | 41 00 00 00 00 00\n\
+            uds 7E0 7E8 01 | 09 02 | 49 02 01 57 46 30 58 58 58 47 43 44 58 31 32 33 34 35 36 37\n\
+            uds 7E0 7E8 01 | 22 F1 90 | 62 F1 90 57 46 30 58 58 58 47 43 44 58 31 32 33 34 35 36 37\n\
+            uds 7E0 7E8 01 | 19 02 FF | 59 02 FF 01 71 00 08\n";
+        crate::sim::aufnahme_setzen(crate::aufnahme::Fahrzeug::aus_text(ford).unwrap());
+        let dir = std::env::temp_dir().join(format!("ecuwb-paket-ford-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opt = Optionen { notiz: String::new(), km: None, gruendlich: false, auftrag: None, ziel: dir.clone(), iface: None };
+        let p = erstellen(&Backend::Demo, &LabelDb::default(), &opt, &mut Still, &AtomicBool::new(false));
+        crate::sim::set_modell(crate::sim::Modell::Demo);
+        let p = p.unwrap();
+        let prot = std::fs::read_to_string(p.ordner.join("protokoll.txt")).unwrap();
+        assert!(prot.contains("Marke: Ford") && prot.contains("kein TP 2.0"), "{prot}");
+        assert!(!prot.contains("1234567"), "echte Nummer im Protokoll\n{prot}");
+        assert!(!prot.contains("TP2.0") && !prot.contains("Gateway"), "{prot}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
