@@ -1041,7 +1041,7 @@ impl App {
 
     pub(super) fn ui_tp20(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr!("Ältere Steuergeräte (TP 2.0)"));
-        ui.label(tr!("Für Fahrzeuge etwa 2004–2012 (z. B. Golf 6). Erst „Steuergeräte suchen“, dann ein Steuergerät anklicken — darunter stehen Fehler, Messwerte, Grundeinstellung, Stellglieddiagnose und Anpassung. Geht nur mit dem CAN-Interface, nicht mit dem ELM327."));
+        ui.label(tr!("Für Fahrzeuge etwa 2004–2012 (z. B. Golf 6). Erst „Steuergeräte suchen“, dann ein Steuergerät anklicken — darunter stehen Fehler, Messwerte, Grundeinstellung, Stellglieddiagnose und Anpassung. Geht nur mit einem CAN-Adapter, nicht mit dem ELM327."));
         if !self.backend().supports_tp20() {
             ui.colored_label(egui::Color32::from_rgb(220, 160, 40), tr!("⚠ TP 2.0 geht nur mit CAN-Adapter oder Demo — oben umstellen."));
         }
@@ -1058,6 +1058,33 @@ impl App {
                     .text(format!("{:#04x}", self.tp_sweep_at)));
             }
         });
+        // Noch nicht gesucht: die TP-2.0-Steuergeräte aus dem letzten Scan des Fahrzeugs
+        if self.tp_found.is_empty() && self.tp_sweep.is_none() {
+            if let Some((_, last)) = self.active_vehicle.as_deref().and_then(ecu_werkbank::history::letzter) {
+                let bekannt: Vec<(u8, String, Option<usize>)> = last
+                    .modules
+                    .iter()
+                    .filter(|m| m.protocol == "TP 2.0")
+                    .filter_map(|m| m.address.map(|a| (a as u8, m.name.clone(), m.dtcs.as_ref().map(Vec::len))))
+                    .collect();
+                if !bekannt.is_empty() {
+                    ui.add_space(4.0);
+                    ui.weak(tr!("Aus dem Scan vom {a} — Klick wählt das Steuergerät:", a = last.created));
+                    ui.horizontal_wrapped(|ui| {
+                        for (a, name, fehler) in &bekannt {
+                            let adr = format!("{a:#04x}");
+                            let mut text = format!("{adr}  {name}");
+                            if let Some(n) = fehler.filter(|n| *n > 0) {
+                                text.push_str(&format!("  ({n})"));
+                            }
+                            if ui.selectable_label(self.tp_addr == adr, text).clicked() {
+                                self.tp_addr = adr;
+                            }
+                        }
+                    });
+                }
+            }
+        }
         if !self.tp_found.is_empty() {
             egui::Grid::new("tpfound").striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
                 ui.strong(tr!("Adresse"));

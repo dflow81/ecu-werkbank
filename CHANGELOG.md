@@ -9,12 +9,23 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   plus Simulationslauf), blieb bisher eine echte stehen. Betroffen war die eingebaute
   Polo-Simulation (`-t polo6r`) in 1.6.0; dort ist die Nummer jetzt ersetzt.
 - **Nachgespielte Pakete anderer Marken bleiben bei ihrer Marke:** Die anonyme Fahrgestellnummer
-  behält die Herstellerkennung (z. B. `WF0…` für Ford). Bisher wurde jede Aufnahme zu einem VW,
+  behält Hersteller, Typ und Modelljahr (Stellen 1–10, z. B. `WF0…` für Ford); ersetzt werden nur
+  Werk und Seriennummer. Bisher wurde jede Aufnahme zu einem VW,
   und ein Ford-Paket lief ohne Auto mit TP 2.0 und VW-Codierung nach.
 - **Hilfe zu `--transport`:** `polo6r` fehlt nicht mehr; `socketcan` meint unter Windows/macOS den
   USB-CAN-Adapter.
 
 ### Neu
+- **Neues Erscheinungsbild:** ruhigere Flächen, eine Akzentfarbe, runde Ecken, mehr Luft —
+  dunkel wie hell. Die Startseite zeigt Karten mit Symbol, Titel und Unterzeile.
+- **Fahrzeugname aus der Fahrgestellnummer:** Ohne Kennzeichen und Bezeichnung heißt ein Fahrzeug
+  jetzt z. B. „VW Polo (6R) · 2013 · …000000“ statt der ganzen Nummer (Modelljahr aus Stelle 10,
+  bei VW das Modell aus Stelle 7–8).
+- **TP 2.0:** Vor der Suche stehen die TP-2.0-Steuergeräte aus dem letzten Scan zum Anklicken da.
+- **Steuergeräte-Liste:** Teilenummer gruppiert (03E 906 019 B); bei Geräten an der K-Leitung die
+  echte Teilenummer statt des Systemnamens („ESP8.2i front“). Gespeicherte Fehler haben dieselbe
+  Farbe wie auf der Startseite.
+- **„CAN-Adapter“** statt „SocketCAN“ auch in der Auswahl und in Berichten unter Linux.
 - **OBD-Wert 01** (Status seit Löschen) im Klartext statt „?“: MIL, Anzahl Fehler, Readiness.
 
 ## 1.6.0 — 08.12.2026

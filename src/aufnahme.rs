@@ -33,16 +33,16 @@ const KOPF: &str = "# ECUWerkbank Aufnahme-Fahrzeug v1";
 const STANDARD_AB: usize = 3;
 /// Eine physische UDS-Anfrage ohne Antwort gilt nach dieser Zeit als verfallen.
 const OFFEN_MAX_S: f64 = 2.0;
-/// Fahrgestellnummer in der anonymen Textform (für VW; andere Marken behalten ihre
-/// Herstellerkennung, siehe [`anonym_vin`]).
+/// Anonyme Fahrgestellnummer, wenn keine brauchbare echte da ist (sonst siehe [`anonym_vin`]).
 pub const ANONYM_VIN: &str = "WVWZZZ6RZXY000000";
 
-/// Anonyme Fahrgestellnummer: Die Herstellerkennung (die ersten drei Zeichen) bleibt,
-/// damit die Marke erkannt wird — sonst spielt etwa ein Ford-Paket als VW nach. Der
-/// Rest kommt aus [`ANONYM_VIN`].
+/// Anonyme Fahrgestellnummer: Hersteller, Typ und Modelljahr (Stellen 1–10) bleiben,
+/// damit Marke und Modell erkannt werden — sonst spielt etwa ein Ford-Paket als VW
+/// nach. Ersetzt werden Werk und Seriennummer (Stellen 11–17), die das einzelne
+/// Auto ausmachen.
 pub fn anonym_vin(echt: &str) -> String {
-    match echt.get(..3) {
-        Some(wmi) if echt.len() == 17 && wmi.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{wmi}{}", &ANONYM_VIN[3..]),
+    match echt.get(..10) {
+        Some(kopf) if echt.len() == 17 && kopf.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{kopf}{}", &ANONYM_VIN[10..]),
         _ => ANONYM_VIN.to_string(),
     }
 }
@@ -909,8 +909,8 @@ mod tests {
 
     #[test]
     fn anonym_behaelt_marke_und_ersetzt_alle_vins() {
-        assert_eq!(anonym_vin("WVWZZZ6RZDY123456"), ANONYM_VIN);
-        assert_eq!(anonym_vin("WF0XXXGCDX1234567"), "WF0ZZZ6RZXY000000");
+        assert_eq!(anonym_vin("WVWZZZ6RZDY123456"), "WVWZZZ6RZDY000000");
+        assert_eq!(anonym_vin("WF0XXXGCDX1234567"), "WF0XXXGCDXY000000");
         assert_eq!(anonym_vin("kaputt"), ANONYM_VIN);
         assert!(crate::marken::aus_vin(&anonym_vin("WF0XXXGCDX1234567")) == Some("Ford"));
         // Zwei verschiedene Nummern (z. B. Paket + Simulationslauf): beide müssen weg
@@ -949,13 +949,13 @@ mod tests {
         assert_eq!(f.vin.as_deref(), Some("WVWZZZ6RZDY123456"));
         let t = f.als_text(true);
         assert!(!t.contains("44 59 31 32 33 34 35 36"), "VIN-Ende weg");
-        assert!(t.contains(&hex(ANONYM_VIN.as_bytes())));
+        assert!(t.contains(&hex(b"WVWZZZ6RZDY000000")));
         let mut g = Fahrzeug::default();
         g.text_einlesen(&f.als_text(false)).unwrap();
         g.fertig();
         g.vin_ersetzen();
-        assert_eq!(g.vin.as_deref(), Some(ANONYM_VIN));
-        assert_eq!(&g.uds_antwort(0x714, &[0x22, 0xF1, 0x90]).unwrap()[3..], ANONYM_VIN.as_bytes());
+        assert_eq!(g.vin.as_deref(), Some("WVWZZZ6RZDY000000"));
+        assert_eq!(&g.uds_antwort(0x714, &[0x22, 0xF1, 0x90]).unwrap()[3..], b"WVWZZZ6RZDY000000");
         assert!(t.contains(&hex(b"VWZ00000000000")), "{t}");
         let mut serie = vec![0x62, 0xF1, 0x8C];
         serie.extend_from_slice(b"AB-12");

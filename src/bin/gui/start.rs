@@ -168,8 +168,7 @@ impl App {
             let mut clicked = None;
             egui::Grid::new("tiles").spacing([12.0, 12.0]).show(ui, |ui| {
                 for (i, (title, sub, id)) in tiles.iter().enumerate() {
-                    let text = egui::RichText::new(format!("{}\n{}", ecu_werkbank::i18n::t(title), ecu_werkbank::i18n::t(sub))).size(14.0);
-                    if ui.add_sized([w, 64.0], egui::Button::new(text).wrap()).clicked() {
+                    if kachel(ui, w, &ecu_werkbank::i18n::t(title), &ecu_werkbank::i18n::t(sub)).clicked() {
                         clicked = Some(*id);
                     }
                     if (i + 1) % spalten == 0 {
@@ -223,4 +222,32 @@ impl App {
             }
         });
     }
+}
+
+/// Startseiten-Kachel: Symbol groß links, Titel fett, Unterzeile gedämpft.
+/// `titel` beginnt mit dem Symbol („✅ Schnell-Check“).
+fn kachel(ui: &mut egui::Ui, breite: f32, titel: &str, unter: &str) -> egui::Response {
+    let (symbol, name) = titel.split_once(' ').unwrap_or(("", titel));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(breite, 70.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let w = ui.style().interact(&resp);
+        let fuellung = if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.widgets.inactive.weak_bg_fill };
+        let p = ui.painter();
+        p.rect(rect, egui::Rounding::same(10.0), fuellung, if resp.hovered() { w.bg_stroke } else { v.widgets.noninteractive.bg_stroke });
+        let text = v.strong_text_color();
+        let schwach = v.weak_text_color();
+        p.text(rect.left_center() + egui::vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, symbol, egui::FontId::proportional(22.0), v.selection.bg_fill);
+        let x = rect.left() + 52.0;
+        let platz = rect.right() - x - 10.0;
+        let titel_g = p.layout(name.to_string(), egui::FontId::proportional(15.0), text, platz);
+        let unter_g = p.layout(unter.to_string(), egui::FontId::proportional(12.5), schwach, platz);
+        let hoehe = titel_g.size().y + 3.0 + unter_g.size().y;
+        let y = rect.center().y - hoehe / 2.0;
+        let unter_y = y + titel_g.size().y + 3.0;
+        p.galley(egui::pos2(x, y), titel_g, text);
+        p.galley(egui::pos2(x, unter_y), unter_g, schwach);
+    }
+    resp
 }

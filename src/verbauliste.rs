@@ -46,13 +46,12 @@ pub struct Zusammenfassung {
 /// Teilenummer aus der Kennung ziehen und wie gewohnt mit Leerzeichen gruppieren
 /// (z. B. "03C906016" → "03C 906 016"). Leerstring, wenn nichts Brauchbares da ist.
 pub fn teilenummer(ident: &[String]) -> String {
-    let erstes = ident.first().map(String::as_str).unwrap_or("");
     // Teilenummer ist der erste Block aus Ziffern/Buchstaben vor dem Softwarestand.
-    let roh: String = erstes.chars().take_while(|c| !c.is_whitespace()).filter(|c| c.is_ascii_alphanumeric()).collect();
-    // Eine VAG-Teilenummer hat mindestens 9 Zeichen (z. B. 1K0907379 + Zusatz).
-    if roh.len() < 9 || !roh[..3].chars().all(|c| c.is_ascii_alphanumeric()) {
+    // Nicht immer der erste Eintrag: Geräte an der K-Leitung melden zuerst den
+    // Systemnamen (z. B. „ESP8.2i front“, dann „6R0907379BE“).
+    let Some(roh) = ident.iter().map(|e| e.chars().take_while(|c| !c.is_whitespace()).filter(|c| c.is_ascii_alphanumeric()).collect::<String>()).find(|r| ist_teilenummer(r)) else {
         return String::new();
-    }
+    };
     let (eins, rest) = roh.split_at(3);
     let (zwei, drei) = rest.split_at(3);
     let (drei, zusatz) = drei.split_at(3);
@@ -62,6 +61,12 @@ pub fn teilenummer(ident: &[String]) -> String {
         s.push_str(zusatz);
     }
     s
+}
+
+/// Sieht aus wie eine VAG-Teilenummer: 3 Zeichen Typ, 6 Ziffern, bis zu 3 Zeichen Index
+/// (z. B. 1K0907379, 6R0907379BE).
+fn ist_teilenummer(r: &str) -> bool {
+    (9..=12).contains(&r.len()) && r.is_ascii() && r[3..9].chars().all(|c| c.is_ascii_digit())
 }
 
 fn zeile_aus(m: &ModuleReport) -> Zeile {
@@ -312,6 +317,9 @@ mod tests {
     #[test]
     fn teilenummer_gruppiert() {
         assert_eq!(teilenummer(&["03C906016  5049".into()]), "03C 906 016");
+        // K-Leitung: erst Systemname, dann Teilenummer (Polo 6R, ABS)
+        assert_eq!(teilenummer(&["ESP8.2i front".into(), "6R0907379BE".into()]), "6R0 907 379 BE");
+        assert_eq!(teilenummer(&["SIMOS11.1".into()]), "");
         assert_eq!(teilenummer(&["1K0907379CD  0120".into()]), "1K0 907 379 CD");
         assert_eq!(teilenummer(&["5K0920860F".into()]), "5K0 920 860 F");
         assert_eq!(teilenummer(&["kurz".into()]), "");

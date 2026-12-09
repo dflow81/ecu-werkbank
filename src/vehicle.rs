@@ -347,6 +347,13 @@ impl Vehicle {
 impl Vehicle {
     /// Anzeige, z. B. "B-XY-123 · Golf 6" oder die VIN.
     pub fn label(&self) -> String {
+        // Ohne Kennzeichen und Bezeichnung: Modell aus der Fahrgestellnummer und deren
+        // Ende (unterscheidet zwei gleiche Autos), statt der ganzen langen Nummer
+        if self.kennzeichen.is_empty() && self.bezeichnung.is_empty() && self.vin.len() == 17 {
+            if let Some(k) = crate::marken::kurzname(&self.vin, crate::report::aktuelles_jahr()) {
+                return format!("{k} · …{}", &self.vin[11..]);
+            }
+        }
         let main = if !self.kennzeichen.is_empty() {
             self.kennzeichen.clone()
         } else if !self.vin.is_empty() {

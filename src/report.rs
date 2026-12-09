@@ -229,6 +229,11 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Aktuelles Kalenderjahr (auf einen Tag genau reicht hier).
+pub fn aktuelles_jahr() -> u16 {
+    (1970 + unix_now() / 31_556_952) as u16
+}
+
 /// Lokales Datum + Uhrzeit, z. B. "27.10.2026 16:45".
 pub fn now_local() -> String {
     let t = std::time::SystemTime::now()

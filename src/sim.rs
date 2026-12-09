@@ -131,7 +131,7 @@ pub fn vin() -> &'static str {
     match modell() {
         Modell::Demo => VIN,
         Modell::Golf6 => GOLF6_VIN,
-        Modell::Polo6r => crate::aufnahme::ANONYM_VIN,
+        Modell::Polo6r => POLO6R_VIN,
         Modell::Aufnahme => *aufnahme_vin().lock().unwrap(),
     }
 }
@@ -181,6 +181,9 @@ pub fn aufnahme() -> Option<std::sync::Arc<crate::aufnahme::Fahrzeug>> {
 }
 
 /// Kilometerstand des Polo 6R bei der Aufnahme (Kombi 0x2203 = 17079 × 10 km).
+/// Fahrgestellnummer der Polo-Simulation: Typ und Modelljahr wie beim echten Polo,
+/// Seriennummer anonym (siehe [`crate::aufnahme::anonym_vin`]).
+const POLO6R_VIN: &str = "WVWZZZ6RZDY000000";
 const POLO6R_KM: u32 = 170_790;
 
 /// Eingebaute Aufnahme des Polo 6R.
@@ -1715,7 +1718,7 @@ mod tests {
         assert!(abs.ident.iter().any(|i| i.contains("ESP8.2i")) && abs.ident.iter().any(|i| i.contains("KWP2000")), "{:?}", abs.ident);
         let lenkhilfe = r.modules.iter().find(|m| m.address == Some(0x09)).unwrap();
         assert!(lenkhilfe.ident.iter().any(|i| i.contains("6R0423156C")) && lenkhilfe.ident.iter().any(|i| i.contains("KW1281")), "{:?}", lenkhilfe.ident);
-        assert_eq!(r.vin.as_deref(), Some(crate::aufnahme::ANONYM_VIN));
+        assert_eq!(r.vin.as_deref(), Some(POLO6R_VIN));
         assert_eq!(r.km, Some(POLO6R_KM));
         // Nur der Motor hat einen echten Fehler; die Wegfahrsperre meldet Status 0x11,
         // den das Werkstattgerät (Maske 0xAE) nicht zeigt

@@ -140,6 +140,82 @@ fn dot(ui: &mut egui::Ui, c: egui::Color32) {
     ui.painter().circle_filled(r.center(), 5.0, c);
 }
 
+/// Eigenes Erscheinungsbild (dunkel/hell): ruhige Flächen, eine Akzentfarbe,
+/// runde Ecken und etwas mehr Luft. Wird nur beim Umschalten neu gesetzt.
+fn thema(ctx: &egui::Context, dark: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static ZULETZT: AtomicU8 = AtomicU8::new(0);
+    let jetzt = if dark { 1 } else { 2 };
+    if ZULETZT.swap(jetzt, Ordering::Relaxed) == jetzt {
+        return;
+    }
+    use egui::{Color32 as C, FontId, Margin, Rounding, Stroke, TextStyle};
+    let rgb = C::from_rgb;
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let akzent = if dark { rgb(59, 130, 246) } else { rgb(37, 99, 235) };
+    if dark {
+        v.panel_fill = rgb(22, 24, 29);
+        v.window_fill = rgb(28, 31, 38);
+        v.extreme_bg_color = rgb(15, 17, 21);
+        v.faint_bg_color = rgb(27, 30, 36);
+        v.code_bg_color = rgb(32, 36, 44);
+        v.window_stroke = Stroke::new(1.0_f32, rgb(44, 49, 58));
+        v.widgets.noninteractive.bg_fill = rgb(28, 31, 38);
+        v.widgets.noninteractive.weak_bg_fill = rgb(28, 31, 38);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, rgb(42, 47, 56));
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, rgb(200, 205, 214));
+        v.widgets.inactive.bg_fill = rgb(37, 41, 50);
+        v.widgets.inactive.weak_bg_fill = rgb(37, 41, 50);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, rgb(222, 226, 233));
+        v.widgets.hovered.bg_fill = rgb(48, 54, 66);
+        v.widgets.hovered.weak_bg_fill = rgb(48, 54, 66);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, akzent.gamma_multiply(0.7));
+        v.widgets.active.bg_fill = akzent;
+        v.widgets.active.weak_bg_fill = akzent;
+        v.widgets.open.weak_bg_fill = rgb(48, 54, 66);
+        v.selection.bg_fill = akzent.gamma_multiply(0.85);
+        v.selection.stroke = Stroke::new(1.0_f32, C::WHITE);
+        v.hyperlink_color = rgb(96, 165, 250);
+    } else {
+        v.panel_fill = rgb(246, 247, 249);
+        v.window_fill = C::WHITE;
+        v.extreme_bg_color = C::WHITE;
+        v.faint_bg_color = rgb(240, 242, 246);
+        v.code_bg_color = rgb(236, 239, 244);
+        v.window_stroke = Stroke::new(1.0_f32, rgb(218, 223, 230));
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, rgb(222, 226, 233));
+        v.widgets.inactive.bg_fill = rgb(232, 236, 242);
+        v.widgets.inactive.weak_bg_fill = rgb(232, 236, 242);
+        v.widgets.hovered.bg_fill = rgb(220, 227, 238);
+        v.widgets.hovered.weak_bg_fill = rgb(220, 227, 238);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, akzent.gamma_multiply(0.6));
+        v.widgets.active.bg_fill = akzent;
+        v.widgets.active.weak_bg_fill = akzent;
+        v.selection.bg_fill = akzent;
+        v.selection.stroke = Stroke::new(1.0_f32, C::WHITE);
+        v.hyperlink_color = akzent;
+    }
+    let rund = Rounding::same(6.0);
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.rounding = rund;
+    }
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.window_rounding = Rounding::same(10.0);
+    v.menu_rounding = Rounding::same(8.0);
+    let mut st = (*ctx.style()).clone();
+    st.visuals = v;
+    st.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    st.spacing.button_padding = egui::vec2(8.0, 3.0);
+    st.spacing.interact_size.y = 24.0;
+    st.spacing.window_margin = Margin::same(12.0);
+    st.spacing.menu_margin = Margin::same(8.0);
+    st.text_styles.insert(TextStyle::Heading, FontId::proportional(21.0));
+    st.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+    st.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+    st.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+    ctx.set_style(st);
+}
+
 fn stufe_color(s: Stufe) -> egui::Color32 {
     match s {
         Stufe::Gut => egui::Color32::from_rgb(80, 190, 105),
@@ -1078,11 +1154,7 @@ impl eframe::App for App {
         self.poll_ziel(ctx);
         self.poll_gemisch(ctx);
         self.poll_stellen(ctx);
-        ctx.set_visuals(if self.dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        });
+        thema(ctx, self.dark);
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);

@@ -678,7 +678,7 @@ impl App {
                     for z in &g.zeilen {
                         let (st, stext) = match z.fehler {
                             Some(0) => (Stufe::Gut, tr!("i.O.")),
-                            Some(n) => (Stufe::Warnung, tr!("{n} Fehler", n = n)),
+                            Some(n) => (Stufe::Hinweis, tr!("{n} Fehler", n = n)),
                             None => (Stufe::Hinweis, tr!("Speicher nicht lesbar")),
                         };
                         ui.horizontal_wrapped(|ui| {
@@ -720,13 +720,15 @@ impl App {
                 ui.end_row();
                 for (i, m) in last.modules.iter().enumerate() {
                     let n = m.dtc_count();
-                    dot(ui, stufe_color(if n > 0 { Stufe::Warnung } else { Stufe::Gut }));
+                    // gleiche Farbe wie auf der Startseite: gespeicherter Fehler = Hinweis
+                    dot(ui, stufe_color(if n > 0 { Stufe::Hinweis } else { Stufe::Gut }));
                     let name = if m.name.is_empty() { tr!("(unbekannt)").to_string() } else { m.name.clone() };
                     if ui.selectable_label(self.fz_sel == Some(i), name).clicked() {
                         pick = Some(i);
                     }
                     ui.weak(format!("{} {}", m.protocol, m.addr_text()));
-                    ui.monospace(m.ident.first().cloned().unwrap_or_default());
+                    let teil = ecu_werkbank::verbauliste::teilenummer(&m.ident);
+                    ui.monospace(if teil.is_empty() { m.ident.first().cloned().unwrap_or_default() } else { teil });
                     ui.label(match &m.dtcs {
                         None => "?".to_string(),
                         Some(_) => n.to_string(),

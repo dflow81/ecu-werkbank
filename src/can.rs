@@ -15,7 +15,7 @@ pub const VERFUEGBAR: bool = true;
 /// Name des direkten CAN-Zugangs für die Auswahl oben.
 pub fn anzeigename() -> String {
     if cfg!(target_os = "linux") {
-        crate::tr!("SocketCAN")
+        crate::tr!("CAN-Adapter")
     } else {
         crate::tr!("USB-CAN (candleLight)")
     }

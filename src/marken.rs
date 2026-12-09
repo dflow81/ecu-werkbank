@@ -24,6 +24,70 @@ pub fn aus_vin(vin: &str) -> Option<&'static str> {
     WMI.iter().find(|(k, _)| *k == w).map(|(_, m)| *m)
 }
 
+/// Modelljahr aus der 10. Stelle (ISO 3779). Der Buchstabe wiederholt sich alle
+/// 30 Jahre; genommen wird das jüngste Jahr, das nicht in der Zukunft liegt.
+pub fn modelljahr(vin: &str, jetzt: u16) -> Option<u16> {
+    if vin.len() != 17 {
+        return None;
+    }
+    const CODES: &str = "ABCDEFGHJKLMNPRSTVWXY123456789";
+    let c = vin.as_bytes()[9].to_ascii_uppercase() as char;
+    let i = CODES.find(c)? as u16;
+    let mut jahr = 1980 + i;
+    while jahr + 30 <= jetzt + 1 {
+        jahr += 30;
+    }
+    Some(jahr)
+}
+
+/// VW-Typ aus Stelle 7–8 (bei VW, nicht bei anderen Konzernmarken). Nur
+/// verbreitete, eindeutige Typen; sonst `None`.
+pub fn vw_modell(vin: &str) -> Option<&'static str> {
+    if !matches!(vin.get(..3)?.to_ascii_uppercase().as_str(), "WVW" | "WV1" | "WV2") {
+        return None;
+    }
+    let typ = vin.get(6..8)?.to_ascii_uppercase();
+    Some(match typ.as_str() {
+        "1H" => "Golf 3",
+        "1J" => "Golf 4",
+        "1K" => "Golf 5/6",
+        "5K" => "Golf 6",
+        "AU" | "5G" => "Golf 7",
+        "CD" => "Golf 8",
+        "6N" => "Polo (6N)",
+        "9N" => "Polo (9N)",
+        "6R" => "Polo (6R)",
+        "6C" => "Polo (6C)",
+        "AW" => "Polo (AW)",
+        "3B" => "Passat (B5)",
+        "3C" => "Passat (B6/B7)",
+        "3G" => "Passat (B8)",
+        "1T" | "5T" => "Touran",
+        "5N" | "AD" => "Tiguan",
+        "7N" => "Sharan",
+        "7H" | "7E" => "Transporter (T5)",
+        "7L" | "7P" => "Touareg",
+        "13" => "Scirocco",
+        "5C" => "Beetle",
+        "AA" => "up!",
+        _ => return None,
+    })
+}
+
+/// Kurzname aus der Fahrgestellnummer, z. B. „VW Polo (6R) · 2013“ oder
+/// „Ford · 2013“. `None`, wenn nicht einmal die Marke bekannt ist.
+pub fn kurzname(vin: &str, jetzt: u16) -> Option<String> {
+    let marke = aus_vin(vin)?;
+    let name = match vw_modell(vin) {
+        Some(m) => format!("VW {m}"),
+        None => marke.to_string(),
+    };
+    Some(match modelljahr(vin, jetzt) {
+        Some(j) => format!("{name} · {j}"),
+        None => name,
+    })
+}
+
 /// Gehört die Marke zum VW-Konzern (volle Diagnose mit TP 2.0/UDS)?
 pub fn ist_vw_konzern(marke: &str) -> bool {
     ["Volkswagen", "Audi", "Seat", "Škoda", "Porsche"].iter().any(|m| marke.starts_with(m))
@@ -54,5 +118,15 @@ mod tests {
         assert_eq!(aus_vin("W"), None);
         assert!(ist_vw_konzern("Škoda") && ist_vw_konzern("Seat/Cupra") && !ist_vw_konzern("BMW"));
         assert!(hinweis("BMW").contains("0x6F1"));
+        assert_eq!(modelljahr("WVWZZZ6RZDY000000", 2026), Some(2013));
+        assert_eq!(modelljahr("WVWZZZ1KZAW000001", 2026), Some(2010));
+        assert_eq!(modelljahr("WVWZZZ1JZ1W000000", 2026), Some(2001));
+        assert_eq!(modelljahr("WVWZZZAWZTY000000", 2026), Some(2026));
+        assert_eq!(modelljahr("kurz", 2026), None);
+        assert_eq!(kurzname("WVWZZZ6RZDY000000", 2026).as_deref(), Some("VW Polo (6R) · 2013"));
+        assert_eq!(kurzname("WF0XXXGCDX0000000", 2026).as_deref(), Some("Ford · 1999"));
+        assert_eq!(kurzname("WF0XXXGCD00000000", 2026).as_deref(), Some("Ford"), "0 ist kein Jahrescode");
+        assert_eq!(kurzname("TMBZZZ1Z0D0000000", 2026).as_deref(), Some("Škoda · 2013"));
+        assert_eq!(kurzname("XXXZZZ6RZDY000000", 2026), None);
     }
 }
