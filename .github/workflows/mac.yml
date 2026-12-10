@@ -2,7 +2,9 @@
 # Mac-Rechner von GitHub. Start von Hand: Reiter „Actions“ → „Mac-Version“ →
 # „Run workflow“ (oder: gh workflow run mac.yml -f release=v0.1.1).
 # Das ZIP liegt danach beim Lauf unter „Artifacts“; mit Release-Angabe wird
-# es zusätzlich an dieses Release gehängt.
+# genau der Stand dieses Tags gebaut (nicht der gewählte Zweig), die Version
+# geprüft und das ZIP samt Prüfsumme an das Release gehängt. Ohne Release-Angabe
+# gilt die beim Start gewählte Revision.
 name: Mac-Version
 
 on:
@@ -21,6 +23,21 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # mit Release: genau diesen Tag bauen
+          ref: ${{ inputs.release != '' && format('refs/tags/{0}', inputs.release) || github.sha }}
+
+      - name: Version zum Release prüfen
+        if: inputs.release != ''
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
+          echo "Cargo.toml: $VERSION, Release: $RELEASE, Commit: $(git rev-parse HEAD)"
+          if [ "v$VERSION" != "$RELEASE" ]; then
+            echo "::error::Version $VERSION passt nicht zum Release $RELEASE"
+            exit 1
+          fi
 
       # Feste Rust-Version: ab Rust 1.100 lässt sich die von eframe 0.28 benutzte
       # macOS-Bibliothek objc2 nicht mehr bauen (15.11.2026). Erst anheben, wenn
@@ -43,23 +60,32 @@ jobs:
           name: ecu-werkbank-macos
           path: target/ecu-werkbank-*-macos.zip
 
-      - name: An Release anhängen
+      # Die Update-Funktion spielt nur Dateien ein, deren Prüfsumme im Release steht.
+      # Erst alles prüfen (genau ein ZIP, richtige Version, Summe passt), dann anhängen.
+      - name: ZIP und Prüfsumme prüfen und an das Release hängen
         if: inputs.release != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.release }}" target/ecu-werkbank-*-macos.zip --clobber
-
-      # Die Update-Funktion spielt nur Dateien ein, deren Prüfsumme im Release steht
-      - name: Prüfsumme in SHA256SUMS.txt eintragen
-        if: inputs.release != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
         run: |
-          mkdir -p target/summen
-          gh release download "${{ inputs.release }}" -p SHA256SUMS.txt -D target/summen --clobber || touch target/summen/SHA256SUMS.txt
           cd target
-          ZIP=$(ls ecu-werkbank-*-macos.zip)
+          set -- ecu-werkbank-*-macos.zip
+          if [ "$#" -ne 1 ]; then echo "::error::Nicht genau ein Mac-ZIP: $*"; exit 1; fi
+          ZIP="$1"
+          if [ "$ZIP" != "ecu-werkbank-${RELEASE#v}-macos.zip" ]; then
+            echo "::error::$ZIP passt nicht zum Release $RELEASE"; exit 1
+          fi
+          mkdir -p summen
+          gh release download "$RELEASE" -p SHA256SUMS.txt -D summen --clobber || touch summen/SHA256SUMS.txt
           grep -v "  $ZIP\$" summen/SHA256SUMS.txt > summen/neu.txt || true
           shasum -a 256 "$ZIP" >> summen/neu.txt
+          # Zuordnung kontrollieren: die neue Zeile gehört zu genau diesem ZIP
+          grep "  $ZIP\$" summen/neu.txt | shasum -a 256 -c -
+          [ "$(grep -c "  $ZIP\$" summen/neu.txt)" -eq 1 ]
           mv summen/neu.txt summen/SHA256SUMS.txt
-          gh release upload "${{ inputs.release }}" summen/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE" "$ZIP" --clobber
+          gh release upload "$RELEASE" summen/SHA256SUMS.txt --clobber
+          # nach dem Hochladen: Release-Datei gegen die Summe prüfen
+          mkdir -p kontrolle
+          gh release download "$RELEASE" -p "$ZIP" -D kontrolle --clobber
+          (cd kontrolle && grep "  $ZIP\$" ../summen/SHA256SUMS.txt | shasum -a 256 -c -)

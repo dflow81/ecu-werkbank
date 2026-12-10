@@ -60,7 +60,15 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component clippy
           rustup default 1.99.1
           rustup target add x86_64-pc-windows-gnu
-          sudo apt-get update
+          # apt-get update meldet keinen Fehler, wenn die Ubuntu-Spiegel ausbleiben
+          # (Lauf 48603921879: nur packages.microsoft.com geladen, „Unable to locate
+          # package“) — wiederholen, bis das Paket bekannt ist
+          for i in 1 2 3 4 5; do
+            sudo apt-get update
+            if apt-cache show gcc-mingw-w64-x86-64 >/dev/null 2>&1; then break; fi
+            echo "MinGW-Paket noch unbekannt (Versuch $i), Paketquellen neu laden …"
+            sleep $((i * 10))
+          done
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
 
       - name: Zwischenspeicher (schnellere Läufe)

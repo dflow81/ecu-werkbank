@@ -29,6 +29,20 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Kennzeichen), sondern „Aufnahme 1, 2 …“.
 - **UDS:** Eine verspätete Ablehnung einer früheren Anfrage beendet die aktuelle nicht mehr mit
   einem falschen Fehler; sie wird wie andere fremde Antworten (begrenzt) übersprungen.
+- **Windows-Update gestuft:** Die neue Version wird erst vollständig neben die alte gelegt, dann
+  Datei für Datei getauscht; ein Protokoll im Programmordner hält den Stand fest. Scheitert ein
+  Tausch, wird sofort zurückgetauscht; bricht das Update ab (Absturz, Stromausfall), stellt der
+  nächste Start die vorige Version wieder her und meldet das. Das Aufräumen beim Start entfernt nur
+  noch, was ein Update nachweislich hinterlassen hat.
+- **Große Textkataloge:** Die Labelzuordnung durchsuchte je Steuergerät den ganzen Katalog (bei
+  400 000 Zeilen rund 64 ms je Zuordnung, 235 ms für den ersten Aufbau); ein eigener Index für
+  Labelzeilen (Schema 10) senkt das auf unter 1 ms bzw. rund 40 ms. Beim Ablegen einer Datei wird
+  im Oberflächen-Thread nur noch die Endung geprüft; die vollständige Typprüfung läuft im
+  Hintergrund, und übernommen wird genau der geprüfte Inhalt.
+- **Mac-Build:** baut genau das Release-Tag, prüft Version, Dateiname und Prüfsumme vor dem
+  Anhängen und danach das heruntergeladene Paket; ein manueller Build ohne Release bleibt bei der
+  gewählten Revision. Der Windows-Querbau wartet auf eine vollständige Paketliste (eine
+  vorübergehende Spiegelstörung ließ ihn scheitern).
 
 ### Neu
 - **VCDS-Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften

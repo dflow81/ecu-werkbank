@@ -323,14 +323,15 @@ impl Db {
     /// Quelle. Der Importstempel deckt das Ersetzen durch einen gleich großen Katalog
     /// ab (Quell- und Zeilennummern werden dabei wieder vergeben).
     fn katalog_stand(&self) -> Result<String> {
-        let (q, st, max, n): (Option<String>, Option<String>, Option<i64>, i64) = self.con.query_row(
+        // ohne count(*): das durchliefe bei jeder Zuordnung den ganzen Katalog
+        let (q, st, max): (Option<String>, Option<String>, Option<i64>) = self.con.query_row(
             "SELECT (SELECT group_concat(id || ':' || source_name || ':' || imported_at || ':' || version, ';') FROM (SELECT * FROM data_source ORDER BY id)),
                     (SELECT group_concat(source_id || ':' || value, ';') FROM (SELECT * FROM text_catalog_info WHERE key = ?1 ORDER BY source_id)),
-                    (SELECT max(id) FROM text_catalog), (SELECT count(*) FROM text_catalog)",
+                    (SELECT max(id) FROM text_catalog)",
             [super::textkatalog::STEMPEL],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok(format!("{}|{}|{}|{}|{}", self.con.path().unwrap_or(""), q.unwrap_or_default(), st.unwrap_or_default(), max.unwrap_or(0), n))
+        Ok(format!("{}|{}|{}|{}", self.con.path().unwrap_or(""), q.unwrap_or_default(), st.unwrap_or_default(), max.unwrap_or(0)))
     }
 
     fn label_index(&self) -> Result<Arc<Index>> {
@@ -804,4 +805,124 @@ mod tests {
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Der zwischengespeicherte Labelindex folgt Import, Ersetzen (gleich groß,
+    /// anderer Inhalt) und Entfernen der Katalogquelle.
+    #[test]
+    fn labelindex_folgt_import_ersetzen_entfernen() {
+        use crate::db::textkatalog::{KatalogQuelle, QuellDatei, Textkatalog};
+        let dir = std::env::temp_dir().join(format!("ecuwb-roh-stand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::oeffnen(&dir.join("t.sqlite")).unwrap();
+        let katalog = |datei: &str, feld: &str| Textkatalog {
+            quelle: KatalogQuelle { name: "Stand".into(), ..Default::default() },
+            quelle_datei: vec![QuellDatei { datei: datei.into(), kategorie: "Labeltext".into(), zeilen: vec![format!("001,1,{feld}")] }],
+            ..Default::default()
+        };
+        let namen = |db: &Db| match db.rohlabels("9Z9937081", &[0x09], None).unwrap() {
+            Rohtreffer::Eindeutig { pfad, namen, .. } => Some((pfad, namen.felder.get(&(1, 1)).cloned())),
+            _ => None,
+        };
+        assert_eq!(namen(&db), None);
+        db.textkatalog_importieren(&katalog("Labels/9Z9-937-081.clb", "Feld A")).unwrap();
+        let a = namen(&db).expect("nach dem Import gefunden");
+        assert_eq!(a, ("Labels/9Z9-937-081.clb".to_string(), Some("Feld A".to_string())));
+        assert_eq!(namen(&db), Some(a.clone()), "aus dem Speicher dasselbe");
+        // gleich groß ersetzen: andere Zeile, gleiche Zeilenzahl
+        db.textkatalog_importieren(&katalog("Labels/9Z9-937-081.clb", "Feld B")).unwrap();
+        assert_eq!(namen(&db).unwrap().1.as_deref(), Some("Feld B"));
+        // durch eine andere Datei ersetzen
+        db.textkatalog_importieren(&katalog("Andere/9Z9-937-081.clb", "Feld C")).unwrap();
+        assert_eq!(namen(&db).unwrap().0, "Andere/9Z9-937-081.clb");
+        let q: i64 = db.con.query_row("SELECT id FROM data_source WHERE source_name = 'Stand'", [], |r| r.get(0)).unwrap();
+        assert!(db.quelle_entfernen(q).unwrap());
+        assert_eq!(namen(&db), None, "nach dem Entfernen keine Zuordnung mehr");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zeitmessung mit einem synthetischen Katalog (~400 000 Labelzeilen):
+    /// `cargo test --release --lib rohlabel_zeitmessung -- --ignored --nocapture`
+    #[test]
+    #[ignore = "Zeitmessung, dauert"]
+    fn rohlabel_zeitmessung() {
+        use crate::db::textkatalog::{KatalogQuelle, QuellDatei, Textkatalog};
+        let dir = std::env::temp_dir().join(format!("ecuwb-roh-zeit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::oeffnen(&dir.join("t.sqlite")).unwrap();
+        // 1600 Dateien à 250 Zeilen = 400 000 Zeilen
+        let dateien: Vec<QuellDatei> = (0..1600)
+            .map(|i| QuellDatei {
+                datei: format!("Labels/{}9Z-{:03}-{:03}.clb", i % 10, i / 10 % 1000, i),
+                kategorie: "Labeltext".into(),
+                zeilen: (0..250).map(|z| if z < 200 { format!("{:03},{},Feld {z}", z / 4 + 1, z % 4 + 1) } else { format!("A{:03},0,Kanal {z}", z) }).collect(),
+            })
+            .collect();
+        let k = Textkatalog { quelle: KatalogQuelle { name: "Zeit".into(), ..Default::default() }, quelle_datei: dateien, ..Default::default() };
+        let mess = |was: &str, f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            f();
+            eprintln!("{was:<45} {:>8.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        };
+        mess("Import (400 000 Zeilen)", &mut || {
+            db.textkatalog_importieren(&k).unwrap();
+        });
+        for sql in [
+            "SELECT source_id, file FROM text_catalog WHERE kind = 'LABEL' GROUP BY source_id, file ORDER BY source_id, file",
+            "SELECT text FROM text_catalog WHERE source_id = 1 AND kind = 'LABEL' AND file = 'x' ORDER BY line_no, id",
+        ] {
+            let mut st = db.con.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect();
+            eprintln!("Plan: {}", plan.join(" | "));
+        }
+        mess("Katalogstand (je Abfrage)", &mut || {
+            db.katalog_stand().unwrap();
+        });
+        mess("Labelindex Erstaufbau", &mut || {
+            db.label_index().unwrap();
+        });
+        mess("Labelindex aus dem Speicher", &mut || {
+            db.label_index().unwrap();
+        });
+        mess("100 Zuordnungen (Teilenummern)", &mut || {
+            for i in 0..100 {
+                let _ = db.rohlabels(&format!("{}9Z{:03}{:03}", i % 10, i / 10 % 1000, i), &[0x01], None).unwrap();
+            }
+        });
+        mess("Zeilen einer Datei", &mut || {
+            db.label_zeilen(1, "Labels/09Z-000-000.clb").unwrap();
+        });
+        // Drag-and-drop desselben Umfangs als Datei: Typ, Hintergrundprüfung, Übernahme
+        let pfad = dir.join("gross.toml");
+        let mut t = String::from("[quelle]\nname = \"Abgelegt\"\n");
+        for d in &k.quelle_datei {
+            t.push_str(&format!("\n[[quelle_datei]]\ndatei = \"{}\"\nkategorie = \"Labeltext\"\nzeilen = [\n", d.datei));
+            for z in &d.zeilen {
+                t.push_str(&format!("  \"{z}\",\n"));
+            }
+            t.push_str("]\n");
+        }
+        std::fs::write(&pfad, &t).unwrap();
+        eprintln!("Ablagedatei {:.1} MB, {} Zeilen", t.len() as f64 / 1e6, t.lines().count());
+        mess("Ablegen: Art erkennen", &mut || {
+            crate::db::import::erkennen(&pfad).unwrap();
+        });
+        let mut g = None;
+        mess("Ablegen: Prüfung im Hintergrundauftrag", &mut || {
+            g = Some(crate::db::import::pruefen(&pfad, "", "", &|_| {}).unwrap());
+        });
+        let mut fp = 0;
+        mess("Ablegen: Abgleich mit der Datenbank", &mut || {
+            fp = crate::db::import::abgleichen(&db, g.take().unwrap()).unwrap().fingerabdruck;
+        });
+        mess("Ablegen: Übernahme (gleicher Inhalt)", &mut || {
+            crate::db::import::datei_wie_geprueft(&db, &pfad, "", "", fp).unwrap();
+        });
+        mess("Labelindex nach der Übernahme", &mut || {
+            db.label_index().unwrap();
+        });
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

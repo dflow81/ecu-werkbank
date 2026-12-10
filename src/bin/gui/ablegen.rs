@@ -7,12 +7,13 @@ use super::*;
 /// Was mit einer abgelegten Datei passiert.
 #[derive(Debug, PartialEq)]
 pub(super) enum Ziel {
-    /// Datenpaket (TOML/JSON), ODX/PDX → Fahrzeug-Datenbank
+    /// Datenpaket, Textkatalog, Label-Datei (TOML/JSON), ODX/PDX → Fahrzeug-Datenbank.
+    /// Welche Art genau, prüft erst die Vorschau im Hintergrund (eine große Datei
+    /// würde das Fenster sonst beim Ablegen anhalten).
     Datenbank,
     Mitschnitt,
     Dbc,
     Kurven,
-    Label,
     Datensicherung,
     Unbekannt,
 }
@@ -23,11 +24,8 @@ pub(super) fn ziel_fuer(p: &std::path::Path) -> Ziel {
         "log" | "txt" | "asc" | "candump" => Ziel::Mitschnitt,
         "dbc" => Ziel::Dbc,
         "csv" => Ziel::Kurven,
-        "toml" => match ecu_werkbank::db::import::erkennen(p) {
-            Ok(ecu_werkbank::db::import::Art::Datenpaket | ecu_werkbank::db::import::Art::Textkatalog) => Ziel::Datenbank,
-            _ => Ziel::Label,
-        },
-        "json" | "odx" | "pdx" | "odx-d" => Ziel::Datenbank,
+        // nur nach der Endung — gelesen und geprüft wird im Hintergrund (Vorschau)
+        "toml" | "json" | "odx" | "pdx" | "odx-d" => Ziel::Datenbank,
         "zip" => Ziel::Datensicherung,
         // eigenes Format, das ein Plugin-Importer liest
         e if !e.is_empty() && ecu_werkbank::plugins::importer_endungen().iter().any(|x| x == e) => Ziel::Datenbank,
@@ -68,8 +66,6 @@ impl App {
                     self.scope_csv_laden(&p);
                     self.tab = Tab::Scope;
                 }
-                // Label-Dateien kommen wie alles andere über die Vorschau in die Datenbank
-                Ziel::Label => fuer_db.push(p),
                 Ziel::Datensicherung => {
                     self.status = tr!("Datensicherung zurückspielen bitte bewusst über Fahrzeug → Fahrzeuge & Wartung → Datensicherung.");
                     self.tab = Tab::Fahrzeuge;
@@ -92,7 +88,14 @@ mod tests {
         assert_eq!(z("x.asc"), Ziel::Mitschnitt);
         assert_eq!(z("vw_pq.dbc"), Ziel::Dbc);
         assert_eq!(z("scope.csv"), Ziel::Kurven);
-        assert_eq!(z("09-bordnetz.toml"), Ziel::Label);
+        // Label-Datei und großer Katalog: beide erst in der Vorschau (Hintergrund) geprüft
+        assert_eq!(z("09-bordnetz.toml"), Ziel::Datenbank);
+        let gross = std::env::temp_dir().join(format!("ecuwb-ablegen-{}.toml", std::process::id()));
+        std::fs::write(&gross, "kein = [gültiges TOML").unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(ziel_fuer(&gross), Ziel::Datenbank, "Inhalt wird beim Ablegen nicht gelesen");
+        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+        let _ = std::fs::remove_file(&gross);
         assert_eq!(z("sicherung.zip"), Ziel::Datensicherung);
         assert_eq!(z("bild.png"), Ziel::Unbekannt);
         assert_eq!(z("paket.json"), Ziel::Datenbank);

@@ -34,7 +34,9 @@ impl App {
     pub(super) fn update_tick(&mut self, ctx: &egui::Context) {
         if !self.upd.beim_start_geprueft {
             self.upd.beim_start_geprueft = true;
-            update::aufraeumen();
+            if let update::Aufgeraeumt::Wiederhergestellt(v) = update::aufraeumen() {
+                self.status = tr!("Das Update auf {a} wurde unterbrochen — die vorige Version ist wiederhergestellt. Bitte das Programm neu starten.", a = v);
+            }
             // nicht im Demo-/Foto-Betrieb mit fremdem Datenordner
             if self.foto.is_none() && self.upd_einst().faellig(ecu_werkbank::report::unix_now()) {
                 self.update_suchen(false);

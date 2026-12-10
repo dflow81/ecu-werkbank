@@ -7,8 +7,14 @@
 //! - AppImage: neue Datei neben die alte schreiben und darüber umbenennen
 //!   (der laufende Prozess behält die alte Datei, Verknüpfungen bleiben gültig)
 //! - .deb (`/usr/bin`): `pkexec apt-get install` (fragt nach dem Passwort)
-//! - Windows-ZIP: mit `tar` entpacken (ab Windows 10 dabei), laufende `.exe`
-//!   erst in `.alt` umbenennen, dann ersetzen; `.alt` räumt der nächste Start weg
+//! - Windows-ZIP: mit `tar` entpacken (ab Windows 10 dabei) und **gestuft**
+//!   einspielen ([`ordner_einspielen`]): die neue Fassung liegt erst vollständig
+//!   in `<Programmordner>/.ecu-werkbank-update/neu`, ein Protokoll beschreibt den
+//!   Tausch; jede ersetzte Datei (auch die laufende `.exe`) wird nach `…/alt`
+//!   verschoben. Scheitert ein Schritt, wird sofort zurückgetauscht; bricht der
+//!   Rechner mittendrin ab, stellt der nächste Start den vorigen Stand her
+//!   ([`aufraeumen`]). Entfernt wird beim Start nur, was ein abgeschlossenes
+//!   Update laut Protokoll hinterlassen hat
 //! - Mac-ZIP: mit `ditto` entpacken, `.app` austauschen
 //! - selbst gebaut (`install.sh`, `cargo`): nur Hinweis, nichts wird ersetzt
 //!
@@ -427,29 +433,213 @@ fn windows_ersetzen(zip: &Path, ordner: &Path, ziel: &Path) -> Result<Option<Pat
         bail!(tr!("Entpacken fehlgeschlagen ({a}).", a = st));
     }
     let quelle = inhalt(&entpackt, None)?;
-    ordner_einspielen(&quelle, ziel)?;
+    ordner_einspielen(&quelle, ziel, &ordner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())?;
     Ok(Some(ziel.join(if cfg!(windows) { "ecu-werkbank-gui.exe" } else { "ecu-werkbank-gui" })))
 }
 
-/// Alle Dateien aus `quelle` nach `ziel` kopieren; vorhandene (auch laufende .exe)
-/// werden erst zu `<name>.alt` umbenannt.
-fn ordner_einspielen(quelle: &Path, ziel: &Path) -> Result<()> {
-    for e in std::fs::read_dir(quelle)?.flatten() {
-        let von = e.path();
-        let nach = ziel.join(e.file_name());
-        if von.is_dir() {
-            std::fs::create_dir_all(&nach)?;
-            ordner_einspielen(&von, &nach)?;
+/// Ordner für Stufe, Sicherung und Protokoll eines Updates im Programmordner.
+const UPDATE_ORDNER: &str = ".ecu-werkbank-update";
+
+/// Protokoll eines Ordner-Updates (`<Programmordner>/.ecu-werkbank-update/zustand.toml`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Protokoll {
+    version: String,
+    /// "laeuft" = Tausch begonnen, "fertig" = vollständig getauscht
+    zustand: String,
+    /// relative Pfade aller neuen Dateien; `gesichert` = vorher vorhanden, liegt in `alt/`
+    datei: Vec<ProtokollDatei>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ProtokollDatei {
+    pfad: String,
+    gesichert: bool,
+}
+
+fn protokoll_schreiben(u: &Path, p: &Protokoll) -> Result<()> {
+    let tmp = u.join("zustand.toml.neu");
+    std::fs::write(&tmp, toml::to_string(p)?)?;
+    std::fs::rename(&tmp, u.join("zustand.toml"))?;
+    Ok(())
+}
+
+fn dateien_unter(d: &Path, basis: &Path, v: &mut Vec<String>) -> Result<()> {
+    for e in std::fs::read_dir(d)?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            dateien_unter(&p, basis, v)?;
+        } else if let Ok(r) = p.strip_prefix(basis) {
+            v.push(r.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test: Fehler vor dem Tausch der n-ten Datei auslösen.
+    static FEHLER_BEI_DATEI: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Test: nach der n-ten Datei „abstürzen“ (ohne Zurücktauschen aufhören).
+    static ABSTURZ_NACH_DATEI: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Neue Fassung aus `quelle` gestuft nach `ziel` einspielen (siehe Moduldoku).
+/// Andere Dateien im Programmordner bleiben. Fehler: alles zurück, `ziel` wie vorher.
+#[cfg_attr(not(test), allow(clippy::unused_enumerate_index))]
+fn ordner_einspielen(quelle: &Path, ziel: &Path, version: &str) -> Result<()> {
+    // ein offenes Update von früher zuerst bereinigen
+    offenes_update_beheben(ziel)?;
+    let u = ziel.join(UPDATE_ORDNER);
+    let _ = std::fs::remove_dir_all(&u);
+    let (stufe, sicherung) = (u.join("neu"), u.join("alt"));
+    // 1. vollständig vorstufen (im Programmordner = gleiches Laufwerk, Umbenennen geht)
+    let mut liste = Vec::new();
+    let vorstufen = (|| -> Result<()> {
+        dateien_unter(quelle, quelle, &mut liste)?;
+        liste.sort();
+        for r in &liste {
+            let nach = stufe.join(r);
+            std::fs::create_dir_all(nach.parent().expect("Datei hat Ordner"))?;
+            std::fs::copy(quelle.join(r), &nach).with_context(|| tr!("Schreiben: {a}", a = nach.display()))?;
+            let d = ziel.join(r);
+            if d.is_dir() {
+                bail!(tr!("Kann {a} nicht ersetzen: dort ist ein Ordner.", a = d.display()));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = vorstufen {
+        let _ = std::fs::remove_dir_all(&u);
+        return Err(e.context(tr!("Update nicht eingespielt — die installierte Version ist unverändert")));
+    }
+    let mut prot = Protokoll {
+        version: version.to_string(),
+        zustand: "laeuft".into(),
+        datei: liste.iter().map(|r| ProtokollDatei { pfad: r.clone(), gesichert: ziel.join(r).exists() }).collect(),
+    };
+    protokoll_schreiben(&u, &prot)?;
+    // 2. tauschen: vorhandene Datei nach alt/, neue aus der Stufe an ihren Platz
+    for (_i, d) in prot.datei.iter().enumerate() {
+        #[cfg(test)]
+        if FEHLER_BEI_DATEI.with(|f| f.get()) == Some(_i) {
+            let e = anyhow::anyhow!("Testfehler vor Datei {_i}");
+            return Err(match zuruecktauschen(ziel, &u, &prot) {
+                Ok(()) => e.context(tr!("Update abgebrochen — die vorige Version ist wiederhergestellt")),
+                Err(z) => e.context(tr!("Update abgebrochen, Zurücktauschen unvollständig ({a}); der nächste Start versucht es erneut", a = format!("{z:#}"))),
+            });
+        }
+        let schritt = (|| -> Result<()> {
+            let nach = ziel.join(&d.pfad);
+            if d.gesichert {
+                let s = sicherung.join(&d.pfad);
+                std::fs::create_dir_all(s.parent().expect("Datei hat Ordner"))?;
+                std::fs::rename(&nach, &s).with_context(|| tr!("Kann {a} nicht ersetzen (Schreibrechte?)", a = nach.display()))?;
+            }
+            std::fs::create_dir_all(nach.parent().expect("Datei hat Ordner"))?;
+            std::fs::rename(stufe.join(&d.pfad), &nach).with_context(|| tr!("Schreiben: {a}", a = nach.display()))?;
+            Ok(())
+        })();
+        if let Err(e) = schritt {
+            return Err(match zuruecktauschen(ziel, &u, &prot) {
+                Ok(()) => e.context(tr!("Update abgebrochen — die vorige Version ist wiederhergestellt")),
+                Err(z) => e.context(tr!("Update abgebrochen, Zurücktauschen unvollständig ({a}); der nächste Start versucht es erneut", a = format!("{z:#}"))),
+            });
+        }
+        #[cfg(test)]
+        if ABSTURZ_NACH_DATEI.with(|f| f.get()) == Some(_i) {
+            bail!("Testabsturz nach Datei {_i}");
+        }
+    }
+    // 3. fertig: alt/ darf der nächste Start entfernen
+    prot.zustand = "fertig".into();
+    protokoll_schreiben(&u, &prot)?;
+    let _ = std::fs::remove_dir_all(&stufe);
+    Ok(())
+}
+
+/// Getauschte Dateien zurück: neue weg (in die Stufe), gesicherte an ihren Platz.
+/// Danach ist das Update spurlos weg.
+fn zuruecktauschen(ziel: &Path, u: &Path, prot: &Protokoll) -> Result<()> {
+    let (stufe, sicherung) = (u.join("neu"), u.join("alt"));
+    let mut fehler = Vec::new();
+    for d in prot.datei.iter().rev() {
+        let (nach, s, st) = (ziel.join(&d.pfad), sicherung.join(&d.pfad), stufe.join(&d.pfad));
+        // schon getauscht? (neue Datei steht nicht mehr in der Stufe)
+        if st.exists() {
             continue;
         }
         if nach.exists() {
-            let alt = alt_name(&nach);
-            let _ = std::fs::remove_file(&alt);
-            std::fs::rename(&nach, &alt).with_context(|| tr!("Kann {a} nicht ersetzen (Schreibrechte?)", a = nach.display()))?;
+            // die laufende .exe lässt sich unter Windows umbenennen, aber nicht löschen
+            let _ = std::fs::create_dir_all(st.parent().expect("Datei hat Ordner"));
+            if let Err(e) = std::fs::rename(&nach, &st) {
+                fehler.push(format!("{}: {e}", nach.display()));
+                continue;
+            }
         }
-        std::fs::copy(&von, &nach).with_context(|| tr!("Schreiben: {a}", a = nach.display()))?;
+        if d.gesichert && s.exists() {
+            if let Err(e) = std::fs::rename(&s, &nach) {
+                fehler.push(format!("{}: {e}", nach.display()));
+            }
+        }
     }
+    if !fehler.is_empty() {
+        bail!(fehler.join("; "));
+    }
+    let _ = std::fs::remove_dir_all(u);
     Ok(())
+}
+
+/// Was der Start mit einem Update-Rest gemacht hat.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Aufgeraeumt {
+    Nichts,
+    /// abgeschlossenes Update: Sicherung des vorigen Stands entfernt
+    Abgeschlossen(String),
+    /// unterbrochenes Update: vorige Version wiederhergestellt (Neustart empfohlen)
+    Wiederhergestellt(String),
+}
+
+/// Update-Rest im Programmordner behandeln: abgeschlossen → Sicherung entfernen;
+/// unterbrochen → vorigen Stand wiederherstellen.
+fn offenes_update_beheben(ziel: &Path) -> Result<Aufgeraeumt> {
+    let u = ziel.join(UPDATE_ORDNER);
+    let Ok(text) = std::fs::read_to_string(u.join("zustand.toml")) else {
+        // ohne Protokoll: nur eine Stufe, die nie getauscht wurde
+        if u.is_dir() {
+            std::fs::remove_dir_all(&u)?;
+        }
+        return Ok(Aufgeraeumt::Nichts);
+    };
+    let prot: Protokoll = toml::from_str(&text).context(tr!("Update-Protokoll lesen"))?;
+    if prot.zustand == "fertig" {
+        // die alte .exe ist gerade erst frei geworden: notfalls beim nächsten Start
+        let _ = std::fs::remove_dir_all(&u);
+        return Ok(Aufgeraeumt::Abgeschlossen(prot.version));
+    }
+    zuruecktauschen(ziel, &u, &prot)?;
+    Ok(Aufgeraeumt::Wiederhergestellt(prot.version))
+}
+
+/// Nach einem Update beim Start aufrufen: Reste eines abgeschlossenen Updates
+/// entfernen, ein unterbrochenes rückgängig machen. Von älteren Versionen
+/// hinterlassene `<datei>.alt` werden nur entfernt, wenn `<datei>` daneben liegt.
+pub fn aufraeumen() -> Aufgeraeumt {
+    let Art::Windows(dir) = art() else { return Aufgeraeumt::Nichts };
+    let r = offenes_update_beheben(&dir).unwrap_or(Aufgeraeumt::Nichts);
+    let mut stapel = vec![dir];
+    while let Some(d) = stapel.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != UPDATE_ORDNER) {
+                    stapel.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "alt") && p.with_extension("").is_file() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    r
 }
 
 fn alt_name(p: &Path) -> PathBuf {
@@ -482,23 +672,6 @@ fn mac_ersetzen(zip: &Path, ordner: &Path, app: &Path) -> Result<Option<PathBuf>
     }
     let _ = std::fs::remove_dir_all(&alt);
     Ok(Some(app.to_path_buf()))
-}
-
-/// Nach einem Update: Reste (`*.alt`) des vorigen Stands wegräumen. Beim Start aufrufen.
-pub fn aufraeumen() {
-    if let Art::Windows(dir) = art() {
-        let mut stapel = vec![dir];
-        while let Some(d) = stapel.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stapel.push(p);
-                } else if p.extension().is_some_and(|x| x == "alt") {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
-        }
-    }
 }
 
 /// Neue Version starten (die laufende beendet sich danach selbst).
@@ -629,25 +802,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ordner_ersetzen_benennt_vorhandenes_um() {
-        let t = std::env::temp_dir().join(format!("ecu-upd-test-{}", std::process::id()));
+    fn programmordner(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let t = std::env::temp_dir().join(format!("ecu-upd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
         let (q, z) = (t.join("quelle"), t.join("ziel"));
         std::fs::create_dir_all(q.join("schriften")).unwrap();
         std::fs::create_dir_all(&z).unwrap();
         std::fs::write(q.join("prog.exe"), b"neu").unwrap();
+        std::fs::write(q.join("hilfe.exe"), b"hilfe neu").unwrap();
         std::fs::write(q.join("schriften/OFL.txt"), b"lizenz").unwrap();
         std::fs::write(z.join("prog.exe"), b"alt").unwrap();
+        std::fs::write(z.join("hilfe.exe"), b"hilfe alt").unwrap();
         std::fs::write(z.join("eigene.txt"), b"bleibt").unwrap();
-        ordner_einspielen(&q, &z).unwrap();
-        assert_eq!(std::fs::read(z.join("prog.exe")).unwrap(), b"neu");
-        assert_eq!(std::fs::read(z.join("prog.exe.alt")).unwrap(), b"alt");
-        assert_eq!(std::fs::read(z.join("schriften/OFL.txt")).unwrap(), b"lizenz");
-        assert_eq!(std::fs::read(z.join("eigene.txt")).unwrap(), b"bleibt");
-        // zweites Update: altes .alt wird ersetzt
+        std::fs::write(z.join("fremd.alt"), b"nicht von uns").unwrap();
+        (t, q, z)
+    }
+
+    fn lesen(z: &Path, r: &str) -> Option<Vec<u8>> {
+        std::fs::read(z.join(r)).ok()
+    }
+
+    #[test]
+    fn ordner_update_gestuft_und_abgeschlossen() {
+        let (t, q, z) = programmordner("ok");
+        ordner_einspielen(&q, &z, "1.9.0").unwrap();
+        assert_eq!(lesen(&z, "prog.exe").unwrap(), b"neu");
+        assert_eq!(lesen(&z, "schriften/OFL.txt").unwrap(), b"lizenz");
+        assert_eq!(lesen(&z, "eigene.txt").unwrap(), b"bleibt");
+        assert_eq!(lesen(&z, ".ecu-werkbank-update/alt/prog.exe").unwrap(), b"alt", "vorige Fassung gesichert");
+        // nächster Start: nur die Reste des abgeschlossenen Updates weg
+        assert_eq!(offenes_update_beheben(&z).unwrap(), Aufgeraeumt::Abgeschlossen("1.9.0".into()));
+        assert!(!z.join(UPDATE_ORDNER).exists());
+        assert_eq!(lesen(&z, "fremd.alt").unwrap(), b"nicht von uns");
+        // zweites Update
         std::fs::write(q.join("prog.exe"), b"neuer").unwrap();
-        ordner_einspielen(&q, &z).unwrap();
-        assert_eq!(std::fs::read(z.join("prog.exe.alt")).unwrap(), b"neu");
+        ordner_einspielen(&q, &z, "1.9.1").unwrap();
+        assert_eq!(lesen(&z, "prog.exe").unwrap(), b"neuer");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Fehler zwischen zwei Dateiersetzungen: sofort zurück, Version wie vorher.
+    #[test]
+    fn ordner_update_fehler_zwischen_zwei_dateien() {
+        let (t, q, z) = programmordner("fehler");
+        FEHLER_BEI_DATEI.with(|f| f.set(Some(1)));
+        let e = ordner_einspielen(&q, &z, "1.9.0").unwrap_err();
+        FEHLER_BEI_DATEI.with(|f| f.set(None));
+        assert!(format!("{e:#}").contains("vorige Version ist wiederhergestellt"), "{e:#}");
+        assert_eq!((lesen(&z, "hilfe.exe").unwrap(), lesen(&z, "prog.exe").unwrap()), (b"hilfe alt".to_vec(), b"alt".to_vec()));
+        assert!(lesen(&z, "schriften/OFL.txt").is_none(), "neue Datei wieder weg");
+        assert!(!z.join(UPDATE_ORDNER).exists());
+        // ein neuer Versuch klappt
+        ordner_einspielen(&q, &z, "1.9.0").unwrap();
+        assert_eq!(lesen(&z, "prog.exe").unwrap(), b"neu");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Abbruch mittendrin (Rechner aus): der nächste Start stellt den vorigen Stand her.
+    #[test]
+    fn ordner_update_neustart_mit_offenem_update() {
+        let (t, q, z) = programmordner("offen");
+        ABSTURZ_NACH_DATEI.with(|f| f.set(Some(0)));
+        assert!(ordner_einspielen(&q, &z, "1.9.0").is_err());
+        ABSTURZ_NACH_DATEI.with(|f| f.set(None));
+        // halb getauscht: erste Datei neu, zweite alt
+        assert_eq!(lesen(&z, "hilfe.exe").unwrap(), b"hilfe neu");
+        assert_eq!(lesen(&z, "prog.exe").unwrap(), b"alt");
+        assert_eq!(offenes_update_beheben(&z).unwrap(), Aufgeraeumt::Wiederhergestellt("1.9.0".into()));
+        assert_eq!((lesen(&z, "hilfe.exe").unwrap(), lesen(&z, "prog.exe").unwrap()), (b"hilfe alt".to_vec(), b"alt".to_vec()));
+        assert!(lesen(&z, "schriften/OFL.txt").is_none());
+        assert!(!z.join(UPDATE_ORDNER).exists());
+        assert_eq!(lesen(&z, "eigene.txt").unwrap(), b"bleibt");
+        assert_eq!(offenes_update_beheben(&z).unwrap(), Aufgeraeumt::Nichts);
         let _ = std::fs::remove_dir_all(&t);
     }
 
