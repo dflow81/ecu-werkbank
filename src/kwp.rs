@@ -1383,7 +1383,7 @@ pub fn verbauliste_9f(raw: &[u8]) -> Vec<VerbauEintrag> {
 /// [`verbauliste_9f`] vertauscht. Aus einem eigenen Mitschnitt am Polo 6R
 /// (Gateway 6N0 909 901, 05.12.2026): das Werkstattgerät fragt erst `1A 9F`
 /// (abgelehnt), dann `22 04 A1`; Status Bit 0 = verbaut, Bit 2 = Fehler — genau
-/// die 11 Steuergeräte des Scans verbaut, der Motor (P0019 gespeichert) mit 05.
+/// die 11 Steuergeräte des Scans verbaut, der Motor (Fehler 6443 gespeichert) mit 05.
 pub fn verbauliste_04a1(raw: &[u8]) -> Vec<VerbauEintrag> {
     raw.as_chunks::<4>().0.iter().map(|r| VerbauEintrag { adresse: r[0], tp20: r[1], bus: r[3], status: r[2] }).collect()
 }

@@ -5,6 +5,11 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Behoben
+- **Polo 6R Motor (Simos 11.1, 0x7E0) zeigte „P0019 Kurbelwelle/Nockenwelle Bank 2“:** Das
+  Steuergerät meldet VAG-Fehlernummern, nennt das Format aber nicht. 0x00192B ist die Nummer
+  6443 (Spannungsversorgung Klemme 30), wie im Werkstatt-Diagnosegerät. Auf den OBD-Adressen
+  gilt ein Gerät ohne Formatangabe jetzt als VAG-Nummer, wenn seine Teilenummer (F187) eine
+  VW-Teilenummer ist; kleine Nummern bekommen keine irreführende SAE-Form daneben.
 - **Große Dateien importieren, ohne dass das Fenster stehen bleibt:** Vorschau und Übernahme
   (Werkzeuge → Fahrzeug-Datenbank → Datei importieren) laufen in einem eigenen Ablauf mit eigener
   Verbindung zur Datenbank; die Seite zeigt den Arbeitsstand („Datei 1 von 2 …: Inhalt prüfen“).

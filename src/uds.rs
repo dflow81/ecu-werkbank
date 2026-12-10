@@ -292,7 +292,16 @@ impl<'a> Uds<'a> {
         }
         let hersteller = match self.dtc_format() {
             Some(f) => f == DTC_FORMAT_ISO14229,
-            None => self.tx.is_some_and(|t| !(0x7E0..=0x7E7).contains(&t)),
+            None => match self.tx {
+                Some(t) if !(0x7E0..=0x7E7).contains(&t) => true,
+                // OBD-Adresse ohne Formatangabe: VW-Motorsteuergeräte wie der Simos 11.1
+                // (Polo 6R, 03E 906 019 B) lehnen 0x19 0x01 ab und melden trotzdem
+                // VAG-Fehlernummern: 0x00192B = 6443 „Spannungsversorgung Klemme 30“
+                // (so im Werkstatt-Diagnosegerät), nicht P0019 mit Fehlerart 2B.
+                // Erkannt an der VW-Teilenummer (0x22 F187), sonst genormte P-Codes.
+                Some(_) => self.read_data_by_id(0xF187).is_ok_and(|r| vw_teilenummer(&String::from_utf8_lossy(&r))),
+                None => false,
+            },
         };
         if hersteller {
             for d in &mut l {
@@ -465,9 +474,22 @@ impl Dtc {
 
     /// Bei Herstellernummern dieselben drei Byte in SAE-Form mit Fehlerart,
     /// z. B. 9456433 = 0x904B31 → „B104B 31“ (so zeigt es das Werkstattgerät daneben).
+    /// Nummern unter 0x10000 (erstes Byte 0, VW-Motorsteuergeräte auf 0x7E0) sind
+    /// fortlaufende VAG-Nummern ohne SAE-Bedeutung: 6443 = 0x00192B ist kein „P0019 2B“.
     pub fn sae(&self) -> Option<String> {
-        self.hersteller.then(|| format!("{} {:02X}", Dtc { hersteller: false, ..self.clone() }.code(), self.raw & 0xFF))
+        (self.hersteller && self.raw > 0xFFFF).then(|| format!("{} {:02X}", Dtc { hersteller: false, ..self.clone() }.code(), self.raw & 0xFF))
     }
+}
+
+/// VW-Teilenummer wie „03E906019B“ oder „6R0920860J“ (DID F187): drei Zeichen
+/// Fahrzeugtyp, sechs Ziffern, höchstens drei Buchstaben Index.
+pub fn vw_teilenummer(s: &str) -> bool {
+    let t = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let b = t.as_bytes();
+    (9..=12).contains(&b.len())
+        && b[..3].iter().all(u8::is_ascii_alphanumeric)
+        && b[3..9].iter().all(u8::is_ascii_digit)
+        && b[9..].iter().all(u8::is_ascii_uppercase)
 }
 
 /// Antwort auf RequestDownload/-Upload (ohne SID): [lengthFormat][maxNumberOfBlockLength].
@@ -646,6 +668,19 @@ mod tests_routine {
         let w = Dtc { raw: 9_456_433, status: 0x11, hersteller: true };
         assert_eq!(w.sae().as_deref(), Some("B104B 31"));
         assert_eq!(Dtc { hersteller: false, ..w }.sae(), None);
+        // Polo 6R Simos 11.1 auf 0x7E0: VAG-Nummer, wie im Werkstatt-Diagnosegerät
+        let m = Dtc { raw: 0x00192B, status: 0x20, hersteller: true };
+        assert_eq!((m.code(), m.sae()), ("6443".to_string(), None));
+    }
+
+    #[test]
+    fn vw_teilenummern() {
+        for t in ["03E906019B ", "6R0920860J", "5K0937086", "1K0907379CD", "03C906016"] {
+            assert!(vw_teilenummer(t), "{t}");
+        }
+        for t in ["", "SIMOS11.1", "AV6A-12A650-AB", "000-00000.00.0000000000", "03E 906 019 B"] {
+            assert!(!vw_teilenummer(t), "{t}");
+        }
     }
 
     use super::*;

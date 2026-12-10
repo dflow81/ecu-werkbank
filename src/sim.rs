@@ -1724,7 +1724,9 @@ mod tests {
         // den das Werkstattgerät (Maske 0xAE) nicht zeigt
         assert_eq!(r.total_dtcs(), 1);
         let motor = r.modules.iter().find(|m| m.can.starts_with("0x7e0")).unwrap();
-        assert!(motor.dtcs.as_ref().unwrap()[0].code.starts_with("P0019"), "{:?}", motor.dtcs);
+        // Simos 11.1: VAG-Nummer 6443 (Spannungsversorgung Klemme 30) wie im
+        // Werkstatt-Diagnosegerät, kein P0019 „Bank 2“ am Dreizylinder
+        assert_eq!(motor.dtcs.as_ref().unwrap()[0].code, "6443", "{:?}", motor.dtcs);
         assert!(r.modules.iter().any(|m| m.name == "Lenkwinkelsensor"));
         // Altes Gateway: 1A 9F abgelehnt → Verbauliste über 22 04 A1
         let l = gw.unwrap();
