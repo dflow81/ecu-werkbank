@@ -150,13 +150,21 @@ enum DbAktion {
     Quellen,
     /// Aufräumen: Anpassungskanäle ohne echten Namen („Kanal 4“) löschen
     Aufraeumen,
-    /// Was die Datenbank zu einer Teilenummer weiß (Anpassung, Codierung, Messwerte, Fehler)
+    /// Was die Datenbank zu einer Teilenummer weiß (Anpassung, Codierung, Messwerte, Fehler).
+    /// Namen von Kanälen, Codier-Bits und Messwertfeldern nur bei genau gleicher
+    /// Teilenummer und Adresse; ähnliche Treffer als Hinweis
     Teil {
         /// z. B. 5K0937086 oder "1K0 907 379 CD"
         teilenummer: String,
-        /// Diagnoseadresse (hex, z. B. 17) — nötig, wenn dieselbe Teilenummer an mehreren Adressen steht
+        /// Diagnoseadresse (hex, z. B. 17); ohne: Namen je Adresse getrennt
         #[arg(long)]
         adresse: Option<String>,
+    },
+    /// Bevorzugte Quelle für Namen von Kanälen, Codier-Bits und Messwertfeldern, wenn
+    /// Quellen sich widersprechen (ohne Angabe: zeigen; „-“: keine Vorgabe, neueste Quelle gewinnt)
+    Bevorzugt {
+        /// Name der Quelle, wie in „db quellen“
+        quelle: Option<String>,
     },
     /// Im lokalen Textkatalog suchen (Kennung, Dateiname oder Text) — nur Referenz
     Katalog {
@@ -3121,17 +3129,35 @@ fn coding_read(be: &Backend, tx: u16, rx: u16, did: u16, ecu: u16, db: &LabelDb)
 
 /// Codier-Bytes aufschlüsseln: alle Bytes als Bits, dazu die Namen aus deinen
 /// Codiertexten (über `tx`) und `[[coding]]`-Labels (über `ecu`).
-fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, teil: Option<&str>) {
-    let mut labels: Vec<ecu_werkbank::labels::Coding> = ecu.and_then(|e| db.coding(e)).map(|c| c.to_vec()).unwrap_or_default();
-    // Sonst Codier-Bits aus der Fahrzeug-Datenbank über die Teilenummer
+/// `teil`: Teilenummer des Geräts mit seiner Adresse (TP-2.0-Kanal oder Diagnoseadresse)
+/// — für die Bit-Namen der Fahrzeug-Datenbank.
+fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, teil: Option<(&str, ecu_werkbank::db::anzeigenamen::Geraeteadresse)>) {
+    let lokal: Vec<ecu_werkbank::labels::Coding> = ecu.and_then(|e| db.coding(e)).map(|c| c.to_vec()).unwrap_or_default();
+    let mut labels = lokal.clone();
+    let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
+    // Regeln (benötigt/schließt aus) wie bisher: ohne eigene Labels die der Datenbank
     if labels.is_empty() {
-        let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
-        if let Some(w) = teil.and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, adresse)).filter(|w| !w.codierung.is_empty()) {
-            println!("{}", tr!("Bit-Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
+        let fuer_lookup = match teil.map(|(_, g)| g) {
+            Some(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(k)) => Some(u16::from(k)),
+            _ => adresse,
+        };
+        if let Some(w) = teil.and_then(|(t, _)| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, fuer_lookup)).filter(|w| !w.codierung.is_empty()) {
             labels = w.codierung.into_iter().map(|c| ecu_werkbank::labels::Coding { byte: c.byte, bit: c.bit, name: c.name, benoetigt: c.benoetigt, schliesst_aus: c.schliesst_aus }).collect();
         }
     }
-    let labels = &labels[..];
+    // Beschriftung: eigene Labels zuerst, fehlende Namen aus der Datenbank — nur bei
+    // genau passender Teilenummer und Adresse
+    let namen = match teil {
+        Some((t, g)) => ecu_werkbank::db::anzeigenamen::falls_vorhanden(t, g, &[]),
+        None => Default::default(),
+    };
+    if !namen.codierung.is_empty() {
+        println!("{}", tr!("Bit-Namen aus der Fahrzeug-Datenbank ({a}, Adresse {b}) — eigene Labels gehen vor", a = namen.teilenummer, b = namen.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
+    }
+    // (Beschriftung nur aus eigenen Labels + Anzeigenamen, nicht aus den Regel-Einträgen)
+    let anzeige = ecu_werkbank::codiertexte::beschriftung_ergaenzen(&lokal, &namen.codier_labels());
+    let regel_labels = &labels[..];
+    let labels = &anzeige[..];
     // Ohne CAN-ID: Labels allein (eigene Texte hängen an der CAN-ID)
     let tx_key = tx.unwrap_or(u16::MAX);
     let texte = if tx.is_some() { ecu_werkbank::codiertexte::Texte::laden() } else { Default::default() };
@@ -3139,7 +3165,7 @@ fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, t
     for z in texte.aufschluesseln(tx_key, labels, bytes) {
         println!("  {z}");
     }
-    for h in ecu_werkbank::codiertexte::regeln_pruefen(labels, bytes) {
+    for h in ecu_werkbank::codiertexte::regeln_pruefen(regel_labels, bytes) {
         println!("  ⚠ {h}");
     }
     if labels.is_empty() && texte.anzahl(tx_key) == 0 {

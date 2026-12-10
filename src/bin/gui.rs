@@ -868,12 +868,14 @@ struct App {
     /// Anpassung (TP 2.0): Kanäle als Eingabe, Ergebniszeilen, aufklappen
     an_kanaele: String,
     an_result: Vec<String>,
-    /// Wissen aus der Fahrzeug-Datenbank zum gewählten TP-2.0-Steuergerät (Adresse, Wissen)
-    an_wissen: Option<(u8, Option<ecu_werkbank::db::teile::SgWissen>)>,
+    /// Kanalnamen aus der Fahrzeug-Datenbank zum gewählten TP-2.0-Steuergerät
+    /// (Adresse, Teilenummer, mit der nachgeschlagen wurde, Anzeigenamen)
+    an_wissen: Option<(u8, Option<String>, ecu_werkbank::db::anzeigenamen::Anzeigenamen)>,
     /// Ist das aktive Fahrzeug (Schlüssel) ein Diesel? Zwischengespeichert fürs Menü.
     diesel_cache: std::cell::RefCell<Option<(String, bool)>>,
-    /// Codier-Bits aus der Fahrzeug-Datenbank zur Teilenummer (Teilenummer, Bits)
-    code_wissen: Option<(String, Vec<ecu_werkbank::labels::Coding>)>,
+    /// Codier-Bits aus der Fahrzeug-Datenbank zum gewählten Gerät (Schlüssel
+    /// Teilenummer@Adresse, Bits mit Regeln wie bisher, Anzeigenamen)
+    code_wissen: Option<(String, Vec<ecu_werkbank::labels::Coding>, ecu_werkbank::db::anzeigenamen::Anzeigenamen)>,
     an_zeigen: bool,
     /// Anpassung schreiben: Kanal, neuer Wert, Bestätigung
     an_kanal: String,
@@ -943,6 +945,7 @@ impl eframe::App for App {
         self.ablegen_tick(ctx);
         self.erkennung_tick(ctx);
         self.datensicherung_tick(ctx);
+        self.datenbank_tick(ctx);
         self.update_tick(ctx);
         match std::mem::take(&mut self.demo_autostart).as_str() {
             "obd" => {
@@ -1368,7 +1371,7 @@ impl eframe::App for App {
             ui.separator();
             let ecus = self.db.ecus();
             if ecus.is_empty() {
-                ui.weak(tr!("Keine Labels geladen."));
+                ui.weak(tr!("Keine eigenen Label-Dateien geladen.")).on_hover_text(tr!("Diese Liste zeigt nur Steuergeräte aus eigenen Label-Dateien. Namen aus der Fahrzeug-Datenbank (über die Teilenummer) erscheinen trotzdem in der Codieransicht."));
             }
             let mut clear = false;
             for (addr, name) in &ecus {
@@ -1679,6 +1682,10 @@ struct Series {
     alarmed: bool,
     /// Darstellung in den Armaturen
     anzeige: ecu_werkbank::ansichten::Anzeige,
+    /// Name automatisch vergeben (Messwertblock-Feld; darin die Art aus der Formel):
+    /// wird bei neuen/entfernten Datenbank-Namen aufgefrischt. None = vom Nutzer
+    /// bzw. aus einer gespeicherten Ansicht oder CSV — bleibt, wie er ist.
+    name_auto: Option<Option<&'static str>>,
 }
 
 impl Series {
@@ -1694,6 +1701,7 @@ impl Series {
             soll_checked: false,
             alarmed: false,
             anzeige: Default::default(),
+            name_auto: None,
         }
     }
 

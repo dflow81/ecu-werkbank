@@ -518,7 +518,8 @@ pub(super) fn kwp_coding(be: &Backend, address: u8, db: &LabelDb) -> Result<()> 
             println!("{}", tr!("Eigene Texte dazu: codiertext --tx {a} …", a = format!("{key:03X}")));
             let zeilen = if ident_raw.is_empty() { kwp::ident_zeilen(&mut k) } else { kwp::ident_9b(&ident_raw).unwrap_or_else(|| kwp::ident_strings(&ident_raw)) };
             let teil = ecu_werkbank::verbauliste::teilenummer(&zeilen);
-            print_coding(None, Some(key), &b, db, Some(teil.as_str()).filter(|t| !t.is_empty()));
+            let geraet = ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(address);
+            print_coding(None, Some(key), &b, db, Some(teil.as_str()).filter(|t| !t.is_empty()).map(|t| (t, geraet)));
         }
         Some(TpCodierung::Kurz { wert, roh }) => {
             println!("{}", tr!("Kurzcodierung {a}: {b}", a = format!("{address:02X}"), b = format!("{wert:07}")));

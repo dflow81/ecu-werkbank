@@ -573,14 +573,29 @@ impl App {
         };
         let tx = self.code_text_key();
         let tx_key = tx.unwrap_or(u16::MAX);
-        let mut labels: Vec<ecu_werkbank::labels::Coding> = self.code_ecu.and_then(|a| self.db.coding(a)).map(|c| c.to_vec()).unwrap_or_default();
-        if labels.is_empty() {
-            labels = self.code_bits_aus_datenbank();
-        }
+        let lokal: Vec<ecu_werkbank::labels::Coding> = self.code_ecu.and_then(|a| self.db.coding(a)).map(|c| c.to_vec()).unwrap_or_default();
+        let (db_regeln, db_namen) = self.code_bits_aus_datenbank();
+        // Regeln (benötigt/schließt aus) wie bisher: eigene Labels, ohne solche die der Datenbank
+        let labels = if lokal.is_empty() { db_regeln } else { lokal.clone() };
+        // Beschriftung: eigene Labels zuerst, fehlende Byte-/Bit-Namen aus der Datenbank
+        // (nur bei genau passender Teilenummer und Adresse — nicht aus den Regel-Einträgen)
+        let anzeige = codiertexte::beschriftung_ergaenzen(&lokal, &db_namen.codier_labels());
         // Namen vorab (eigener Text, sonst Label): je Byte (Byte-Text, 8 Bit-Texte)
         let namen: Vec<(Option<String>, Vec<Option<String>>)> = (0..bytes.len())
-            .map(|i| (self.code_texte.name(tx_key, &labels, i, None), (0..8u8).map(|b| self.code_texte.name(tx_key, &labels, i, Some(b))).collect()))
+            .map(|i| (self.code_texte.name(tx_key, &anzeige, i, None), (0..8u8).map(|b| self.code_texte.name(tx_key, &anzeige, i, Some(b))).collect()))
             .collect();
+        // Herkunft nur, wenn der gezeigte Name wirklich aus der Datenbank stammt
+        let db_herkunft = |byte: usize, bit: Option<u8>, gezeigt: Option<&str>| -> Option<String> {
+            let e = db_namen.codierung.get(&(byte as u16, bit)).filter(|e| gezeigt == Some(e.name.as_str()))?;
+            let mut t = e.herkunft_text();
+            for z in e.andere_text() {
+                t += &format!("\n⚠ {z}");
+            }
+            Some(t)
+        };
+        if !db_namen.codierung.is_empty() {
+            ui.weak(tr!("{a} Byte-/Bit-Namen aus der Fahrzeug-Datenbank ({b}, Adresse {c}) — eigene Labels und Texte gehen vor.", a = db_namen.codierung.len(), b = db_namen.teilenummer, c = db_namen.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
+        }
         let name = |i: usize, bit: Option<u8>| -> Option<String> {
             namen.get(i).and_then(|(b, bits)| match bit {
                 None => b.clone(),
@@ -681,8 +696,15 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.weak(tr!("Ganzes Byte:"));
                             match &byte_name {
-                                Some(n) => ui.label(n),
-                                None => ui.weak("—"),
+                                Some(n) => {
+                                    let r = ui.label(n);
+                                    if let Some(h) = db_herkunft(i, None, Some(n)) {
+                                        r.on_hover_text(h);
+                                    }
+                                }
+                                None => {
+                                    ui.weak("—");
+                                }
                             };
                             if kann_texte && ui.small_button("✏").on_hover_text(tr!("Text zum Byte")).clicked() {
                                 edit_req = Some((i, None));
@@ -700,12 +722,16 @@ impl App {
                                     changed = true;
                                 }
                                 let txt = n.clone().unwrap_or_else(|| "—".into());
-                                if geaendert {
-                                    ui.colored_label(stufe_color(Stufe::Hinweis), txt).on_hover_text(tr!("geändert"));
+                                let herkunft = db_herkunft(i, Some(bit), n.as_deref());
+                                let r = if geaendert {
+                                    ui.colored_label(stufe_color(Stufe::Hinweis), txt).on_hover_text(tr!("geändert"))
                                 } else if n.is_some() {
-                                    ui.label(txt);
+                                    ui.label(txt)
                                 } else {
-                                    ui.weak(txt);
+                                    ui.weak(txt)
+                                };
+                                if let Some(h) = herkunft {
+                                    r.on_hover_text(h);
                                 }
                                 if kann_texte && ui.small_button("✏").on_hover_text(tr!("Benennen")).clicked() {
                                     edit_req = Some((i, Some(bit)));
@@ -853,19 +879,23 @@ impl App {
 impl App {
     /// Codier-Bits aus der Fahrzeug-Datenbank über die Teilenummer des
     /// Steuergeräts (TP 2.0: Suchlauf/Software-Sicherung; UDS: Software-Sicherung
-    /// über die Anfrage-ID). Wird je Teilenummer nur einmal nachgeschlagen.
-    fn code_bits_aus_datenbank(&mut self) -> Vec<ecu_werkbank::labels::Coding> {
-        let (teil, adresse) = match self.code_tp20 {
-            Some(a) => (self.tp_teilenummer(a), Some(u16::from(a))),
+    /// über die Anfrage-ID). Gibt (Bits mit Regeln wie bisher — nur genutzt, wenn
+    /// keine eigenen Labels da sind —, Anzeigenamen nur bei genau passender
+    /// Teilenummer und Adresse) zurück. Je Gerät (Teilenummer@Adresse) einmal.
+    fn code_bits_aus_datenbank(&mut self) -> (Vec<ecu_werkbank::labels::Coding>, ecu_werkbank::db::anzeigenamen::Anzeigenamen) {
+        use ecu_werkbank::db::anzeigenamen::{falls_vorhanden, Geraeteadresse};
+        let (teil, adresse, geraet) = match self.code_tp20 {
+            Some(a) => (self.tp_teilenummer(a), Some(u16::from(a)), Some(Geraeteadresse::Tp20(a))),
             None => {
                 let tx = u16::from_str_radix(self.code_tx.trim().trim_start_matches("0x"), 16).ok();
-                (self.active_vehicle.as_deref().zip(tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), tx.and_then(|tx| self.db.adresse_zu_tx(tx)))
+                let adresse = tx.and_then(|tx| self.db.adresse_zu_tx(tx));
+                (self.active_vehicle.as_deref().zip(tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), adresse, adresse.map(Geraeteadresse::Diagnose))
             }
         };
-        let Some(teil) = teil else { return Vec::new() };
+        let Some(teil) = teil else { return Default::default() };
         // Schlüssel mit Adresse: gleiche Teilenummer an zwei Adressen (Kombi/Wegfahrsperre)
-        let teil_schluessel = format!("{teil}@{adresse:?}");
-        if self.code_wissen.as_ref().map(|(t, _)| t != &teil_schluessel).unwrap_or(true) {
+        let teil_schluessel = format!("{teil}@{geraet:?}");
+        if self.code_wissen.as_ref().map(|(t, ..)| t != &teil_schluessel).unwrap_or(true) {
             let bits = ecu_werkbank::db::teile::wissen_falls_vorhanden(&teil, adresse)
                 .map(|w| {
                     w.codierung
@@ -874,8 +904,9 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.code_wissen = Some((teil_schluessel, bits));
+            let namen = geraet.map(|g| falls_vorhanden(&teil, g, &self.verbau_paare())).unwrap_or_default();
+            self.code_wissen = Some((teil_schluessel, bits, namen));
         }
-        self.code_wissen.as_ref().map(|(_, b)| b.clone()).unwrap_or_default()
+        self.code_wissen.as_ref().map(|(_, b, n)| (b.clone(), n.clone())).unwrap_or_default()
     }
 }

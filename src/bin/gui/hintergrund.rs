@@ -295,6 +295,11 @@ impl App {
             n += 1;
         }
         self.rp_verwerfen();
+        // Suchlauf-Ergebnis und daran gebundene Namen gehören zum alten Auto/Adapter
+        // (sonst nähme tp_teilenummer die Teilenummer des vorigen Autos)
+        self.tp_found.clear();
+        self.an_wissen = None;
+        self.code_wissen = None;
         // offene Live-Kanäle (TP 2.0) gehören zum alten Auto/Adapter: schließen
         let kanaele = self.scope_kwp_ch.len() + usize::from(self.tp_channel.is_some());
         self.scope_kwp_ch.clear();
@@ -477,7 +482,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn fehler(g: String) -> Ergebnis<String> {
@@ -588,7 +593,7 @@ mod tests {
 
     /// Datenordner und Konfiguration auf einen eigenen Testordner — nie die echten
     /// Ordner des Nutzers (dort liegt seine Fahrzeug-Datenbank).
-    fn grundordner_setzen() {
+    pub(crate) fn grundordner_setzen() {
         let w = std::env::temp_dir().join(format!("vag-gui-test-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", w.join("daten"));
         std::env::set_var("XDG_CONFIG_HOME", w.join("config"));
@@ -596,7 +601,7 @@ mod tests {
 
     /// Jeder Test, der Daten, Simulator oder Adapter anfasst: Sperre nehmen und
     /// den Testordner setzen (der Test darf danach einen eigenen setzen).
-    fn testumgebung() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn testumgebung() -> std::sync::MutexGuard<'static, ()> {
         let g = SIM_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         grundordner_setzen();
         g
@@ -615,7 +620,7 @@ mod tests {
     }
 
     /// Aufträge des Bus-Arbeiters abwarten und anwenden (wie je Bild).
-    fn bus_abwarten(app: &mut App, ctx: &egui::Context) {
+    pub(crate) fn bus_abwarten(app: &mut App, ctx: &egui::Context) {
         for _ in 0..3000 {
             app.hintergrund_tick(ctx);
             if !app.bus_beschaeftigt() {

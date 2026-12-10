@@ -54,6 +54,21 @@ fn bit_an(bytes: &[u8], byte: usize, bit: u8) -> Option<bool> {
 
 /// Abhängigkeiten aus den Labels prüfen (`benoetigt`, `schliesst_aus`).
 /// Gibt Hinweise in Klartext zurück; leer = alles passt.
+/// Beschriftung für die Anzeige: eigene Labels zuerst, fehlende Byte-/Bit-Namen
+/// aus der Fahrzeug-Datenbank (`db`) ergänzt. Die ergänzten Einträge sind NUR
+/// Beschriftung — ohne „benötigt“/„schließt aus“; Abhängigkeiten prüft weiter
+/// [`regeln_pruefen`] mit den dafür zuständigen Labels.
+pub fn beschriftung_ergaenzen(lokal: &[Coding], db: &[Coding]) -> Vec<Coding> {
+    let mut v = lokal.to_vec();
+    for c in db {
+        let schon = lokal.iter().any(|l| l.byte == c.byte && l.bit == c.bit && !l.name.trim().is_empty());
+        if !schon && !c.name.trim().is_empty() {
+            v.push(Coding { byte: c.byte, bit: c.bit, name: c.name.clone(), benoetigt: Vec::new(), schliesst_aus: Vec::new() });
+        }
+    }
+    v
+}
+
 pub fn regeln_pruefen(labels: &[Coding], bytes: &[u8]) -> Vec<String> {
     let name = |byte: usize, bit: u8| {
         labels
@@ -235,5 +250,21 @@ mod tests {
         assert_eq!(Texte::laden().anzahl(0x714), 1);
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eigenes_bit_und_datenbank_namen_zusammen() {
+        let c = |byte, bit: Option<u8>, name: &str, benoetigt: &[&str]| Coding { byte, bit, name: name.into(), benoetigt: benoetigt.iter().map(|s| s.to_string()).collect(), schliesst_aus: Vec::new() };
+        // eigenes Label nur für ein einziges Bit (mit Regel)
+        let lokal = [c(0, Some(1), "Mein Tagfahrlicht", &["0.2"])];
+        let db = [c(0, Some(1), "Tagfahrlicht (DB)", &[]), c(0, Some(2), "Abblendlicht (DB)", &["0.3"]), c(1, None, "Länderkennung (DB)", &[])];
+        let alle = beschriftung_ergaenzen(&lokal, &db);
+        let t = Texte::default();
+        assert_eq!(t.name(0x710, &alle, 0, Some(1)).as_deref(), Some("Mein Tagfahrlicht"), "eigener Name zuerst");
+        assert_eq!(t.name(0x710, &alle, 0, Some(2)).as_deref(), Some("Abblendlicht (DB)"), "übrige Bits aus der Datenbank");
+        assert_eq!(t.name(0x710, &alle, 1, None).as_deref(), Some("Länderkennung (DB)"));
+        // Regeln nur aus den zuständigen Labels: ergänzte Einträge tragen keine
+        assert!(alle.iter().skip(1).all(|x| x.benoetigt.is_empty() && x.schliesst_aus.is_empty()));
+        assert_eq!(regeln_pruefen(&lokal, &[0b0000_0010]).len(), regeln_pruefen(&alle, &[0b0000_0010]).len());
     }
 }

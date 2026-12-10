@@ -14,6 +14,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
+pub mod anzeigenamen;
 pub mod api;
 pub mod diagnosedaten;
 pub mod eigen;
@@ -230,6 +231,12 @@ impl Db {
             tx.pragma_update(None, "user_version", v)?;
             tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// Wie lange auf eine gesperrte Datenbank gewartet wird (andere Verbindung schreibt gerade).
+    pub fn busy_timeout(&self, d: std::time::Duration) -> Result<()> {
+        self.con.busy_timeout(d)?;
         Ok(())
     }
 

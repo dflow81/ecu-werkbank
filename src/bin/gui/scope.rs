@@ -74,23 +74,21 @@ impl App {
         }
     }
 
-    /// Kurvennamen der Messwertblöcke auffrischen, wenn inzwischen eigene Namen
-    /// eingetragen wurden (Seite „Eigene Namen“ oder ✏).
+    /// Automatisch vergebene Kurvennamen der Messwertblöcke auffrischen: neue
+    /// eigene Namen (Seite „Eigene Namen“ oder ✏) bzw. Datenbank-Namen kommen
+    /// dazu; fällt ein Name weg (Quelle entfernt, anderes Gerät), gilt wieder die
+    /// Standardbeschriftung „Feld n ~Art“. Vom Nutzer benannte Kurven und Kurven
+    /// aus gespeicherten Ansichten oder CSV-Dateien bleiben, wie sie sind.
     pub(super) fn scope_namen_auffrischen(&mut self) {
-        let kanaele: Vec<(u8, u8, usize)> = self
+        let kanaele: Vec<Option<(u8, u8, usize, Option<&'static str>)>> = self
             .scope_series
             .iter()
-            .map(|s| match s.kind {
-                ChanKind::Kwp { addr, block, field } => (addr, block, field),
-                _ => (0, 0, usize::MAX),
+            .map(|s| match (&s.kind, s.name_auto) {
+                (ChanKind::Kwp { addr, block, field }, Some(art)) => Some((*addr, *block, *field, art)),
+                _ => None,
             })
             .collect();
-        let neu: Vec<Option<String>> = kanaele
-            .into_iter()
-            .map(|(addr, block, field)| {
-                (field != usize::MAX && self.mw_texte.name(addr, block, field as u8 + 1).is_some()).then(|| self.kwp_kanal_name(addr, block, field, None))
-            })
-            .collect();
+        let neu: Vec<Option<String>> = kanaele.into_iter().map(|k| k.map(|(addr, block, field, art)| self.kwp_kanal_name(addr, block, field, art))).collect();
         for (s, n) in self.scope_series.iter_mut().zip(neu) {
             if let Some(n) = n {
                 if s.name != n {
@@ -153,8 +151,11 @@ impl App {
                         .filter(|(_, v)| !v.is_leer())
                         .map(|(i, v)| {
                             let unit = v.decode().map(|(_, u)| u).unwrap_or("");
-                            let name = app.kwp_kanal_name(addr, block, i, ecu_werkbank::messwerttexte::art(v.formula));
-                            Series::new(&name, unit, ChanKind::Kwp { addr, block, field: i })
+                            let art = ecu_werkbank::messwerttexte::art(v.formula);
+                            let name = app.kwp_kanal_name(addr, block, i, art);
+                            let mut s = Series::new(&name, unit, ChanKind::Kwp { addr, block, field: i });
+                            s.name_auto = Some(art);
+                            s
                         })
                         .collect();
                     app.status = tr!("{a} Kurve(n) hinzugefügt.", a = v.len());

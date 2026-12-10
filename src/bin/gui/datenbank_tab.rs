@@ -9,6 +9,52 @@ use ecu_werkbank::db::paket::{PaketAnpassung, PaketCodierung, PaketDid, PaketFeh
 
 type Vorschau = Vec<(PathBuf, Result<db::import::Vorschau, String>)>;
 
+/// Laufende Prüfung oder Übernahme von Dateien (eigener Thread, eigene
+/// Verbindung — die gemeinsame Verbindung der Oberfläche bleibt frei).
+pub(super) struct DbAuftrag {
+    /// „Vorschau erstellen“, „Dateien übernehmen“
+    was: String,
+    /// Arbeitsstand: „Datei 1 von 2 (klartext.toml): Datei lesen“
+    stand: std::sync::Arc<std::sync::Mutex<String>>,
+    start: std::time::Instant,
+    rx: mpsc::Receiver<Box<dyn FnOnce(&mut App) + Send>>,
+}
+
+impl DbAuftrag {
+    /// Arbeit in einem eigenen Thread starten; `arbeit` bekommt eine Funktion zum Melden des Stands.
+    fn starten(was: String, arbeit: impl FnOnce(&dyn Fn(String)) -> Box<dyn FnOnce(&mut App) + Send> + Send + 'static) -> Self {
+        let stand = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (tx, rx) = mpsc::channel();
+        let s2 = stand.clone();
+        std::thread::Builder::new()
+            .name("datenbank-import".into())
+            .spawn(move || {
+                let melden = move |t: String| *s2.lock().unwrap_or_else(|e| e.into_inner()) = t;
+                let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arbeit(&melden))).unwrap_or_else(|_| {
+                    Box::new(|app: &mut App| app.status = tr!("Interner Fehler beim Datenbank-Import."))
+                });
+                let _ = tx.send(e);
+            })
+            .expect("Thread starten");
+        Self { was, stand, start: std::time::Instant::now(), rx }
+    }
+}
+
+/// Stand einer Datei im Auftrag: „Datei 1 von 2 (a.toml): Datei lesen“.
+fn stand_text(nr: usize, von: usize, p: &std::path::Path, schritt: db::import::Schritt) -> String {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    tr!("Datei {n} von {m} ({d}): {s}", n = nr, m = von, d = name, s = schritt.text())
+}
+
+/// Eigene Verbindung zur Datenbank des Datenordners für einen Auftrag (nicht
+/// die gemeinsame der Oberfläche). WAL: Lesen der Oberfläche geht weiter,
+/// während hier geschrieben wird; ein gleichzeitiger Schreiber wartet.
+fn eigene_verbindung() -> anyhow::Result<db::Db> {
+    let d = db::Db::oeffnen(&db::standard_pfad())?;
+    d.busy_timeout(std::time::Duration::from_secs(60))?;
+    Ok(d)
+}
+
 /// Was gerade bearbeitet wird.
 enum Bearbeitung {
     Sg { id: i64, s: PaketSteuergeraet, adresse: String, tx: String, rx: String, kennung: String, loeschen: bool },
@@ -37,6 +83,7 @@ pub(super) struct DatenbankSeite {
     filter: String,
     bearbeitung: Option<Bearbeitung>,
     teil_suche: String,
+    teil_adresse: String,
     teil_ergebnis: Vec<String>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
@@ -45,6 +92,10 @@ pub(super) struct DatenbankSeite {
     katalog_ergebnis: Vec<String>,
     /// Anzahl eigener Texte je Bereich (zwischengespeichert)
     eigene_anzahl: Option<Vec<usize>>,
+    /// laufende Prüfung/Übernahme von Dateien
+    pub(super) auftrag: Option<DbAuftrag>,
+    /// Zählungen und Quellen für die Übersicht (nicht je Bild neu zählen)
+    uebersicht: Option<(std::time::Instant, Vec<(&'static str, u64)>, Vec<db::Quelle>, Option<(String, String)>)>,
 }
 
 impl Default for DatenbankSeite {
@@ -65,6 +116,7 @@ impl Default for DatenbankSeite {
             filter: String::new(),
             bearbeitung: None,
             teil_suche: String::new(),
+            teil_adresse: String::new(),
             teil_ergebnis: Vec::new(),
             fehler_suche: String::new(),
             fehler_ergebnis: Vec::new(),
@@ -72,47 +124,90 @@ impl Default for DatenbankSeite {
             katalog_feld: Suchfeld::Alles,
             katalog_ergebnis: Vec::new(),
             eigene_anzahl: None,
+            auftrag: None,
+            uebersicht: None,
         }
     }
 }
 
 impl App {
     /// Dateien prüfen: Vorschau in einer leeren Datenbank im Speicher (eigene Daten bleiben unberührt).
+    /// Läuft in einem eigenen Thread; die lange Prüfung braucht die eigene
+    /// Datenbank gar nicht, nur der kurze Abgleich (welche Quelle ersetzt würde)
+    /// liest sie über eine eigene Verbindung.
     pub(super) fn db_dateien_importieren(&mut self, dateien: Vec<PathBuf>) {
         if dateien.is_empty() {
             return;
         }
-        let (h, l) = (self.dbs.hersteller.clone(), self.dbs.lizenz.clone());
         self.tab = Tab::Datenbank;
-        self.im_hintergrund(tr!("Vorschau erstellen"), move || {
-            let v: Vorschau = dateien.into_iter().map(|p| {
-                let r = mit_db(|d| db::import::vorschau_gegen(d, &p, &h, &l)).map_err(|e| format!("{e:#}"));
-                (p, r)
-            }).collect();
+        if let Some(a) = &self.dbs.auftrag {
+            self.status = tr!("„{a}“ läuft noch — bitte warten.", a = a.was);
+            return;
+        }
+        let (h, l) = (self.dbs.hersteller.clone(), self.dbs.lizenz.clone());
+        self.status = tr!("Vorschau erstellen …");
+        self.dbs.auftrag = Some(DbAuftrag::starten(tr!("Vorschau erstellen"), move |melden| {
+            let n = dateien.len();
+            // nur lesen; ohne Datenbank gibt es nichts zu ersetzen (leere zum Vergleich)
+            let lesend = || -> anyhow::Result<db::Db> {
+                let p = db::standard_pfad();
+                if !p.exists() {
+                    return db::Db::im_speicher();
+                }
+                db::Db::nur_lesen(&p).or_else(|_| eigene_verbindung())
+            };
+            let mut eigene: Option<anyhow::Result<db::Db>> = None;
+            let v: Vorschau = dateien
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let r = db::import::pruefen(&p, &h, &l, &|s| melden(stand_text(i + 1, n, &p, s))).and_then(|g| {
+                        melden(stand_text(i + 1, n, &p, db::import::Schritt::Abgleich));
+                        match eigene.get_or_insert_with(lesend) {
+                            Ok(d) => db::import::abgleichen(d, g),
+                            Err(e) => Err(anyhow::anyhow!("{e:#}")),
+                        }
+                    });
+                    (p, r.map_err(|e| format!("{e:#}")))
+                })
+                .collect();
             Box::new(move |app: &mut App| {
                 app.status = tr!("Vorschau fertig — prüfen und „Übernehmen“ drücken.");
                 app.dbs.vorschau = Some(v);
             })
-        });
+        }));
     }
 
-    /// Dateien wirklich übernehmen (nach der Vorschau) — nur in der geprüften Fassung.
+    /// Dateien wirklich übernehmen (nach der Vorschau) — nur in der geprüften
+    /// Fassung. Eigener Thread mit eigener Verbindung; jede Quelle wird in einer
+    /// Transaktion ersetzt (ganz oder gar nicht).
     fn db_dateien_uebernehmen(&mut self, dateien: Vec<(PathBuf, u64)>) {
         if dateien.is_empty() {
             return;
         }
+        if let Some(a) = &self.dbs.auftrag {
+            self.status = tr!("„{a}“ läuft noch — bitte warten.", a = a.was);
+            return;
+        }
         let (h, l) = (self.dbs.hersteller.clone(), self.dbs.lizenz.clone());
-        self.im_hintergrund(tr!("Dateien in die Datenbank übernehmen"), move || {
-            let zeilen: Vec<String> = dateien
-                .iter()
-                .map(|(p, fp)| {
-                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    match mit_db(|d| db::import::datei_wie_geprueft(d, p, &h, &l, *fp)) {
-                        Ok((art, text)) => tr!("✓ {a} — {b}: {c}", a = name, b = art.text(), c = text),
-                        Err(e) => tr!("✗ {a}: {e}", a = name, e = format!("{e:#}")),
-                    }
-                })
-                .collect();
+        self.status = tr!("Dateien in die Datenbank übernehmen …");
+        self.dbs.auftrag = Some(DbAuftrag::starten(tr!("Dateien in die Datenbank übernehmen"), move |melden| {
+            let n = dateien.len();
+            let zeilen: Vec<String> = match eigene_verbindung() {
+                Err(e) => vec![tr!("✗ Datenbank öffnen: {e}", e = format!("{e:#}"))],
+                Ok(d) => dateien
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (p, fp))| {
+                        melden(stand_text(i + 1, n, p, db::import::Schritt::Uebernehmen));
+                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        match db::import::datei_wie_geprueft(&d, p, &h, &l, *fp) {
+                            Ok((art, text)) => tr!("✓ {a} — {b}: {c}", a = name, b = art.text(), c = text),
+                            Err(e) => tr!("✗ {a}: {e}", a = name, e = format!("{e:#}")),
+                        }
+                    })
+                    .collect(),
+            };
             Box::new(move |app: &mut App| {
                 app.status = zeilen.last().cloned().unwrap_or_default();
                 app.dbs.meldungen = zeilen;
@@ -120,18 +215,63 @@ impl App {
                 app.reload_labels();
                 app.tab = Tab::Datenbank;
             })
+        }));
+    }
+
+    /// Je Bild: Ergebnis eines Datenbank-Auftrags abholen (auch in anderen Reitern).
+    pub(super) fn datenbank_tick(&mut self, ctx: &egui::Context) {
+        let Some(a) = &self.dbs.auftrag else { return };
+        match a.rx.try_recv() {
+            Ok(e) => {
+                self.dbs.auftrag = None;
+                e(self);
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.dbs.auftrag = None;
+                self.status = tr!("Datenbank-Auftrag ohne Ergebnis beendet.");
+            }
+        }
+    }
+
+    /// Arbeitsstand eines laufenden Auftrags (auf der Datenbank-Seite).
+    fn ui_db_auftrag(&self, ui: &mut egui::Ui) {
+        let Some(a) = &self.dbs.auftrag else { return };
+        let stand = a.stand.lock().map(|s| s.clone()).unwrap_or_default();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.strong(&a.was);
+                ui.weak(tr!("seit {a} s", a = a.start.elapsed().as_secs()));
+            });
+            if !stand.is_empty() {
+                ui.label(stand);
+            }
+            ui.weak(tr!("Läuft im Hintergrund — die anderen Seiten bleiben bedienbar. Die eigene Datenbank wird erst beim Übernehmen geändert, jede Quelle ganz oder gar nicht."));
         });
     }
 
     pub(super) fn ui_datenbank(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr!("Fahrzeug-Datenbank"));
+        if self.dbs.auftrag.is_some() {
+            // Arbeitsstand statt der Seite: so ändert hier niemand gleichzeitig die Quellen
+            self.ui_db_auftrag(ui);
+            return;
+        }
         if self.dbs.vorschau.is_some() {
             self.ui_db_vorschau(ui);
             return;
         }
         ui.label(tr!("Hier liegt dein ganzes Fahrzeugwissen: eigene Labels und Texte, übernommene Datenpakete, CAN-Datenbanken. Jede Quelle mit Herkunft und Lizenz — und lässt sich als Ganzes wieder entfernen."));
-        let statistik = mit_db(|d| d.statistik()).unwrap_or_default();
-        let quellen = mit_db(|d| d.quellen()).unwrap_or_default();
+        // höchstens alle 2 s neu zählen (bei Änderungen sofort, siehe dbs_zaehler_neu)
+        if self.dbs.uebersicht.as_ref().is_none_or(|(t, ..)| t.elapsed() > std::time::Duration::from_secs(2)) {
+            let s = mit_db(|d| d.statistik()).unwrap_or_default();
+            let q = mit_db(|d| d.quellen()).unwrap_or_default();
+            let b = mit_db(|d| d.bevorzugte_quelle()).unwrap_or_default();
+            self.dbs.uebersicht = Some((std::time::Instant::now(), s, q, b));
+        }
+        let (_, statistik, quellen, bevorzugt) = self.dbs.uebersicht.clone().expect("gerade gesetzt");
         let zahl = |n: &str| statistik.iter().find(|(t, _)| *t == n).map(|(_, v)| *v).unwrap_or(0);
         ui.weak(tr!(
             "{a} Steuergeräte · {b} Fehlertexte · {c} Messwerte · {d} Codier-Einträge · {e} Anpassungen · {f} CAN-Botschaften · {g} CAN-Signale",
@@ -148,8 +288,9 @@ impl App {
         ui.add_space(6.0);
         ui.strong(tr!("Quellen"));
         let mut entfernen = None;
+        let mut bevorzugen: Option<Option<db::Quelle>> = None;
         egui::Grid::new("db_quellen").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
-            for h in [trn!("Art"), trn!("Name"), trn!("Lizenz"), trn!("Einträge"), trn!("übernommen"), ""] {
+            for h in [trn!("Art"), trn!("Name"), trn!("Lizenz"), trn!("Einträge"), trn!("übernommen"), trn!("Namen"), ""] {
                 ui.strong(ecu_werkbank::i18n::t(h));
             }
             ui.end_row();
@@ -163,6 +304,16 @@ impl App {
                 }
                 ui.label(q.zeilen.to_string());
                 ui.weak(&q.importiert);
+                // bevorzugte Quelle für Namen von Kanälen, Codier-Bits und Messwertfeldern
+                let ist = bevorzugt.as_ref().is_some_and(|(a, n)| *a == q.art.text() && *n == q.name);
+                let hilfe = tr!("Bevorzugte Quelle für Namen von Anpassungskanälen, Codier-Bits und Messwertfeldern, wenn Quellen sich widersprechen. Vorrang: eigene Texte, dann „Eigene Labels“, dann diese Quelle, sonst die zuletzt übernommene. Abweichende Namen bleiben am Feld sichtbar.");
+                if ist {
+                    if ui.small_button("⭐").on_hover_text(format!("{hilfe}\n\n{}", tr!("Klick: keine Vorgabe mehr"))).clicked() {
+                        bevorzugen = Some(None);
+                    }
+                } else if ui.small_button("☆").on_hover_text(hilfe).clicked() {
+                    bevorzugen = Some(Some(q.clone()));
+                }
                 if self.dbs.entfernen == Some(q.id) {
                     ui.horizontal(|ui| {
                         if ui.button(tr!("Ja, entfernen")).clicked() {
@@ -180,6 +331,16 @@ impl App {
         });
         if quellen.is_empty() {
             ui.weak(tr!("Noch keine Quellen — unten „Mitgelieferte Daten aktualisieren“ oder eine Datei importieren."));
+        }
+        if let Some(q) = bevorzugen {
+            self.status = match mit_db(|d| d.bevorzugte_quelle_setzen(q.as_ref())) {
+                Ok(()) => match &q {
+                    Some(q) => tr!("Bevorzugte Quelle für Namen: {a}", a = q.name),
+                    None => tr!("Keine bevorzugte Quelle — bei verschiedenen Namen gewinnt die zuletzt übernommene."),
+                },
+                Err(e) => format!("{e:#}"),
+            };
+            self.reload_labels();
         }
         if let Some(id) = entfernen {
             self.dbs.entfernen = None;
@@ -223,6 +384,7 @@ impl App {
                     d.normdaten_eintragen()?;
                     d.community_uebernehmen()
                 });
+                self.dbs_zaehler_neu();
                 self.status = match r {
                     Ok(l) => tr!("Mitgelieferte Daten aktualisiert: {a}", a = l.iter().map(|(n, e)| format!("{n} ({})", e.text())).collect::<Vec<_>>().join(", ")),
                     Err(e) => tr!("Fehler: {e}", e = format!("{e:#}")),
@@ -241,24 +403,16 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr!("🔎 Teilenummer:"));
             let r = ui.add(egui::TextEdit::singleline(&mut self.dbs.teil_suche).desired_width(140.0).hint_text("5K0937086"));
-            if ui.button(tr!("Nachschlagen")).clicked() || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            ui.label(tr!("Adresse:"));
+            let r2 = ui.add(egui::TextEdit::singleline(&mut self.dbs.teil_adresse).desired_width(36.0).hint_text("09")).on_hover_text(tr!("Diagnoseadresse (hex), optional. Namen von Kanälen, Codier-Bits und Messwertfeldern gelten nur bei genau gleicher Teilenummer und Adresse; ohne Adresse je Adresse getrennt."));
+            let enter = (r.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button(tr!("Nachschlagen")).clicked() || enter {
                 let t = self.dbs.teil_suche.clone();
-                self.dbs.teil_ergebnis = match mit_db(|d| d.wissen_zur_teilenummer(&t)) {
-                    Ok(None) => vec![tr!("Zu {a} steht nichts in der Datenbank.", a = t)],
-                    Ok(Some(w)) => {
-                        let mut z = vec![format!("{}  {}", w.zusammenfassung(), w.name)];
-                        z.extend(w.anpassung.iter().map(|(k, n)| tr!("  Anpassung Kanal {a}: {b}", a = format!("{k:03}"), b = n)));
-                        z.extend(w.codierung.iter().map(|c| tr!("  Codierung {a}: {b}", a = c.bit.map(|b| format!("{}.{}", c.byte, b)).unwrap_or_else(|| c.byte.to_string()), b = c.name)));
-                        z.extend(w.dids.iter().map(|d| tr!("  Messwert {a}: {b} {c}", a = format!("{:#06x}", d.did), b = d.name, c = d.einheit)));
-                        z.extend(w.diagnose.iter().flat_map(|d| d.zeilen()));
-                        if let Some(c) = &w.service {
-                            z.push(tr!("  Service-Rückstellung ({a} Kennung(en)):", a = c.werte.len()));
-                            z.extend(c.vorschau().into_iter().map(|v| format!("    {v}")));
-                        }
-                        z.extend(w.fehler.iter().map(|f| tr!("  Fehler {a}: {b}", a = f.code, b = f.text)));
-                        z
-                    }
-                    Err(e) => vec![format!("{e:#}")],
+                let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
+                self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
+                    (true, _) => mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]),
+                    (false, Ok(a)) => mit_db(|d| d.teileansicht(&t, Some(a))).unwrap_or_else(|e| vec![format!("{e:#}")]),
+                    (false, Err(_)) => vec![tr!("Adresse hexadezimal angeben, z. B. 17.")],
                 };
             }
         });
@@ -448,7 +602,9 @@ fn inhalt_baum(ui: &mut egui::Ui, i: &Inhalt, schluessel: &str) {
     ));
     for (id, h, s) in &i.steuergeraete {
         let a = s.adresse.map(|a| format!("{a:02X}")).unwrap_or_else(|| "—".into());
-        egui::CollapsingHeader::new(tr!("{h} › Adresse {a} › {n}  ({f} Fehler, {d} Kennungen, {c} Codier-Bits, {p} Anpassungen)", h = h, a = a, n = s.name, f = s.fehler.len(), d = s.dids.len(), c = s.codierung.len(), p = s.anpassung.len()))
+        // Teilenummer dazu: gleiche Namen (mehrere „Motor“) bleiben unterscheidbar
+        let n = if s.teilenummer.trim().is_empty() { s.name.clone() } else { format!("{} · {}", s.name, s.teilenummer.trim()) };
+        egui::CollapsingHeader::new(tr!("{h} › Adresse {a} › {n}  ({f} Fehler, {d} Kennungen, {c} Codier-Bits, {p} Anpassungen)", h = h, a = a, n = n, f = s.fehler.len(), d = s.dids.len(), c = s.codierung.len(), p = s.anpassung.len()))
             .id_source((schluessel, "sg", id))
             .show(ui, |ui| {
                 if !s.protokoll.is_empty() || s.tx.is_some() {
@@ -572,6 +728,7 @@ impl App {
     /// Zähler der eigenen Texte neu bestimmen lassen (nach Änderungen anderswo).
     pub(super) fn dbs_zaehler_neu(&mut self) {
         self.dbs.eigene_anzahl = None;
+        self.dbs.uebersicht = None;
     }
 
     /// Quelle für „Inhalt ansehen und bearbeiten“ wählen.
@@ -1101,5 +1258,142 @@ impl App {
             self.dbs.inhalt = None;
             self.reload_labels();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hintergrund::tests::testumgebung;
+    use std::time::{Duration, Instant};
+
+    /// Ein Bild der Seite „Fahrzeug-Datenbank“ wie in `update`; gibt die Dauer zurück.
+    fn bild(app: &mut App, ctx: &egui::Context) -> Duration {
+        let t = Instant::now();
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.hintergrund_tick(ctx);
+            app.datenbank_tick(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_datenbank(ui));
+        });
+        t.elapsed()
+    }
+
+    /// Bilder zeichnen, bis `fertig` gilt; (Anzahl Bilder, längstes Bild, Gesamtdauer).
+    fn bilder_bis(app: &mut App, ctx: &egui::Context, fertig: impl Fn(&App) -> bool) -> (usize, Duration, Duration) {
+        let start = Instant::now();
+        let (mut n, mut max) = (0, Duration::ZERO);
+        while !fertig(app) {
+            assert!(start.elapsed() < Duration::from_secs(300), "nicht fertig: {}", app.status);
+            max = max.max(bild(app, ctx));
+            n += 1;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        (n, max, start.elapsed())
+    }
+
+    /// Ergebnis des laufenden Datenbank-Auftrags abwarten, OHNE es anzuwenden.
+    fn auftrag_abwarten(app: &mut App) -> Box<dyn FnOnce(&mut App) + Send> {
+        let a = app.dbs.auftrag.take().expect("Auftrag läuft");
+        a.rx.recv_timeout(Duration::from_secs(60)).expect("Auftrag fertig")
+    }
+
+    /// Priorität 0: Vorschau und Übernahme brauchen die gemeinsame Verbindung der
+    /// Oberfläche nicht (der Test hält sie die ganze Zeit gesperrt), zeigen ihren
+    /// Arbeitsstand, ersetzen beim zweiten Mal dieselben Quellen und übernehmen
+    /// eine nach der Vorschau geänderte Datei nicht.
+    #[test]
+    fn import_ohne_gemeinsame_sperre() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-dbimp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let paket = wurzel.join("paket.toml");
+        let katalog = wurzel.join("katalog.toml");
+        std::fs::write(&paket, "[quelle]\nname = \"Syn Paket\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x09\nname = \"Bordnetz\"\nteilenummer = \"9Z0937000\"\nanpassung = [{ kanal = 23, name = \"Synthetischer Kanal\" }]\n").unwrap();
+        std::fs::write(&katalog, "[quelle]\nname = \"Syn Katalog\"\n[code_drv]\n\"00000004\" = \"Synthetischer Code\"\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        // Oberfläche ist schon gestartet: gemeinsame Verbindung offen
+        mit_db(|d| d.quellen()).unwrap();
+        for runde in 0..2 {
+            // Vorschau, während die gemeinsame Verbindung gesperrt ist
+            let e = mit_db(|_| {
+                app.db_dateien_importieren(vec![paket.clone(), katalog.clone()]);
+                assert!(app.dbs.auftrag.is_some());
+                // zweiter Aufruf während der Arbeit: nicht doppelt
+                app.db_dateien_importieren(vec![paket.clone()]);
+                assert!(app.status.contains("läuft noch"), "{}", app.status);
+                Ok(auftrag_abwarten(&mut app))
+            })
+            .unwrap();
+            e(&mut app);
+            let v = app.dbs.vorschau.take().unwrap();
+            assert_eq!(v.len(), 2);
+            for (_, r) in &v {
+                let r = r.as_ref().unwrap();
+                assert_eq!(r.ersetzt.is_some(), runde == 1, "zweite Runde ersetzt die Quelle");
+            }
+            let gut: Vec<(PathBuf, u64)> = v.into_iter().map(|(p, r)| (p, r.unwrap().fingerabdruck)).collect();
+            // Übernahme, ebenfalls bei gesperrter gemeinsamer Verbindung
+            let e = mit_db(|_| {
+                app.db_dateien_uebernehmen(gut.clone());
+                Ok(auftrag_abwarten(&mut app))
+            })
+            .unwrap();
+            e(&mut app);
+            assert!(app.dbs.meldungen.iter().all(|m| m.starts_with('✓')), "{:?}", app.dbs.meldungen);
+            let q = mit_db(|d| d.quellen()).unwrap();
+            assert_eq!(q.len(), 2, "genau zwei Quellen nach Runde {runde}");
+            assert!(q.iter().all(|q| !q.ist_teilbar()), "beide bleiben lokal");
+        }
+        // Arbeitsstand wird gezeigt, solange etwas läuft
+        app.db_dateien_importieren(vec![katalog.clone()]);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_datenbank(ui));
+        });
+        auftrag_abwarten(&mut app)(&mut app);
+        let fp = app.dbs.vorschau.take().unwrap().remove(0).1.unwrap().fingerabdruck;
+        // nach der Vorschau geändert: nichts übernommen, alter Stand bleibt
+        std::fs::write(&katalog, "[quelle]\nname = \"Syn Katalog\"\n[code_drv]\n\"00000004\" = \"geändert\"\n").unwrap();
+        app.db_dateien_uebernehmen(vec![(katalog.clone(), fp)]);
+        auftrag_abwarten(&mut app)(&mut app);
+        assert!(app.dbs.meldungen[0].starts_with('✗') && app.dbs.meldungen[0].contains("seit der Vorschau geändert"), "{:?}", app.dbs.meldungen);
+        let (treffer, _) = mit_db(|d| d.katalog_suchen("4", db::textkatalog::Suchfeld::Kennung, 10)).unwrap();
+        assert_eq!(treffer.len(), 1);
+        assert_eq!(treffer[0].text, "Synthetischer Code");
+        assert_eq!(treffer[0].kennung, "00000004", "führende Nullen bleiben");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Zeitmessung im GUI-Ablauf (Werkzeuge → Fahrzeug-Datenbank → Datei importieren):
+    /// `ECUWB_DATEIEN=a.toml:b.toml cargo test --release --bin ecu-werkbank-gui gui_zeitmessung -- --ignored --nocapture`
+    #[test]
+    #[ignore = "braucht lokale Dateien (ECUWB_DATEIEN)"]
+    fn gui_zeitmessung_import() {
+        let dateien: Vec<PathBuf> = std::env::var("ECUWB_DATEIEN").expect("ECUWB_DATEIEN setzen").split(':').map(PathBuf::from).collect();
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-dbzeit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        for runde in 1..=2 {
+            app.db_dateien_importieren(dateien.clone());
+            let (n, max, ges) = bilder_bis(&mut app, &ctx, |a| a.dbs.vorschau.is_some());
+            eprintln!("Runde {runde} Vorschau:   {n:>4} Bilder, längstes {:>6.0} ms, gesamt {:>6.0} ms", max.as_secs_f64() * 1e3, ges.as_secs_f64() * 1e3);
+            let gut: Vec<(PathBuf, u64)> = app.dbs.vorschau.take().unwrap().into_iter().map(|(p, r)| (p, r.expect("Vorschau ok").fingerabdruck)).collect();
+            app.dbs.meldungen.clear();
+            app.db_dateien_uebernehmen(gut);
+            let (n, max, ges) = bilder_bis(&mut app, &ctx, |a| !a.dbs.meldungen.is_empty());
+            eprintln!("Runde {runde} Übernahme:  {n:>4} Bilder, längstes {:>6.0} ms, gesamt {:>6.0} ms  {:?}", max.as_secs_f64() * 1e3, ges.as_secs_f64() * 1e3, app.dbs.meldungen);
+        }
+        let mut t = Duration::ZERO;
+        for _ in 0..20 {
+            t = t.max(bild(&mut app, &ctx));
+        }
+        eprintln!("Ruhe mit Daten: längstes Bild {:>6.0} ms", t.as_secs_f64() * 1e3);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 }

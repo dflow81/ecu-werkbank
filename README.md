@@ -1245,6 +1245,7 @@ Herkunft gespeichert und lässt sich als Ganzes wieder entfernen.
 ./target/release/ecu-werkbank db quellen               # was ist drin, woher, welche Lizenz
 ./target/release/ecu-werkbank db teil 5K0937086        # was ist zu dieser Teilenummer bekannt
 ./target/release/ecu-werkbank db teil 5K0920860F --adresse 17   # gleiche Teilenummer an mehreren Adressen
+./target/release/ecu-werkbank db bevorzugt "Meine Quelle"        # Vorrang bei widersprüchlichen Namen („-“ = keiner)
 ./target/release/ecu-werkbank db katalog Stellmotor    # lokalen Textkatalog durchsuchen (--feld kennung|datei|text)
 ./target/release/ecu-werkbank db fehler B1054 --art 13 # Alternativtexte und Fehlerkombination zum Code
 ./target/release/ecu-werkbank db aufraeumen            # Anpassungskanäle ohne Namen („Kanal 4“) löschen

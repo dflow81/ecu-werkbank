@@ -5,6 +5,33 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Behoben
+- **Große Dateien importieren, ohne dass das Fenster stehen bleibt:** Vorschau und Übernahme
+  (Werkzeuge → Fahrzeug-Datenbank → Datei importieren) laufen in einem eigenen Ablauf mit eigener
+  Verbindung zur Datenbank; die Seite zeigt den Arbeitsstand („Datei 1 von 2 …: Inhalt prüfen“).
+  Bisher sperrte die Vorschau die gemeinsame Verbindung, und die Oberfläche wartete die ganze Zeit
+  (gemessen mit einem Katalog in der Größe von ~400 000 Einträgen: über 4 s ohne neues Bild, jetzt
+  höchstens wenige Millisekunden). Übernommen werden genau die Bytes, deren Fingerabdruck geprüft
+  wurde; eine danach geänderte Datei wird weiter abgelehnt, jede Quelle ganz oder gar nicht ersetzt.
+- **Namen von Kanälen, Codier-Bits und Messwertfeldern nur beim richtigen Steuergerät:**
+  automatisch nur bei genau gleicher Teilenummer (mit Index) und passender Diagnoseadresse.
+  TP-2.0-Kanäle werden dafür auf die Diagnoseadresse umgesetzt (belegt: Gateway 1F → 19,
+  Bordnetz 20 → 09; gelesene Verbauliste geht vor). Bisher bekam z. B. dieselbe Teilenummer an
+  Adresse 46 die Namen von Adresse 09. Ähnliche Treffer (anderer Index, andere Adresse) zeigt
+  `db teil` bzw. „🔎 Teilenummer“ (jetzt mit Adressfeld) als Hinweis; gleiche Teilenummer an
+  zwei Adressen erscheint getrennt. Fehlertexte, Sollwerte, Service usw. bleiben wie bisher.
+- **Mehrere Quellen mit verschiedenen Namen für dasselbe Feld:** Je Feld, Kanal und Byte/Bit gilt
+  eine feste Reihenfolge — eigene Texte, „Eigene Labels“, die bevorzugte Quelle (☆ in der
+  Quellenliste bzw. `db bevorzugt "Name"`), sonst die zuletzt übernommene. Bisher gewann bei
+  Messwertfeldern die älteste Quelle. Abweichende Namen bleiben am Feld sichtbar (⚠ mit Quelle
+  und Labeldatei); gleichlautende zählen als einer.
+- **Codier-Helfer:** Ein eigenes Label für ein einzelnes Bit blendete alle übrigen Bit-Namen aus
+  der Datenbank aus. Jetzt werden fehlende Namen je Byte/Bit ergänzt (eigene gehen vor); die
+  Abhängigkeiten prüft weiter das eigene Label.
+- **Gerätewechsel an derselben Adresse:** Nach neuem TP-2.0-Suchlauf oder Fahrzeugwechsel
+  blieben Kanal- und Feldnamen des vorigen Steuergeräts stehen, ebenso späte Antworten
+  laufender Abfragen. Die Namen hängen jetzt an Adresse und Teilenummer.
+- **Live-Grafik:** Automatisch benannte Kurven fallen nach Entfernen der Quelle auf „Feld n ~Art“
+  zurück; Kurven aus gespeicherten Ansichten behalten ihren Namen.
 - **Aufnahmen anonymisieren alle Fahrgestellnummern:** Enthielt eine Aufnahme mehrere (z. B. Paket
   plus Simulationslauf), blieb bisher eine echte stehen. Betroffen war die eingebaute
   Polo-Simulation (`-t polo6r`) in 1.6.0; dort ist die Nummer jetzt ersetzt.
@@ -16,6 +43,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   USB-CAN-Adapter.
 
 ### Neu
+- **Importvorschau** zeigt zu jedem Steuergerät die Teilenummer (gleichnamige bleiben unterscheidbar).
 - **Neues Erscheinungsbild:** ruhigere Flächen, eine Akzentfarbe, runde Ecken, mehr Luft —
   dunkel wie hell. Die Startseite zeigt Karten mit Symbol, Titel und Unterzeile.
 - **Fahrzeugname aus der Fahrgestellnummer:** Ohne Kennzeichen und Bezeichnung heißt ein Fahrzeug

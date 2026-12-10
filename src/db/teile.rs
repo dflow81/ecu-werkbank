@@ -141,7 +141,7 @@ pub fn ist_platzhalter(name: &str) -> bool {
 
 /// Wie gut passt `gespeichert` zu `gesucht`? 3 = gleich, 2 = einer beginnt mit
 /// dem anderen (fehlender Index-Buchstabe), 1 = gleiche Grundnummer (9 Zeichen).
-fn passt(gesucht: &str, gespeichert: &str) -> u8 {
+pub(super) fn passt(gesucht: &str, gespeichert: &str) -> u8 {
     if gesucht.len() < 9 || gespeichert.len() < 9 {
         return 0;
     }

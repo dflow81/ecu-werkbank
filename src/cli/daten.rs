@@ -46,34 +46,26 @@ pub(super) fn db_cmd(aktion: DbAktion, datei: Option<PathBuf>, labels_dir: &std:
             }
             println!("{}", tr!("Nur Referenz: Katalogtexte sind keinem Steuergerät zugeordnet."));
         }
-        DbAktion::Teil { teilenummer, adresse } => match db.wissen_zur_teilenummer_an(&teilenummer, adresse.as_deref().map(|a| u16::from_str_radix(a.trim().trim_start_matches("0x").trim_start_matches("0X"), 16)).transpose().context(tr!("Adresse hexadezimal angeben, z. B. 17."))?)? {
-            None => println!("{}", tr!("Zu {a} steht nichts in der Datenbank.", a = teilenummer)),
-            Some(w) => {
-                println!("{}  {}", w.zusammenfassung(), w.name);
-                for (k, n) in &w.anpassung {
-                    println!("{}", tr!("  Anpassung Kanal {a}: {b}", a = format!("{k:03}"), b = n));
-                }
-                for c in &w.codierung {
-                    let wo = c.bit.map(|b| format!("{}.{}", c.byte, b)).unwrap_or_else(|| c.byte.to_string());
-                    println!("{}", tr!("  Codierung {a}: {b}", a = wo, b = c.name));
-                }
-                for d in &w.dids {
-                    println!("{}", tr!("  Messwert {a}: {b} {c}", a = format!("{:#06x}", d.did), b = d.name, c = d.einheit));
-                }
-                for zeile in w.diagnose.iter().flat_map(|d| d.zeilen()) {
-                    println!("  {zeile}");
-                }
-                if let Some(c) = &w.service {
-                    println!("{}", tr!("  Service-Rückstellung ({a} Kennung(en)):", a = c.werte.len()));
-                    for z in c.vorschau() {
-                        println!("    {z}");
-                    }
-                }
-                for f in &w.fehler {
-                    println!("{}", tr!("  Fehler {a}: {b}", a = f.code, b = f.text));
+        DbAktion::Teil { teilenummer, adresse } => {
+            let adresse = adresse.as_deref().map(|a| u16::from_str_radix(a.trim().trim_start_matches("0x").trim_start_matches("0X"), 16)).transpose().context(tr!("Adresse hexadezimal angeben, z. B. 17."))?;
+            for z in db.teileansicht(&teilenummer, adresse)? {
+                println!("{z}");
+            }
+        }
+        DbAktion::Bevorzugt { quelle } => {
+            match quelle.as_deref().map(str::trim) {
+                None => {}
+                Some("-") | Some("") => db.bevorzugte_quelle_setzen(None)?,
+                Some(n) => {
+                    let q = db.quellen()?.into_iter().find(|q| q.name == n).with_context(|| tr!("Quelle „{a}“ gibt es nicht (siehe db quellen).", a = n))?;
+                    db.bevorzugte_quelle_setzen(Some(&q))?;
                 }
             }
-        },
+            match db.bevorzugte_quelle()? {
+                Some((_, n)) => println!("{}", tr!("Bevorzugte Quelle für Namen: {a} (vor ihr nur eigene Texte und eigene Labels)", a = n)),
+                None => println!("{}", tr!("Keine bevorzugte Quelle — bei verschiedenen Namen gewinnt die zuletzt übernommene Quelle (eigene Texte und eigene Labels immer zuerst).")),
+            }
+        }
         DbAktion::Fehler { code, art } => {
             let art = art.as_deref().map(|a| {
                 u8::from_str_radix(a.trim_start_matches("0x").trim_start_matches("0X"), 16)

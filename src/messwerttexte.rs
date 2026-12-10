@@ -111,26 +111,61 @@ impl DbSoll {
 
 /// Was die Fahrzeug-Datenbank zu den Messwertblöcken EINES Steuergeräts weiß
 /// (über seine Teilenummer): Feldnamen und Sollbereiche.
+///
+/// Die Namen kommen aus [`crate::db::anzeigenamen`] (nur bei genau passender
+/// Teilenummer und Adresse, je Feld nach dokumentierter Priorität, mit
+/// Herkunft und abweichenden Namen); die Sollbereiche wie bisher aus dem
+/// Teile-Lookup.
 #[derive(Debug, Clone, Default)]
 struct DbBloecke {
-    namen: BTreeMap<(u8, u8), String>,
+    namen: BTreeMap<(u8, u8), crate::db::anzeigenamen::Eintrag>,
     /// alle Sollbereiche je Feld (verschiedene Bedingungen/Einheiten bleiben erhalten)
     soll: BTreeMap<(u8, u8), Vec<DbSoll>>,
 }
 
 impl DbBloecke {
+    /// Namen und Sollbereiche aus einem Teile-Wissen (ohne Herkunft; für Tests
+    /// und Abnehmer, die nur das Wissen haben).
     fn aus(w: &crate::db::teile::SgWissen) -> Self {
         let mut d = Self::default();
         let block = |b: u16| u8::try_from(b).ok();
+        let eintrag = |n: &str| crate::db::anzeigenamen::Eintrag { name: n.trim().to_string(), quelle: String::new(), herkunft: String::new(), andere: Vec::new() };
         for r in &w.diagnose {
             for m in &r.messwertfelder {
                 if let Some(b) = block(m.block) {
-                    d.namen.entry((b, m.feld)).or_insert_with(|| m.name.trim().to_string());
+                    d.namen.entry((b, m.feld)).or_insert_with(|| eintrag(&m.name));
                 }
             }
+        }
+        d.soll_aus(w, true);
+        d.namen.retain(|_, n| !n.name.is_empty());
+        d
+    }
+
+    /// Namen aus den Anzeigenamen, Sollbereiche aus dem Teile-Wissen.
+    fn aus_namen(n: &crate::db::anzeigenamen::Anzeigenamen, soll: Option<&crate::db::teile::SgWissen>) -> Self {
+        let mut d = Self::default();
+        for ((b, f), e) in &n.felder {
+            if let Ok(b) = u8::try_from(*b) {
+                d.namen.insert((b, *f), e.clone());
+            }
+        }
+        if let Some(w) = soll {
+            d.soll_aus(w, false);
+        }
+        d
+    }
+
+    /// Sollbereiche übernehmen; `namen`: deren Namen auch als Feldnamen (nur ohne Anzeigenamen).
+    fn soll_aus(&mut self, w: &crate::db::teile::SgWissen, namen: bool) {
+        let d = self;
+        let block = |b: u16| u8::try_from(b).ok();
+        for r in &w.diagnose {
             for s in &r.sollbereiche {
                 if let Some(b) = block(s.block) {
-                    d.namen.entry((b, s.feld)).or_insert_with(|| s.name.trim().to_string());
+                    if namen {
+                        d.namen.entry((b, s.feld)).or_insert_with(|| crate::db::anzeigenamen::Eintrag { name: s.name.trim().to_string(), quelle: String::new(), herkunft: String::new(), andere: Vec::new() });
+                    }
                     let neu = DbSoll {
                         bereich: crate::limits::Range { min: Some(s.min), max: Some(s.max) },
                         einheit: s.einheit.trim().to_string(),
@@ -143,8 +178,6 @@ impl DbBloecke {
                 }
             }
         }
-        d.namen.retain(|_, n| !n.is_empty());
-        d
     }
 }
 
@@ -169,12 +202,14 @@ pub struct Texte {
     m: BTreeMap<String, String>,
     /// Adresse → Wissen aus der Fahrzeug-Datenbank (über die Teilenummer)
     db: BTreeMap<u8, DbBloecke>,
+    /// Umsetzungen TP-2.0-Kanal → Diagnoseadresse aus der Verbauliste dieses Autos
+    verbau: Vec<(u8, u8)>,
 }
 
 impl Texte {
     /// Eigene Texte laden.
     pub fn laden() -> Self {
-        Self { m: alle(), db: BTreeMap::new() }
+        Self { m: alle(), db: BTreeMap::new(), verbau: Vec::new() }
     }
 
     /// Eigene Texte laden und für `adresse` zusätzlich das Wissen der
@@ -187,12 +222,31 @@ impl Texte {
         t
     }
 
-    /// Wissen der Fahrzeug-Datenbank zur Teilenummer des Steuergeräts an
-    /// `adresse` übernehmen (Datenbank nur lesend; ohne Treffer bleibt es leer).
+    /// Umsetzungen (TP-2.0-Kanal, Diagnoseadresse) aus der Verbauliste des Gateways
+    /// merken — gelten für folgende [`Texte::teilenummer_setzen`].
+    pub fn verbau_setzen(&mut self, verbau: Vec<(u8, u8)>) {
+        self.verbau = verbau;
+    }
+
+    /// Wissen der Fahrzeug-Datenbank zur Teilenummer des Steuergeräts an der
+    /// TP-2.0-Kanaladresse `adresse` übernehmen (Datenbank nur lesend; ohne
+    /// Treffer bleibt es leer). Feldnamen nur bei genau passender Teilenummer
+    /// und Adresse ([`crate::db::anzeigenamen`]); uneindeutig → keine Namen,
+    /// die Anzeige bleibt bei eigenem Text bzw. „~Art“.
     pub fn teilenummer_setzen(&mut self, adresse: u8, teilenummer: &str) {
-        match crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(u16::from(adresse))) {
-            Some(w) => self.wissen_setzen(adresse, Some(&w)),
-            None => self.wissen_setzen(adresse, None),
+        use crate::db::anzeigenamen::{falls_vorhanden, Geraeteadresse};
+        let namen = falls_vorhanden(teilenummer, Geraeteadresse::Tp20(adresse), &self.verbau);
+        let soll = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(u16::from(adresse)));
+        self.namen_setzen(adresse, &namen, soll.as_ref());
+    }
+
+    /// Anzeigenamen und Sollbereiche zu einem Steuergerät setzen.
+    pub fn namen_setzen(&mut self, adresse: u8, namen: &crate::db::anzeigenamen::Anzeigenamen, soll: Option<&crate::db::teile::SgWissen>) {
+        let d = DbBloecke::aus_namen(namen, soll);
+        if d.namen.is_empty() && d.soll.is_empty() {
+            self.db.remove(&adresse);
+        } else {
+            self.db.insert(adresse, d);
         }
     }
 
@@ -215,7 +269,13 @@ impl Texte {
 
     /// Feldname aus der Fahrzeug-Datenbank (ohne eigenen Text).
     pub fn db_name(&self, adresse: u8, block: u8, feld: u8) -> Option<&str> {
-        self.db.get(&adresse)?.namen.get(&(block, feld)).map(String::as_str)
+        self.db_eintrag(adresse, block, feld).map(|e| e.name.as_str())
+    }
+
+    /// Feldname aus der Fahrzeug-Datenbank mit Herkunft (Quelle, Labeldatei)
+    /// und abweichenden Namen anderer Quellen — für den Detailbereich.
+    pub fn db_eintrag(&self, adresse: u8, block: u8, feld: u8) -> Option<&crate::db::anzeigenamen::Eintrag> {
+        self.db.get(&adresse)?.namen.get(&(block, feld))
     }
 
     /// Alle Sollbereiche eines Felds aus der Fahrzeug-Datenbank (zum Anzeigen).
@@ -403,5 +463,43 @@ mod tests {
         t.wissen_setzen(0x01, None);
         assert!(!t.hat_wissen(0x01) && t.db_sollbereiche(0x01, 1, 1).is_empty());
         assert!(einheit_gleich("U/min", "1/min") && einheit_gleich(" °C", "°c") && !einheit_gleich("V", "mV") && einheit_gleich("", ""));
+    }
+
+    /// Regression Priorität 2: älterer Eintrag zu 03C906016 (0x01, Block 002, Feld 1),
+    /// danach Paketversion 2 — angezeigt wird der Name der neuen Fassung, der alte
+    /// bleibt als abweichender Beleg sichtbar; ein eigener Text geht beiden vor.
+    /// Dazu Priorität 1: dieselbe Teilenummer an einer anderen Adresse bekommt keine Namen.
+    #[test]
+    fn neuere_paketfassung_gewinnt_eigener_text_zuerst() {
+        use crate::db::{paket::Datenpaket, Db, QuellArt};
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-mw-prio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        let p = |quelle: &str, version: &str, name: &str| {
+            Datenpaket::aus_text(&format!("[quelle]\nname = \"{quelle}\"\nversion = \"{version}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"03C906016\"\n[hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"{name}\", labeldatei = \"syn.lbl\" }}]\n"), false).unwrap()
+        };
+        {
+            let db = Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+            db.paket_importieren(&p("Syn Logsammlung", "1", "Alter Testname"), QuellArt::User).unwrap();
+            db.paket_importieren(&p("Syn Labels", "2", "Motordrehzahl (synthetisch)"), QuellArt::User).unwrap();
+        }
+        let mut t = Texte::laden();
+        t.teilenummer_setzen(0x01, "03C 906 016");
+        let e = t.db_eintrag(0x01, 2, 1).expect("Name aus der Datenbank");
+        assert_eq!(e.name, "Motordrehzahl (synthetisch)");
+        assert_eq!(e.herkunft_text(), "aus Syn Labels (syn.lbl)");
+        assert_eq!(e.andere_text(), ["anders in Syn Logsammlung: Alter Testname"]);
+        // andere Adresse (z. B. 0x46): keine automatischen Namen
+        t.teilenummer_setzen(0x46, "03C906016");
+        assert_eq!(t.db_name(0x46, 2, 1), None);
+        // eigener Text zuerst
+        setzen(0x01, 2, Some(1), "Mein Name").unwrap();
+        let mut t = Texte::laden();
+        t.teilenummer_setzen(0x01, "03C906016");
+        assert_eq!(t.name(0x01, 2, 1), Some("Mein Name"));
+        assert_eq!(t.db_name(0x01, 2, 1), Some("Motordrehzahl (synthetisch)"));
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

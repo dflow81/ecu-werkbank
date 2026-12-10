@@ -626,15 +626,20 @@ pub(super) fn kwp_anpassung(be: &Backend, address: u8, kanaele: &[u8]) -> Result
     println!("{}", tr!("Anpassung Steuergerät {a} (nur lesen) …", a = format!("{address:02X}")));
     // Kanal-Namen aus der Fahrzeug-Datenbank über die Teilenummer
     let teil = load_active().and_then(|v| ecu_werkbank::swinfo::teilenummer_fuer(&v, u16::from(address))).or_else(|| kwp::teilenummer_lesen(be, address));
-    let wissen = teil.as_deref().and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, Some(u16::from(address))));
-    if let Some(w) = &wissen {
-        println!("{}", tr!("  Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
+    // Namen nur bei genau passender Teilenummer und Adresse (TP-2.0-Kanal → Diagnoseadresse)
+    let wissen = teil.as_deref().map(|t| ecu_werkbank::db::anzeigenamen::falls_vorhanden(t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(address), &[]));
+    if let Some(w) = wissen.as_ref().filter(|w| !w.kanaele.is_empty()) {
+        println!("{}", tr!("  Namen aus der Fahrzeug-Datenbank ({a}, Adresse {b})", a = w.teilenummer, b = w.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
     }
     for r in kwp::anpassung_lesen(be, address, kanaele)? {
         match r {
             Ok(k) => {
                 let felder: Vec<String> = k.felder.iter().filter(|v| !v.is_leer()).map(|v| v.display()).collect();
-                let name = wissen.as_ref().and_then(|w| w.kanal(u16::from(k.kanal))).map(|n| format!(" ({n})")).unwrap_or_default();
+                let e = wissen.as_ref().and_then(|w| w.kanaele.get(&u16::from(k.kanal)));
+                let mut name = e.map(|e| format!(" ({})", e.name)).unwrap_or_default();
+                if let Some(e) = e.filter(|e| e.widerspruch()) {
+                    name += &format!(" ⚠ {}", e.andere_text().join("; "));
+                }
                 println!("{}", tr!("  Kanal {a}{n}: Wert {b}   [{c}]", a = format!("{:03}", k.kanal), n = name, b = k.wert, c = felder.join("  |  ")));
             }
             Err(e) => println!("  {e}"),

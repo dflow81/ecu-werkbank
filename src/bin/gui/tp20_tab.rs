@@ -548,26 +548,69 @@ impl App {
             .or_else(|| self.active_vehicle.as_deref().and_then(|v| ecu_werkbank::swinfo::teilenummer_fuer(v, u16::from(addr))))
     }
 
+    /// Umsetzungen (TP-2.0-Kanal, Diagnoseadresse) aus der gelesenen Verbauliste des Gateways.
+    pub(super) fn verbau_paare(&self) -> Vec<(u8, u8)> {
+        match &self.gw_vb {
+            Some(Ok(l)) => l.iter().filter(|e| e.tp20 != 0).map(|e| (e.tp20, e.adresse)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Feldnamen und Sollwerte der Fahrzeug-Datenbank für das Steuergerät an
-    /// `addr` in die Messwert-Texte holen (einmal je Adresse, über die Teilenummer).
+    /// `addr` in die Messwert-Texte holen (über die Teilenummer). Gebunden an
+    /// die Identität des Geräts: meldet der Suchlauf (oder die Sicherung des
+    /// aktiven Fahrzeugs) an derselben Adresse eine andere Teilenummer, wird neu
+    /// nachgeschlagen. Ist keine bekannt, bleibt eine direkt gelesene.
     pub(super) fn mw_wissen_fuer(&mut self, addr: u8) {
-        if self.mw_teile.contains_key(&addr) {
+        use ecu_werkbank::db::teile::norm;
+        let Some(teil) = self.tp_teilenummer(addr) else { return };
+        if self.mw_teile.get(&addr).is_some_and(|alt| norm(alt) == norm(&teil)) {
             return;
         }
-        if let Some(teil) = self.tp_teilenummer(addr) {
-            self.mw_texte.teilenummer_setzen(addr, &teil);
-            self.mw_teile.insert(addr, teil);
-        }
+        self.mw_texte.verbau_setzen(self.verbau_paare());
+        self.mw_texte.teilenummer_setzen(addr, &teil);
+        self.mw_teile.insert(addr, teil);
     }
 
     /// Messwert-Texte neu laden (eigene Texte) und das Datenbank-Wissen der
     /// schon bekannten Steuergeräte wieder dazunehmen.
     pub(super) fn mw_texte_neu_laden(&mut self) {
         let mut t = ecu_werkbank::messwerttexte::Texte::laden();
+        t.verbau_setzen(self.verbau_paare());
         for (addr, teil) in &self.mw_teile {
             t.teilenummer_setzen(*addr, teil);
         }
         self.mw_texte = t;
+    }
+
+    /// Kanalnamen aus einem Hintergrund-Auftrag übernehmen — nur, wenn das Gerät an
+    /// `addr` noch dasselbe ist (inzwischen neuer Suchlauf mit anderer Teilenummer
+    /// oder anderes Fahrzeug: verwerfen, die Anzeige schlägt selbst neu nach).
+    pub(super) fn an_ergebnis(&mut self, addr: u8, teil: Option<String>, w: ecu_werkbank::db::anzeigenamen::Anzeigenamen) {
+        let norm = |t: &Option<String>| t.as_deref().map(ecu_werkbank::db::teile::norm);
+        let jetzt = self.tp_teilenummer(addr);
+        if jetzt.is_none() || norm(&jetzt) == norm(&teil) {
+            self.an_wissen = Some((addr, teil, w));
+        }
+    }
+
+    /// Kanalnamen für das Gerät an `addr` (gebunden an Adresse UND Teilenummer).
+    pub(super) fn an_namen_fuer(&mut self, addr: u8) -> ecu_werkbank::db::anzeigenamen::Anzeigenamen {
+        let teil = self.tp_teilenummer(addr);
+        let gueltig = match &self.an_wissen {
+            Some((a, t, _)) if *a == addr => match (&teil, t) {
+                (Some(neu), Some(alt)) => ecu_werkbank::db::teile::norm(neu) == ecu_werkbank::db::teile::norm(alt),
+                // keine Teilenummer bekannt: eine beim Lesen direkt geholte bleibt
+                (None, _) => true,
+                (Some(_), None) => false,
+            },
+            _ => false,
+        };
+        if !gueltig {
+            let n = teil.as_deref().map(|t| ecu_werkbank::db::anzeigenamen::falls_vorhanden(t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(addr), &self.verbau_paare())).unwrap_or_default();
+            self.an_wissen = Some((addr, teil, n));
+        }
+        self.an_wissen.as_ref().map(|(_, _, n)| n.clone()).unwrap_or_default()
     }
 
     /// Anpassung (Funktion 10) am gewählten TP-2.0-Steuergerät lesen (nur lesen).
@@ -581,21 +624,24 @@ impl App {
                 ui.weak(tr!("Oben eine Steuergerät-Adresse eingeben."));
                 return;
             };
-            // Namen der Kanäle aus der Fahrzeug-Datenbank (über die Teilenummer)
-            if self.an_wissen.as_ref().map(|(a, _)| *a) != Some(addr) {
-                let w = self.tp_teilenummer(addr).and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(&t, Some(u16::from(addr))));
-                self.an_wissen = Some((addr, w));
-            }
-            let wissen = self.an_wissen.as_ref().and_then(|(_, w)| w.clone());
-            if let Some(w) = wissen.as_ref().filter(|w| !w.anpassung.is_empty()) {
+            // Namen der Kanäle aus der Fahrzeug-Datenbank (über Teilenummer UND Adresse)
+            let wissen = self.an_namen_fuer(addr);
+            if !wissen.kanaele.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(tr!("Bekannte Kanäle für {a}:", a = w.teilenummer));
-                    let liste: Vec<String> = w.anpassung.keys().map(u16::to_string).collect();
+                    ui.label(tr!("Bekannte Kanäle für {a}:", a = wissen.teilenummer));
+                    let liste: Vec<String> = wissen.kanaele.keys().map(u16::to_string).collect();
                     ui.monospace(liste.join(", "));
                     if ui.small_button(tr!("alle eintragen")).clicked() {
                         self.an_kanaele = liste.join(",");
                     }
                 });
+                let quellen: std::collections::BTreeSet<&str> = wissen.kanaele.values().map(|e| e.quelle.as_str()).collect();
+                ui.weak(tr!("Namen aus: {a}", a = quellen.into_iter().collect::<Vec<_>>().join(", ")));
+                if wissen.widersprueche() > 0 {
+                    ui.colored_label(stufe_color(Stufe::Hinweis), tr!("⚠ Bei {a} Kanälen nennen die Quellen verschiedene Namen — gezeigt wird der nach Vorrang (Werkzeuge → Fahrzeug-Datenbank → bevorzugte Quelle).", a = wissen.kanaele.values().filter(|e| e.widerspruch()).count()));
+                }
+            } else if !wissen.hinweise.is_empty() {
+                ui.weak(tr!("Zu ähnlichen Teilenummern oder anderen Adressen gibt es Kanalnamen — nicht automatisch verwendet (siehe Werkzeuge → Fahrzeug-Datenbank → 🔎 Teilenummer)."));
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Kanäle (dezimal, mit Komma):"));
@@ -603,20 +649,26 @@ impl App {
                 if ui.add_enabled(self.backend().supports_tp20(), egui::Button::new(tr!("📖 Lesen ({a})", a = format!("{addr:02X}")))).clicked() {
                     let kanaele: Vec<u8> = self.an_kanaele.split(',').filter_map(|t| t.trim().parse().ok()).collect();
                     let be = self.backend();
-                    let teil = self.tp_teilenummer(addr);
+                    let teil_bekannt = self.tp_teilenummer(addr);
+                    let verbau = self.verbau_paare();
                     self.im_hintergrund(tr!("Anpassung lesen"), move || {
+                        use ecu_werkbank::db::anzeigenamen::{falls_vorhanden, Geraeteadresse};
                         // Teilenummer unbekannt (noch kein Suchlauf): Kennung kurz lesen
-                        let teil = teil.or_else(|| kwp::teilenummer_lesen(&be, addr));
-                        let wissen = teil.as_deref().and_then(|t| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, Some(u16::from(addr))));
+                        let teil = teil_bekannt.clone().or_else(|| kwp::teilenummer_lesen(&be, addr));
+                        let wissen = teil.as_deref().map(|t| falls_vorhanden(t, Geraeteadresse::Tp20(addr), &verbau));
                         let mut zeilen = Vec::new();
-                        if let Some(w) = &wissen {
-                            zeilen.push(tr!("Namen aus der Fahrzeug-Datenbank ({a})", a = w.teilenummer));
+                        if let Some(w) = wissen.as_ref().filter(|w| !w.kanaele.is_empty()) {
+                            zeilen.push(tr!("Namen aus der Fahrzeug-Datenbank ({a}, Adresse {b})", a = w.teilenummer, b = w.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
                         }
                         match kwp::anpassung_lesen(&be, addr, &kanaele) {
                             Ok(l) => zeilen.extend(l.into_iter().map(|r| match r {
                                 Ok(k) => {
                                     let f: Vec<String> = k.felder.iter().filter(|v| !v.is_leer()).map(|v| v.display()).collect();
-                                    let name = wissen.as_ref().and_then(|w| w.kanal(u16::from(k.kanal))).map(|n| format!(" ({n})")).unwrap_or_default();
+                                    let e = wissen.as_ref().and_then(|w| w.kanaele.get(&u16::from(k.kanal)));
+                                    let mut name = e.map(|e| format!(" ({})", e.name)).unwrap_or_default();
+                                    if let Some(e) = e.filter(|e| e.widerspruch()) {
+                                        name += &format!(" ⚠ {}", e.andere_text().join("; "));
+                                    }
                                     tr!("Kanal {a}{n}: Wert {b}   [{c}]", a = format!("{:03}", k.kanal), n = name, b = k.wert, c = f.join("  |  "))
                                 }
                                 Err(e) => e,
@@ -625,7 +677,9 @@ impl App {
                         }
                         Box::new(move |app: &mut App| {
                             app.an_result = zeilen;
-                            app.an_wissen = Some((addr, wissen));
+                            if let Some(w) = wissen {
+                                app.an_ergebnis(addr, teil, w);
+                            }
                             app.status = tr!("Anpassung gelesen.");
                         })
                     });
@@ -1233,8 +1287,17 @@ impl App {
                             let name = raw.map(|r| self.mw_texte.feld(addr, block, feld, r)).unwrap_or_else(|| tr!("Feld {a}", a = feld));
                             if self.mw_texte.eigen(addr, block, feld).is_some() {
                                 ui.label(name);
-                            } else if self.mw_texte.db_name(addr, block, feld).is_some() {
-                                ui.label(name).on_hover_text(tr!("Name aus der Fahrzeug-Datenbank (über die Teilenummer). Mit ✏ eigenen Text eintragen."));
+                            } else if let Some(e) = self.mw_texte.db_eintrag(addr, block, feld) {
+                                // Herkunft (Quelle, Labeldatei) und abweichende Namen anderer Quellen
+                                let mut hilfe = tr!("Name aus der Fahrzeug-Datenbank (Teilenummer und Adresse passen genau), {a}. Mit ✏ eigenen Text eintragen.", a = e.herkunft_text());
+                                for z in e.andere_text() {
+                                    hilfe += &format!("\n⚠ {z}");
+                                }
+                                if e.widerspruch() {
+                                    ui.label(format!("{name} ⚠")).on_hover_text(hilfe);
+                                } else {
+                                    ui.label(name).on_hover_text(hilfe);
+                                }
                             } else {
                                 ui.weak(name).on_hover_text(tr!("Feld {a} — „~“ = nur die Art aus der Umrechnung. Mit ✏ eigenen Text eintragen.", a = feld));
                             }
@@ -1294,5 +1357,96 @@ impl App {
                 None => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hintergrund::tests::testumgebung;
+    use ecu_werkbank::db::{eigen::mit_db, paket::Datenpaket, QuellArt};
+
+    fn paket(quelle: &str, teil: &str, name: &str) -> Datenpaket {
+        Datenpaket::aus_text(
+            &format!(
+                "[quelle]\nname = \"{quelle}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x09\nname = \"Bordnetz\"\nteilenummer = \"{teil}\"\n\
+                 anpassung = [{{ kanal = 23, name = \"Kanal {name}\" }}]\n[hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"Feld {name}\", labeldatei = \"syn.lbl\" }}]\n"
+            ),
+            false,
+        )
+        .unwrap()
+    }
+
+    fn gefunden(teil: &str) -> ecu_werkbank::kwp::Tp20Found {
+        ecu_werkbank::kwp::Tp20Found { address: 0x20, name: "Bordnetz".into(), tx: 0x740, rx: 0x300, ident: vec![format!("{teil}  0001")], ident_raw: Vec::new(), dtcs: None, umgebung: Vec::new(), codierung: None }
+    }
+
+    /// Priorität 3: zwei Teilenummern an derselben TP-2.0-Adresse (0x20 = Bordnetz,
+    /// Diagnoseadresse 0x09) — neuer Suchlauf, späte Antwort eines Hintergrund-
+    /// Auftrags, Fahrzeugwechsel, Entfernen der Quelle (Scope fällt zurück).
+    #[test]
+    fn namen_haengen_am_aktuellen_geraet() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-p3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        mit_db(|d| {
+            d.paket_importieren(&paket("Syn A", "9Z0937000A", "A"), QuellArt::User)?;
+            d.paket_importieren(&paket("Syn B", "9Z0937000B", "B"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-P3 1", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        // Suchlauf 1: Gerät A an 0x20
+        app.tp_found = vec![gefunden("9Z0937000A")];
+        app.mw_wissen_fuer(0x20);
+        assert_eq!(app.mw_texte.db_name(0x20, 2, 1), Some("Feld A"));
+        assert_eq!(app.an_namen_fuer(0x20).kanal(23), Some("Kanal A"));
+        // Kurve mit automatischem Namen und eine vom Nutzer benannte (gespeicherte Ansicht)
+        let mut auto = Series::new("x", "", ChanKind::Kwp { addr: 0x20, block: 2, field: 0 });
+        auto.name_auto = Some(Some("Spannung"));
+        app.scope_series = vec![auto, Series::new("Meine Kurve", "", ChanKind::Kwp { addr: 0x20, block: 2, field: 0 })];
+        app.scope_namen_auffrischen();
+        assert!(app.scope_series[0].name.ends_with("002 Feld A"), "{}", app.scope_series[0].name);
+
+        // Suchlauf 2: an derselben Adresse jetzt Gerät B
+        app.tp_found = vec![gefunden("9Z0937000B")];
+        // späte Antwort eines Auftrags, der noch mit A lief: wird verworfen
+        let alt = ecu_werkbank::db::anzeigenamen::falls_vorhanden("9Z0937000A", ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(0x20), &[]);
+        app.an_ergebnis(0x20, Some("9Z0 937 000 A".into()), alt);
+        assert_eq!(app.an_namen_fuer(0x20).kanal(23), Some("Kanal B"));
+        app.mw_wissen_fuer(0x20);
+        assert_eq!(app.mw_texte.db_name(0x20, 2, 1), Some("Feld B"));
+        app.scope_namen_auffrischen();
+        assert!(app.scope_series[0].name.ends_with("002 Feld B"), "{}", app.scope_series[0].name);
+        assert_eq!(app.scope_series[1].name, "Meine Kurve", "vom Nutzer benannt: bleibt");
+
+        // Quelle B entfernen: automatischer Name fällt auf die Standardbeschriftung zurück
+        let b = mit_db(|d| d.quellen()).unwrap().into_iter().find(|q| q.name == "Syn B").unwrap();
+        mit_db(|d| d.quelle_entfernen(b.id)).unwrap();
+        app.reload_labels();
+        assert_eq!(app.mw_texte.db_name(0x20, 2, 1), None);
+        app.scope_namen_auffrischen();
+        assert!(app.scope_series[0].name.ends_with("Feld 1 ~Spannung"), "{}", app.scope_series[0].name);
+        assert_eq!(app.scope_series[1].name, "Meine Kurve");
+        assert_eq!(app.an_namen_fuer(0x20).kanal(23), None);
+
+        // Fahrzeugwechsel: Suchlauf und Namen des vorigen Autos gelten nicht mehr
+        app.tp_found = vec![gefunden("9Z0937000A")];
+        app.mw_wissen_fuer(0x20);
+        assert_eq!(app.an_namen_fuer(0x20).kanal(23), Some("Kanal A"));
+        let w = ecu_werkbank::vehicle::create("T-P3 2", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(w.key.clone()));
+        app.verbindung_nr();
+        assert!(app.tp_found.is_empty() && app.tp_teilenummer(0x20).is_none());
+        assert_eq!(app.mw_texte.db_name(0x20, 2, 1), None);
+        assert_eq!(app.an_namen_fuer(0x20).kanal(23), None);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 }
