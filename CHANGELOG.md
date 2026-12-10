@@ -5,6 +5,9 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Behoben
+- **TP-2.0-Fehler: VCDS-Text vor dem P-Code-Text:** Zu einer VAG-Nummer (z. B. 16395) gilt zuerst
+  ihr eigener Text („Reihe 2, Nockenwellensteuerung – Störung“); nur ohne ihn der Text des
+  zugehörigen P-Codes (P0011). Gilt in Scan, Bericht, TP-2.0-Seite und CLI.
 - **Fehlertexte eines bestimmten Steuergeräts galten für alle Autos:** Aus eigenen Scans stammende
   Kurztexte („P0304 Zylinder 4“) verdrängten die vollständigen allgemeinen Texte („Zylinder 4:
   Verbrennungsaussetzer erkannt“). Sie gelten jetzt nur noch als Rückfall; im Scan und Bericht

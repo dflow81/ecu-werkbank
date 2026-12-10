@@ -415,12 +415,7 @@ fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
             .map(|d| {
                 let umgebung = umgebung.iter().find(|(c, _)| *c == d.code).map(|(_, env)| kwp::umgebung_werte(env)).unwrap_or_default();
                 let alt = d.obd_code(Some(f.address));
-                let text = alt
-                    .as_deref()
-                    .and_then(|c| db.dtc_description_geraet(c, wissen.as_ref()))
-                    .or_else(|| db.dtc_description_geraet(&d.vag_code(), wissen.as_ref()))
-                    .unwrap_or("")
-                    .to_string();
+                let text = db.kwp_dtc_text(&d.vag_code(), alt.as_deref(), wissen.as_ref()).unwrap_or("").to_string();
                 DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, frueher: vec![] }
             })
             .collect()

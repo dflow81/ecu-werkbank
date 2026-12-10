@@ -458,6 +458,12 @@ impl LabelDb {
         eigen.or_else(|| if crate::dtc_db::herstellerspezifisch(code) { sg.or_else(allgemein) } else { allgemein().or(sg) })
     }
 
+    /// Klartext zu einem TP-2.0-/KWP-Fehler: zuerst der Text zur VAG-Nummer (VCDS),
+    /// nur ohne ihn der zum zugehörigen P-Code.
+    pub fn kwp_dtc_text<'a>(&'a self, vag: &str, obd: Option<&str>, geraet: Option<&'a crate::db::teile::SgWissen>) -> Option<&'a str> {
+        self.dtc_description_geraet(vag, geraet).or_else(|| obd.and_then(|c| self.dtc_description_geraet(c, geraet)))
+    }
+
     /// Sollwert-Bereich: Label (passendes Steuergerät, sonst beliebiges), bei
     /// OBD sonst eingebauter Grundwert.
     pub fn sollwert(&self, quelle: &str, ecu: Option<u16>, id: u16, feld: Option<u8>) -> Option<crate::limits::Range> {
@@ -813,6 +819,11 @@ schliesst_aus = ["0.0"]
         assert_eq!(db.dtc_description_geraet("P0304", Some(&w)), Some("Zylinder 4: Verbrennungsaussetzer erkannt"));
         assert_eq!(db.dtc_description_geraet("P1602", Some(&w)), Some("Klemme 30 (Motor)"));
         assert_eq!(db.dtc_description_geraet("P1602", None), Some("Spannungsversorgung Klemme 30: Spannung zu klein"));
+        // TP 2.0: VCDS-Text zur VAG-Nummer vor dem P-Code, sonst der des P-Codes
+        db.db_dtcs.insert("00772".into(), "Zylinder 4: Verbrennungsaussetzer (VCDS)".into());
+        assert_eq!(db.kwp_dtc_text("00772", Some("P0304"), None), Some("Zylinder 4: Verbrennungsaussetzer (VCDS)"));
+        assert_eq!(db.kwp_dtc_text("00773", Some("P0304"), None), Some("Zylinder 4: Verbrennungsaussetzer erkannt"));
+        assert_eq!(db.kwp_dtc_text("00773", None, None), None);
         // eigener Text gewinnt immer
         db.set_dtc_text("P1602", "mein Text");
         assert_eq!(db.dtc_description_geraet("P1602", Some(&w)), Some("mein Text"));

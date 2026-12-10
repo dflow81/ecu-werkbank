@@ -13,11 +13,7 @@ pub(super) fn kwp_open(be: &Backend, address: u8) -> Result<tp20::Channel> {
 
 pub(super) fn kwp_dtc_line(d: &kwp::KwpDtc, address: u8, db: &LabelDb) -> String {
     let obd = d.obd_code(Some(address));
-    let text = obd
-        .as_deref()
-        .and_then(|c| db.dtc_description(c))
-        .or_else(|| db.dtc_description(&d.vag_code()))
-        .unwrap_or("");
+    let text = db.kwp_dtc_text(&d.vag_code(), obd.as_deref(), None).unwrap_or("");
     let obd_s = obd.map(|c| format!(" ({c})")).unwrap_or_default();
     format!("{}{obd_s}  {text}  ({})", d.vag_code(), d.status_text())
 }
