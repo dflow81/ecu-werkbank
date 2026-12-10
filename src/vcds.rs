@@ -19,6 +19,9 @@ pub struct Fehler {
     pub code: String,
     /// genormter Code zu einem VAG-Code, z. B. „P0300“ zu „00768“
     pub alt: Option<String>,
+    /// UDS: Fehlernummer aus der Kopfzeile, z. B. „6443“ zu „P1602“ — so melden
+    /// manche VW-Motorsteuergeräte (Simos 11.1) den Fehler auch an ecu-werkbank
+    pub nummer: Option<String>,
     /// Beschreibung aus dem Protokoll (Kopfzeile des Fehlers)
     pub text: String,
     /// Fehlerart, z. B. „Spannung zu klein“
@@ -147,6 +150,9 @@ pub fn lesen(text: &str) -> Result<Protokoll> {
             if f.code.is_empty() {
                 // TP 2.0: VAG-Nummer fünfstellig wie bei ecu-werkbank
                 f.code = nr.parse::<u64>().map(|n| format!("{n:05}")).unwrap_or(nr);
+            } else {
+                // UDS: Nummer ohne führende Nullen, wie ecu-werkbank Herstellernummern zeigt
+                f.nummer = nr.parse::<u64>().ok().map(|n| n.to_string());
             }
             g.fehler.push(f);
         }
@@ -307,7 +313,12 @@ pub fn texte(p: &Protokoll) -> Vec<(String, String)> {
         .iter()
         .flat_map(|g| &g.fehler)
         .filter(|f| !f.code.is_empty() && f.code != "?" && !f.text.is_empty() && !unbekannt(&f.text))
-        .map(|f| (f.code.clone(), f.text.clone()))
+        .flat_map(|f| {
+            // UDS-Nummer mit Fehlerart: die Nummer steht für genau diesen Fehler
+            // („6443“ = „P1602 00 - Spannung zu klein“)
+            let nummer = f.nummer.as_ref().map(|n| (n.clone(), if f.art.is_empty() { f.text.clone() } else { format!("{}: {}", f.text, f.art) }));
+            std::iter::once((f.code.clone(), f.text.clone())).chain(nummer)
+        })
         .collect();
     v.sort();
     v.dedup_by(|a, b| a.0 == b.0);
@@ -480,8 +491,12 @@ Kein Fehlercode gefunden.\r
         assert!(k.status.starts_with("Sporadisch - unbestätigt"));
         assert!(k.umgebung.iter().all(|(n, _)| n != "Readiness" && n != "Zeit"));
         assert!(p.geraete[2].fehler.is_empty());
+        assert_eq!(k.nummer.as_deref(), Some("6443"));
+        assert_eq!(f.nummer, None, "TP 2.0: die Nummer ist schon der Code");
         let t = texte(&p);
-        assert_eq!(t.len(), 3);
+        assert_eq!(t.len(), 4);
+        // UDS-Nummer mit Fehlerart, wie VW-Motorsteuergeräte sie melden (Simos 11.1)
+        assert!(t.contains(&("6443".to_string(), "Testversorgung Klemme 30: Spannung zu klein".to_string())), "{t:?}");
         let s = als_scan(&p, "X");
         assert_eq!(s.total_dtcs(), 3);
         assert_eq!(s.modules[0].dtcs.as_ref().unwrap()[0].umgebung[0].1, "120.001 km");
@@ -516,7 +531,7 @@ Kein Fehlercode gefunden.\r
         crate::fehlertexte::setzen("03803", "mein eigener Text").unwrap();
         let e = importieren(&datei).unwrap();
         assert!(e.neu_im_verlauf);
-        assert_eq!((e.fehler, e.neue_texte), (3, 2));
+        assert_eq!((e.fehler, e.neue_texte), (3, 3));
         // eigener Text bleibt
         assert_eq!(crate::fehlertexte::alle().get("03803").map(String::as_str), Some("mein eigener Text"));
         assert_eq!(crate::fehlertexte::alle().get("P1602").map(String::as_str), Some("Testversorgung Klemme 30"));

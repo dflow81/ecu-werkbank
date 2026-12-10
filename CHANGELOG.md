@@ -5,6 +5,15 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## Unveröffentlicht
 
 ### Behoben
+- **Fehlertexte eines bestimmten Steuergeräts galten für alle Autos:** Aus eigenen Scans stammende
+  Kurztexte („P0304 Zylinder 4“) verdrängten die vollständigen allgemeinen Texte („Zylinder 4:
+  Verbrennungsaussetzer erkannt“). Sie gelten jetzt nur noch als Rückfall; im Scan und Bericht
+  kommt der Text des Steuergeräts bei herstellerspezifischen Codes zum Zug, wenn die Teilenummer passt.
+- **UDS-Fehlernummern aus VCDS-Protokollen:** Beim Einlesen eines Auto-Scan-Protokolls wird zu
+  „6443 – Spannungsversorgung Klemme 30 / P1602 … Spannung zu klein“ auch die Nummer 6443 mit
+  Fehlerart als eigener Text übernommen; der Polo-6R-Motor zeigt sie damit im Klartext.
+- **Codierung lesen/aufschlüsseln (CLI):** Bit-Namen der Fahrzeug-Datenbank jetzt auch bei
+  UDS-Steuergeräten (Teilenummer über F187 bzw. aus dem gespeicherten Software-Stand).
 - **Polo 6R Motor (Simos 11.1, 0x7E0) zeigte „P0019 Kurbelwelle/Nockenwelle Bank 2“:** Das
   Steuergerät meldet VAG-Fehlernummern, nennt das Format aber nicht. 0x00192B ist die Nummer
   6443 (Spannungsversorgung Klemme 30), wie im Werkstatt-Diagnosegerät. Auf den OBD-Adressen

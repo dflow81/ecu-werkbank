@@ -2688,7 +2688,12 @@ fn main() -> Result<()> {
         Command::Coding { tx, rx, did, ecu } => coding_read(&be, tx, rx, did, ecu, &db),
         Command::DecodeCoding { ecu, tx, bytes } => {
             let raw = parse_hex_bytes(&bytes)?;
-            print_coding(ecu, tx, &raw, &db, None);
+            // Teilenummer aus dem letzten gespeicherten Software-Stand des Fahrzeugs
+            // (für die Bit-Namen der Fahrzeug-Datenbank)
+            let teil = tx.zip(active_vehicle(cli.fahrzeug.as_deref()).ok().flatten()).and_then(|(t, key)| ecu_werkbank::swinfo::teilenummer_fuer(&key, t));
+            let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
+            let geraet = teil.as_deref().zip(adresse).map(|(t, a)| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(a)));
+            print_coding(ecu, tx, &raw, &db, geraet);
             Ok(())
         }
         Command::CodeWrite { tx, rx, did, bytes, ja } => {
@@ -3123,7 +3128,9 @@ fn coding_read(be: &Backend, tx: u16, rx: u16, did: u16, ecu: u16, db: &LabelDb)
     let bytes = uds.read_data_by_id(did)?;
     let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
     println!("{}", tr!("Codierung {did} = {a}", did = format!("{:#06x}", did), a = hex.join(" ")));
-    print_coding(Some(ecu), Some(tx), &bytes, db, None);
+    // Teilenummer (0xF187) für die Bit-Namen der Fahrzeug-Datenbank
+    let teil = uds.read_data_by_id(0xF187).ok().map(|r| String::from_utf8_lossy(&r).trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string()).filter(|t| !t.is_empty());
+    print_coding(Some(ecu), Some(tx), &bytes, db, teil.as_deref().map(|t| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(ecu))));
     Ok(())
 }
 

@@ -426,13 +426,16 @@ impl Db {
     /// Alle Fehlertexte (Code → Text); bei mehreren Quellen gewinnt die neueste.
     /// Codes ohne eigentlichen Text bekommen ihren (ersten) Alternativtext — die
     /// stehen vorne, damit ein echter Text sie beim Einsammeln überschreibt.
+    /// Texte, die zu einem bestimmten Steuergerät gehören, stehen davor: sie gelten
+    /// nur, wo es keinen allgemeinen Text gibt (sonst stand bei jedem Auto
+    /// „P0304 Zylinder 4“ statt „Zylinder 4: Verbrennungsaussetzer erkannt“).
     pub fn alle_fehlertexte(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.con.prepare(
             "SELECT code, MIN(text) FROM dtc_alternative
               WHERE code NOT IN (SELECT dtc_code FROM dtc WHERE title <> '') GROUP BY code",
         )?;
         let mut v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut st = self.con.prepare("SELECT dtc_code, title FROM dtc WHERE title <> '' ORDER BY source_id")?;
+        let mut st = self.con.prepare("SELECT dtc_code, title FROM dtc WHERE title <> '' ORDER BY ecu_id IS NULL, source_id, id")?;
         v.extend(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?);
         Ok(v)
     }
@@ -888,11 +891,21 @@ mod tests {
             db.con.execute("INSERT INTO dtc_alternative VALUES (?1, 'P0301', 'Alternativ 1')", params![q]).unwrap();
             db.con.execute("INSERT INTO dtc_alternative VALUES (?1, 'P0302', 'Zyl. 2 B')", params![q]).unwrap();
             db.con.execute("INSERT INTO dtc_alternative VALUES (?1, 'P0302', 'Zyl. 2 A')", params![q]).unwrap();
+            // Text eines bestimmten Steuergeräts (später eingetragen): nur Rückfall
+            let h = db.hersteller("Volkswagen", &[], None).unwrap();
+            db.con.execute("INSERT INTO ecu (manufacturer_id, ecu_name, software_number, diagnostic_address, source_id) VALUES (?1, 'Motor', '03E906019B', 1, ?2)", params![h, q2]).unwrap();
+            let sg = db.con.last_insert_rowid();
+            db.con.execute("INSERT INTO dtc (dtc_code, title, source_id) VALUES ('P0304', 'Zylinder 4: Verbrennungsaussetzer erkannt', ?1)", params![q2]).unwrap();
+            for (c, t) in [("P0304", "Zylinder 4"), ("P1602", "Spannungsversorgung Klemme 30")] {
+                db.con.execute("INSERT INTO dtc (ecu_id, dtc_code, title, source_id) VALUES (?1, ?2, ?3, ?4)", params![sg, c, t, q2]).unwrap();
+            }
         }
         let db = Db::nur_lesen(&p).unwrap();
         let m: std::collections::HashMap<_, _> = db.alle_fehlertexte().unwrap().into_iter().collect();
         assert_eq!(m["P0301"], "neu", "neueste Quelle gewinnt");
         assert_eq!(m["P0302"], "Zyl. 2 A", "ohne Text: Alternativtext");
+        assert_eq!(m["P0304"], "Zylinder 4: Verbrennungsaussetzer erkannt", "allgemeiner Text vor dem eines Steuergeräts");
+        assert_eq!(m["P1602"], "Spannungsversorgung Klemme 30", "ohne allgemeinen Text: der des Steuergeräts");
         assert!(db.quelle_anlegen(QuellArt::User, "x", "", "", "").is_err(), "nur lesen");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

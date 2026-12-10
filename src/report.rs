@@ -377,13 +377,15 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
     let (part, v, dtcs, snaps) = probe.ok()?;
     let ident: Vec<String> = ascii(&part).split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let name = uds_name(db, addr, tx, &ident);
+    // Texte der Fahrzeug-Datenbank zu genau diesem Steuergerät (nur bei Fehlern gefragt)
+    let wissen = dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, addr));
     let dtcs = dtcs.map(|list| {
         list.iter()
             .enumerate()
             .map(|(i, d)| {
                 let code = d.code();
                 DtcEntry {
-                    text: db.dtc_description(&code).unwrap_or("").to_string(),
+                    text: db.dtc_description_geraet(&code, wissen.as_ref()).unwrap_or("").to_string(),
                     code,
                     alt: d.sae().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart())),
                     status: uds_status_text(d.status),
@@ -407,6 +409,7 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
 /// Ergebnis der TP-2.0-Suche als Steuergerät des Berichts.
 fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
     let umgebung = f.umgebung;
+    let wissen = f.dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| f.ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, Some(u16::from(f.address))));
     let dtcs = f.dtcs.map(|list| {
         list.iter()
             .map(|d| {
@@ -414,8 +417,8 @@ fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
                 let alt = d.obd_code(Some(f.address));
                 let text = alt
                     .as_deref()
-                    .and_then(|c| db.dtc_description(c))
-                    .or_else(|| db.dtc_description(&d.vag_code()))
+                    .and_then(|c| db.dtc_description_geraet(c, wissen.as_ref()))
+                    .or_else(|| db.dtc_description_geraet(&d.vag_code(), wissen.as_ref()))
                     .unwrap_or("")
                     .to_string();
                 DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, frueher: vec![] }

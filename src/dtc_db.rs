@@ -7,6 +7,19 @@
 //! Wiederkehrende Gruppen (Zylinder, Lambdasonden je Bank/Sonde, Zündspulen …)
 //! werden per Regel erzeugt, der Rest steht in [`TABLE`].
 
+/// Herstellerspezifischer Fehlercode nach SAE J2012 (P1xxx, P30–P33, B1/B2,
+/// C1/C2, U1/U2) oder VAG-Nummer (nur Ziffern)? Dieselbe Nummer bedeutet dann
+/// je Steuergerät etwas anderes.
+pub fn herstellerspezifisch(code: &str) -> bool {
+    let b = code.as_bytes();
+    match (b.first(), b.get(1), b.get(2)) {
+        (Some(b'P'), Some(b'1'), _) => true,
+        (Some(b'P'), Some(b'3'), Some(c)) => (b'0'..=b'3').contains(c),
+        (Some(b'B' | b'C' | b'U'), Some(b'1' | b'2'), _) => true,
+        _ => !b.is_empty() && b.iter().all(u8::is_ascii_digit),
+    }
+}
+
 /// Klartext zu einem genormten Code wie "P0300" oder "U0100".
 pub fn lookup(code: &str) -> Option<&'static str> {
     let code = code.trim();

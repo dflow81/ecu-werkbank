@@ -337,17 +337,7 @@ fn lesbar(d: &[u8]) -> String {
     }
 }
 
-/// Herstellerspezifischer Fehlercode nach SAE J2012 (P1xxx, P30–P33, B1/B2,
-/// C1/C2, U1/U2)? Dieselbe Nummer bedeutet dann je Steuergerät etwas anderes.
-fn herstellerspezifisch(code: &str) -> bool {
-    let b = code.as_bytes();
-    match (b.first(), b.get(1), b.get(2)) {
-        (Some(b'P'), Some(b'1'), _) => true,
-        (Some(b'P'), Some(b'3'), Some(c)) => (b'0'..=b'3').contains(c),
-        (Some(b'B' | b'C' | b'U'), Some(b'1' | b'2'), _) => true,
-        _ => false,
-    }
-}
+use crate::dtc_db::herstellerspezifisch;
 
 /// Fehlertext: genormte Codes aus allen Quellen, herstellerspezifische nur,
 /// wenn die Fahrzeug-Datenbank sie für genau diese Teilenummer kennt.

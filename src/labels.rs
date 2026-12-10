@@ -447,6 +447,17 @@ impl LabelDb {
             .or_else(|| crate::dtc_db::lookup(code))
     }
 
+    /// Klartext mit Wissen zum Steuergerät (Fahrzeug-Datenbank, genau diese
+    /// Teilenummer): eigene Texte zuerst; bei herstellerspezifischen Codes dann
+    /// der Text des Steuergeräts, bei genormten zuerst der allgemeine.
+    pub fn dtc_description_geraet<'a>(&'a self, code: &str, geraet: Option<&'a crate::db::teile::SgWissen>) -> Option<&'a str> {
+        let gross = code.to_uppercase();
+        let eigen = self.dtcs.get(&gross).map(String::as_str).filter(|s| !s.is_empty());
+        let sg = geraet.and_then(|w| w.fehler.iter().find(|f| f.code.eq_ignore_ascii_case(code))).map(|f| f.text.as_str()).filter(|s| !s.is_empty());
+        let allgemein = || self.db_dtcs.get(&gross).map(String::as_str).or_else(|| crate::dtc_db::lookup(code));
+        eigen.or_else(|| if crate::dtc_db::herstellerspezifisch(code) { sg.or_else(allgemein) } else { allgemein().or(sg) })
+    }
+
     /// Sollwert-Bereich: Label (passendes Steuergerät, sonst beliebiges), bei
     /// OBD sonst eingebauter Grundwert.
     pub fn sollwert(&self, quelle: &str, ecu: Option<u16>, id: u16, feld: Option<u8>) -> Option<crate::limits::Range> {
@@ -786,5 +797,24 @@ schliesst_aus = ["0.0"]
         assert_eq!(dateiname(0x01, "Motor Elektronik"), "01-motor-elektronik");
         assert_eq!(dateiname(0x09, "Zentralelektrik (BCM)"), "09-zentralelektrik-bcm");
         assert_eq!(dateiname(0x17, ""), "17");
+    }
+
+    #[test]
+    fn fehlertext_mit_steuergeraet() {
+        use crate::db::paket::PaketFehler;
+        let mut db = LabelDb::default();
+        db.db_dtcs.insert("P0304".into(), "Zylinder 4: Verbrennungsaussetzer erkannt".into());
+        db.db_dtcs.insert("P1602".into(), "Spannungsversorgung Klemme 30: Spannung zu klein".into());
+        let w = crate::db::teile::SgWissen {
+            fehler: vec![PaketFehler { code: "P0304".into(), text: "Zylinder 4".into() }, PaketFehler { code: "P1602".into(), text: "Klemme 30 (Motor)".into() }],
+            ..Default::default()
+        };
+        // genormt: allgemeiner Text; herstellerspezifisch: der des Steuergeräts
+        assert_eq!(db.dtc_description_geraet("P0304", Some(&w)), Some("Zylinder 4: Verbrennungsaussetzer erkannt"));
+        assert_eq!(db.dtc_description_geraet("P1602", Some(&w)), Some("Klemme 30 (Motor)"));
+        assert_eq!(db.dtc_description_geraet("P1602", None), Some("Spannungsversorgung Klemme 30: Spannung zu klein"));
+        // eigener Text gewinnt immer
+        db.set_dtc_text("P1602", "mein Text");
+        assert_eq!(db.dtc_description_geraet("P1602", Some(&w)), Some("mein Text"));
     }
 }
