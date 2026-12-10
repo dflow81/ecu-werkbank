@@ -161,6 +161,15 @@ impl<'a> Uds<'a> {
                     }
                     continue; // ECU asks us to wait; read the next frame
                 }
+                // Ablehnung einer früheren Anfrage (anderer Dienst): nicht unsere Antwort,
+                // wie eine verspätete positive Antwort überspringen (begrenzt)
+                if req_sid.is_some_and(|r| r != sid) {
+                    if fremd < 3 {
+                        fremd += 1;
+                        continue;
+                    }
+                    bail!(tr!("unerwartete Antwort-SID {a} (erwartet {b})", a = format!("0x7f/{:#04x}", req_sid.unwrap_or(0)), b = format!("{:#04x}", sid + 0x40)));
+                }
                 if nrc == Some(NRC_BUSY_REPEAT) && req_sid == Some(sid) && besetzt < 5 {
                     besetzt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(200 * besetzt));
@@ -732,6 +741,27 @@ mod dienst_tests {
         fn recv(&self) -> Result<Vec<u8>> {
             self.antworten.borrow_mut().pop_front().ok_or_else(|| anyhow::anyhow!("Timeout"))
         }
+    }
+
+    /// Verspätete Ablehnung einer früheren Anfrage (0x19) vor der eigenen Antwort:
+    /// überspringen. Eigene Ablehnung bleibt Ablehnung; zu viele fremde = unklar.
+    #[test]
+    fn fremde_negative_antwort_ueberspringen() {
+        let t = Skript::neu(&[&[0x7F, 0x19, 0x31], &[0x62, 0xF1, 0x87, 0x41]]);
+        assert_eq!(Uds::new(&t).read_data_by_id(0xF187).unwrap(), [0x41]);
+        let t = Skript::neu(&[&[0x7F, 0x19, 0x31], &[0x7F, 0x22, 0x31]]);
+        let e = Uds::new(&t).read_data_by_id(0xF187).unwrap_err();
+        assert!(ist_abgelehnt(&e), "{e:#}");
+        let t = Skript::neu(&[&[0x7F, 0x19, 0x31], &[0x7F, 0x19, 0x31], &[0x7F, 0x19, 0x31], &[0x7F, 0x19, 0x31], &[0x62, 0xF1, 0x87, 0x41]]);
+        let e = Uds::new(&t).read_data_by_id(0xF187).unwrap_err();
+        assert!(!ist_abgelehnt(&e), "fremde Ablehnung ist keine eigene: {e:#}");
+        // „besetzt“ der eigenen Anfrage: wiederholen wie bisher
+        let t = Skript::neu(&[&[0x7F, 0x22, 0x21], &[0x62, 0xF1, 0x87, 0x42]]);
+        assert_eq!(Uds::new(&t).read_data_by_id(0xF187).unwrap(), [0x42]);
+        assert_eq!(t.gesendet.borrow().len(), 2);
+        // Zeitüberschreitung bleibt Fehler
+        let t = Skript::neu(&[&[0x7F, 0x19, 0x31]]);
+        assert!(Uds::new(&t).read_data_by_id(0xF187).is_err());
     }
 
     #[test]

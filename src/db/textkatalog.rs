@@ -234,9 +234,8 @@ impl Db {
     pub fn textkatalog_importieren(&self, k: &Textkatalog) -> Result<ImportErgebnis> {
         k.pruefen()?;
         let tx = self.con.unchecked_transaction()?;
-        tx.execute("DELETE FROM data_source WHERE source_type = ?1 AND source_name = ?2", params![QuellArt::User.text(), k.quelle.name])?;
         let herkunft = if k.quelle.sprache.trim().is_empty() { k.quelle.herkunft.clone() } else { format!("{} [{}]", k.quelle.herkunft, k.quelle.sprache.trim()) };
-        let q = self.quelle_anlegen(QuellArt::User, &k.quelle.name, &k.quelle.version, &k.quelle.lizenz, herkunft.trim())?;
+        let q = self.quelle_fuer_import(QuellArt::User, super::Importart::Textkatalog, &k.quelle.name, &k.quelle.version, &k.quelle.lizenz, herkunft.trim())?;
         // immer lokal — egal, was in der Datei steht
         tx.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", [q])?;
         {

@@ -1,6 +1,9 @@
 //! VCDS-Protokolle (Auto-Scan / Fehlerspeicher als Text) einlesen: Fehler mit
-//! km-Stand und Datum in den Verlauf des Fahrzeugs übernehmen und die
-//! Fehlertexte als eigene Texte speichern (nur bei Codes ohne eigenen Text).
+//! km-Stand und Datum in den Verlauf des Fahrzeugs übernehmen. Fehlertexte und
+//! die genannte Labeldatei gehören zum jeweiligen Steuergerät (Teilenummer mit
+//! Index und Diagnoseadresse) und kommen in die lokale Quelle
+//! „VCDS-Auto-Scan-Protokolle“ der Fahrzeug-Datenbank — nicht in die eigenen
+//! Fehlertexte, die für alle Steuergeräte gelten.
 //!
 //! Die Texte stammen aus dem eigenen VCDS des Nutzers und bleiben in seinem
 //! Datenordner — ecu-werkbank liefert davon nichts mit.
@@ -42,6 +45,8 @@ pub struct Geraet {
     pub adresse: u8,
     pub name: String,
     pub teilenummer: String,
+    /// Labeldatei laut Protokoll („Labeldatei: DRV/1K0-907-530.clb“), Pfad mit `/`
+    pub labeldatei: String,
     pub fehler: Vec<Fehler>,
 }
 
@@ -200,8 +205,8 @@ pub fn lesen(text: &str) -> Result<Protokoll> {
                     if let Some(g) = geraet.take() {
                         p.geraete.push(g);
                     }
-                    let name = name.split("Labeldatei").next().unwrap_or(name).split("Labels:").next().unwrap_or(name).trim().to_string();
-                    geraet = Some(Geraet { adresse: a, name, ..Default::default() });
+                    let (name, labeldatei) = name_und_labeldatei(name);
+                    geraet = Some(Geraet { adresse: a, name, labeldatei, ..Default::default() });
                     in_umgebung = false;
                     continue;
                 }
@@ -300,18 +305,38 @@ pub fn lesen(text: &str) -> Result<Protokoll> {
     Ok(p)
 }
 
+/// „Prüfsteuergerät  Labeldatei: DRV\\x.clb“ → (Name, Labeldatei mit `/`). Nur echte
+/// Dateinamen (.clb/.lbl) zählen; „Keine“, „None“, „Redir Fail“ … bleiben leer.
+fn name_und_labeldatei(rest: &str) -> (String, String) {
+    let (name, datei) = match ["Labeldatei:", "Labels:"].iter().find_map(|k| rest.find(k).map(|i| (i, k.len()))) {
+        Some((i, n)) => (&rest[..i], rest[i + n..].trim()),
+        None => (rest, ""),
+    };
+    let datei = datei.split_whitespace().next().unwrap_or("").replace('\\', "/");
+    let ok = datei.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("clb") || e.eq_ignore_ascii_case("lbl"));
+    (name.trim().to_string(), if ok { datei } else { String::new() })
+}
+
 /// Platzhalter-Texte, die VCDS selbst nicht kennt („ROD - Unbekannter Fehlercode“).
 fn unbekannt(t: &str) -> bool {
     let t = t.to_lowercase();
     t.starts_with("rod -") || t.contains("unbekannter fehlercode") || t.contains("unknown fault code") || t.contains("unknown dtc")
 }
 
-/// Fehlertexte (Code → Text) aus dem Protokoll.
+/// Fehlertexte (Code → Text) aus dem Protokoll (alle Steuergeräte).
 pub fn texte(p: &Protokoll) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = p
-        .geraete
+    let mut v: Vec<(String, String)> = p.geraete.iter().flat_map(texte_geraet).collect();
+    v.sort();
+    v.dedup_by(|a, b| a.0 == b.0);
+    v
+}
+
+/// Fehlertexte (Code → Text) eines Steuergeräts, in seiner Codeform („P1602“,
+/// „6443“, „03803“).
+pub fn texte_geraet(g: &Geraet) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = g
+        .fehler
         .iter()
-        .flat_map(|g| &g.fehler)
         .filter(|f| !f.code.is_empty() && f.code != "?" && !f.text.is_empty() && !unbekannt(&f.text))
         .flat_map(|f| {
             // UDS-Nummer mit Fehlerart: die Nummer steht für genau diesen Fehler
@@ -335,7 +360,10 @@ pub fn als_scan(p: &Protokoll, vehicle: &str) -> ScanReport {
             address: Some(u16::from(g.adresse)),
             name: g.name.clone(),
             can: format!("{:02X}", g.adresse),
-            ident: [g.teilenummer.clone()].into_iter().filter(|s| !s.is_empty()).collect(),
+            ident: [g.teilenummer.clone(), if g.labeldatei.is_empty() { String::new() } else { format!("{}{}", crate::report::LABELDATEI, g.labeldatei) }]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect(),
             vin: None,
             dtcs: Some(
                 g.fehler
@@ -384,11 +412,17 @@ pub struct Ergebnis {
     pub fehler: usize,
     /// false = dieser Scan war schon im Verlauf
     pub neu_im_verlauf: bool,
+    /// neu übernommene gerätebezogene Fehlertexte
     pub neue_texte: usize,
+    /// Fehlertexte, die keinem Steuergerät zuzuordnen waren (keine Teilenummer)
+    pub ohne_teilenummer: usize,
+    /// neu oder geändert gespeicherte Labeldatei-Belege
+    pub labeldateien: usize,
 }
 
 /// Datei einlesen: Scan in den Verlauf (falls noch nicht da), km-Stand
-/// übernehmen, Fehlertexte nur für Codes ohne eigenen Text speichern.
+/// übernehmen, Fehlertexte und Labeldateien je Steuergerät in die Fahrzeug-
+/// Datenbank (eigene Fehlertexte bleiben unberührt und gehen weiter vor).
 pub fn importieren(pfad: &std::path::Path) -> Result<Ergebnis> {
     use anyhow::Context;
     let b = std::fs::read(pfad).with_context(|| tr!("Lesen: {a}", a = pfad.display()))?;
@@ -410,15 +444,15 @@ pub fn importieren(pfad: &std::path::Path) -> Result<Ergebnis> {
     if !schon_da {
         crate::history::save(&scan)?;
     }
-    let eigene = crate::fehlertexte::alle();
-    let neu: Vec<(String, String)> = texte(&p).into_iter().filter(|(c, _)| !eigene.contains_key(&crate::fehlertexte::norm(c))).collect();
-    crate::fehlertexte::mehrere_setzen(&neu)?;
+    let db = crate::db::eigen::mit_db(|d| d.vcds_protokoll_uebernehmen(&p))?;
     Ok(Ergebnis {
         fahrzeug: v.label(),
         datum: p.datum.clone(),
         fehler: p.geraete.iter().map(|g| g.fehler.len()).sum(),
         neu_im_verlauf: !schon_da,
-        neue_texte: neu.len(),
+        neue_texte: db.neue_texte,
+        ohne_teilenummer: db.ohne_teilenummer,
+        labeldateien: db.labeldateien,
     })
 }
 
@@ -531,10 +565,17 @@ Kein Fehlercode gefunden.\r
         crate::fehlertexte::setzen("03803", "mein eigener Text").unwrap();
         let e = importieren(&datei).unwrap();
         assert!(e.neu_im_verlauf);
-        assert_eq!((e.fehler, e.neue_texte), (3, 3));
-        // eigener Text bleibt
+        assert_eq!((e.fehler, e.neue_texte), (3, 4));
+        // eigener Text bleibt und geht in der Anzeige vor; Protokolltexte gehören zum Gerät
         assert_eq!(crate::fehlertexte::alle().get("03803").map(String::as_str), Some("mein eigener Text"));
-        assert_eq!(crate::fehlertexte::alle().get("P1602").map(String::as_str), Some("Testversorgung Klemme 30"));
+        assert!(!crate::fehlertexte::alle().contains_key("P1602"), "nicht mehr als allgemeiner Text");
+        let mut ldb = crate::labels::LabelDb::default();
+        ldb.set_dtc_text("03803", "mein eigener Text");
+        let motor = crate::db::teile::wissen_falls_vorhanden("03C906016", Some(0x01)).expect("Gerät aus dem Protokoll");
+        assert_eq!(ldb.dtc_description_geraet("03803", Some(&motor)), Some("mein eigener Text"));
+        assert_eq!(ldb.dtc_description_geraet("00772", Some(&motor)), Some("Zylinder 4"));
+        assert_eq!(ldb.dtc_description_geraet("00772", None), None, "ohne passendes Gerät kein Text");
+        assert_eq!(importieren(&datei).unwrap().neue_texte, 0, "zweiter Import: nichts neu");
         let v = crate::vehicle::find_by_vin("WVWZZZ1KZ9W000042").unwrap();
         assert_eq!(v.km, Some(123_450));
         assert_eq!(crate::history::list(&v.key).len(), 1);

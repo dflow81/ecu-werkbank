@@ -59,27 +59,29 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button(tr!("📥 Auto-Scan-Protokolle importieren"))
-                .on_hover_text(tr!("Auto-Scan-Protokolle als Textdatei (auch mehrere auf einmal): Fehler mit km-Stand und Datum kommen in den Verlauf des Fahrzeugs (erkannt an der Fahrgestellnummer), die Fehlertexte in deine eigenen Fehlertexte — nur bei Codes, für die du noch keinen Text hast."))
+                .on_hover_text(tr!("Auto-Scan-Protokolle als Textdatei (auch mehrere auf einmal): Fehler mit km-Stand und Datum kommen in den Verlauf des Fahrzeugs (erkannt an der Fahrgestellnummer). Fehlertexte und Labeldatei gelten nur für das jeweilige Steuergerät (Teilenummer und Adresse) und kommen in die Fahrzeug-Datenbank; deine eigenen Fehlertexte gehen weiter vor."))
                 .clicked()
             {
                 if let Some(dateien) = rfd::FileDialog::new().add_filter(tr!("Textdateien"), &["txt", "TXT"]).set_title(tr!("Auto-Scan-Protokolle wählen")).pick_files() {
-                    let (mut neu, mut texte, mut fehler) = (0, 0, Vec::new());
+                    let (mut neu, mut texte, mut ohne, mut fehler) = (0, 0, 0, Vec::new());
                     let mut zuletzt = None;
                     for d in &dateien {
                         match ecu_werkbank::vcds::importieren(d) {
                             Ok(e) => {
                                 neu += usize::from(e.neu_im_verlauf);
                                 texte += e.neue_texte;
+                                ohne += e.ohne_teilenummer;
                                 zuletzt = Some(e.fahrzeug);
                             }
                             Err(e) => fehler.push(format!("{}: {e:#}", d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
                         }
                     }
-                    // Fehlertexte sofort überall nutzen
-                    for (c, t) in ecu_werkbank::fehlertexte::alle() {
-                        self.db.set_dtc_text(&c, &t);
-                    }
+                    // gerätebezogene Texte und Labeldateien sofort überall nutzen
+                    self.reload_labels();
                     self.status = tr!("Import: {a} von {b} Protokoll(en) neu im Verlauf, {c} neue Fehlertexte.", a = neu, b = dateien.len(), c = texte);
+                    if ohne > 0 {
+                        self.status += &format!("  {}", tr!("{a} Fehlertexte ohne Teilenummer des Steuergeräts nicht übernommen.", a = ohne));
+                    }
                     if !fehler.is_empty() {
                         self.status += &format!("  {}", tr!("Nicht erkannt: {a}", a = fehler.join("; ")));
                     }

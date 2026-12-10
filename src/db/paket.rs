@@ -292,8 +292,7 @@ impl Db {
             bail!(crate::tr!("DBC über db dbc übernehmen"));
         }
         let tx = self.con.unchecked_transaction()?;
-        tx.execute("DELETE FROM data_source WHERE source_type = ?1 AND source_name = ?2", params![art.text(), p.quelle.name])?;
-        let q = self.quelle_anlegen(art, &p.quelle.name, &p.quelle.version, &p.quelle.lizenz, &p.quelle.herkunft)?;
+        let q = self.quelle_fuer_import(art, super::Importart::Paket, &p.quelle.name, &p.quelle.version, &p.quelle.lizenz, &p.quelle.herkunft)?;
         if p.quelle.nur_lokal {
             tx.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", [q])?;
         }

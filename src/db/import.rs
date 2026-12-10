@@ -264,7 +264,8 @@ impl Vorschau {
 pub fn abgleichen(db: &Db, g: Geprueft) -> Result<Vorschau> {
     // nur diese Arten ersetzen beim Übernehmen eine Quelle mit gleichem Namen
     let ersetzt = if matches!(g.art, Art::Datenpaket | Art::Textkatalog | Art::Odx) {
-        match db.quellen()?.into_iter().find(|q| q.art == g.inhalt.quelle.art && q.name == g.inhalt.quelle.name) {
+        let import = if g.art == Art::Textkatalog { super::Importart::Textkatalog } else { super::Importart::Paket };
+        match db.quellen()?.into_iter().find(|q| q.art == g.inhalt.quelle.art && q.name == g.inhalt.quelle.name && import.ersetzt(q.import)) {
             Some(q) => {
                 let alt = db.inhalt(q.id)?.zusammenfassung();
                 Some((q, alt))
@@ -344,6 +345,51 @@ mod tests {
         let e = datei_wie_geprueft(&db, &paket, "", "", v.fingerabdruck).unwrap_err();
         assert!(format!("{e:#}").contains("seit der Vorschau geändert"), "{e:#}");
         assert_eq!(db.inhalt(v.ersetzt.as_ref().unwrap().0.id).unwrap().steuergeraete.len(), 1, "alte Quelle unberührt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Datenpaket und Textkatalog mit demselben Namen bestehen nebeneinander; ein
+    /// Neuimport ersetzt nur die Quelle seiner Importart und behält ihre Nummer.
+    #[test]
+    fn gleichnamige_quellen_verschiedener_importart() {
+        let dir = std::env::temp_dir().join(format!("ecuwb-imp-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = |n: &str, t: &str| {
+            let p = dir.join(n);
+            std::fs::write(&p, t).unwrap();
+            p
+        };
+        let paket = w("p.toml", "[quelle]\nname = \"Gleich\"\n[[fehler]]\ncode = \"P0001\"\ntext = \"Prüftext 1\"\n");
+        let katalog = w("k.toml", "[quelle]\nname = \"Gleich\"\n[[quelle_datei]]\ndatei = \"Labels/9Z9-907-111.lbl\"\nzeilen = [\"001,1,Prüffeld\"]\n");
+        let db = Db::im_speicher().unwrap();
+        datei(&db, &paket, "", "").unwrap();
+        // Vorschau des Katalogs: ersetzt nichts, obwohl der Name gleich ist
+        let v = vorschau_gegen(&db, &katalog, "", "").unwrap();
+        assert_eq!(v.art, Art::Textkatalog);
+        assert!(v.ersetzt.is_none(), "{:?}", v.ersetzt_text());
+        datei(&db, &katalog, "", "").unwrap();
+        let q = db.quellen().unwrap();
+        assert_eq!(q.iter().map(|q| q.import).collect::<Vec<_>>(), [super::super::Importart::Paket, super::super::Importart::Textkatalog]);
+        let (p_id, k_id) = (q[0].id, q[1].id);
+        // Neuimport des Pakets: Vorschau nennt nur das Paket, Nummer bleibt, Katalog unberührt
+        std::fs::write(&paket, "[quelle]\nname = \"Gleich\"\n[[fehler]]\ncode = \"P0001\"\ntext = \"Prüftext 2\"\n").unwrap();
+        let v = vorschau_gegen(&db, &paket, "", "").unwrap();
+        assert_eq!(v.ersetzt.as_ref().map(|(q, _)| q.id), Some(p_id));
+        datei(&db, &paket, "", "").unwrap();
+        assert_eq!(db.fehlertext("P0001").unwrap().as_deref(), Some("Prüftext 2"));
+        let q = db.quellen().unwrap();
+        assert_eq!(q.iter().map(|q| q.id).collect::<Vec<_>>(), [p_id, k_id]);
+        assert_eq!(db.katalog_anzahl(k_id).unwrap().3, 1);
+        // Neuimport des Katalogs: dieselbe Nummer, Paket unberührt
+        assert_eq!(vorschau_gegen(&db, &katalog, "", "").unwrap().ersetzt.map(|(q, _)| q.id), Some(k_id));
+        datei(&db, &katalog, "", "").unwrap();
+        assert_eq!(db.quellen().unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [p_id, k_id]);
+        assert_eq!(db.fehlertext("P0001").unwrap().as_deref(), Some("Prüftext 2"));
+        // Entfernen trifft nur die gewählte
+        assert!(db.quelle_entfernen(k_id).unwrap());
+        assert_eq!(db.quellen().unwrap().len(), 1);
+        assert_eq!(db.fehlertext("P0001").unwrap().as_deref(), Some("Prüftext 2"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

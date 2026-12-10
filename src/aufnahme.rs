@@ -529,7 +529,8 @@ impl Fahrzeug {
     }
 
     /// Textform. Mit `anonym`: Fahrgestellnummer, Wegfahrsperren-Kennung und Seriennummern
-    /// ersetzt, Antworten gleich der Standardablehnung weggelassen.
+    /// ersetzt, Antworten gleich der Standardablehnung weggelassen, und statt der
+    /// Dateinamen (oft mit Name oder Kennzeichen) nur „Aufnahme 1, Aufnahme 2 …“.
     pub fn als_text(&self, anonym: bool) -> String {
         let paare = if anonym { self.vin_ersatz() } else { Vec::new() };
         let ersetze = |d: &[u8]| -> Vec<u8> {
@@ -547,7 +548,8 @@ impl Fahrzeug {
         };
         let mut s = String::new();
         let _ = writeln!(s, "{KOPF}");
-        let _ = writeln!(s, "# Quelle: {}", self.quelle.join(", "));
+        let quelle = if anonym { (1..=self.quelle.len()).map(|n| format!("Aufnahme {n}")).collect::<Vec<_>>().join(", ") } else { self.quelle.join(", ") };
+        let _ = writeln!(s, "# Quelle: {quelle}");
         let _ = writeln!(s, "# Zeilen: uds <tx> <rx> <Sitzung> | Anfrage | Antwort");
         let _ = writeln!(s, "#         kwp <Adresse> | Anfrage | Antwort ; Antwort …   (mehrere Zeilen = reihum)");
         if let Some(v) = &self.vin {
@@ -905,6 +907,30 @@ mod tests {
         assert_eq!(g.uds.get(&0x714).unwrap().g.antworten, f.uds.get(&0x714).unwrap().g.antworten);
         assert_eq!(g.kwp.get(&0x1F).unwrap().antworten, f.kwp.get(&0x1F).unwrap().antworten);
         assert_eq!(g.uds_antwort(0x714, &[0x22, 0x99, 0x99]), Some(vec![0x7F, 0x22, 0x31]));
+    }
+
+    /// Dateinamen tragen oft Kundenname oder Kennzeichen: im anonymen Export nicht.
+    #[test]
+    fn anonym_ohne_dateinamen_und_wieder_ladbar() {
+        let dir = std::env::temp_dir().join(format!("ecuwb-anonym-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "Erika_Musterfrau_XY-ZZ-999_Polo.log";
+        let log = dir.join(name);
+        std::fs::write(&log, "").unwrap();
+        let a = Fahrzeug::laden(&log).unwrap();
+        assert!(a.als_text(false).contains(name));
+        let t = a.als_text(true);
+        for teil in ["Erika", "Musterfrau", "XY-ZZ-999", name] {
+            assert!(!t.contains(teil), "{teil} in {t}");
+        }
+        assert!(t.contains("# Quelle: Aufnahme 1"), "{t}");
+        // der Export lässt sich wieder als virtuelle Aufnahme laden
+        let export = dir.join("export.txt");
+        std::fs::write(&export, &t).unwrap();
+        let b = Fahrzeug::laden(&export).unwrap();
+        assert_eq!(b.als_text(true).lines().skip(2).collect::<Vec<_>>(), t.lines().skip(2).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

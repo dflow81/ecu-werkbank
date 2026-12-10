@@ -335,6 +335,10 @@ fn uds_name(db: &LabelDb, addr: Option<u16>, tx: u16, ident: &[String]) -> Strin
     }
 }
 
+/// Vorsilbe der Labeldatei (aus einem VCDS-Protokoll) in [`ModuleReport::ident`]
+/// (fest, nicht übersetzt).
+pub const LABELDATEI: &str = "Labeldatei ";
+
 /// Vorsilbe des Motorkennbuchstabens in [`ModuleReport::ident`] (fest, nicht übersetzt).
 pub const MKB: &str = "MKB ";
 

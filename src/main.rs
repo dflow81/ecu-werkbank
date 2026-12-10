@@ -2149,10 +2149,18 @@ fn main() -> Result<()> {
                     continue;
                 }
                 match ecu_werkbank::vcds::importieren(d) {
-                    Ok(e) => println!(
-                        "{}",
-                        tr!("{a}: {b}, {c} — {d} Fehler{e}, {f} neue Fehlertexte", a = name, b = e.fahrzeug, c = e.datum, d = e.fehler, e = if e.neu_im_verlauf { tr!(" (in den Verlauf übernommen)") } else { tr!(" (war schon im Verlauf)") }, f = e.neue_texte)
-                    ),
+                    Ok(e) => {
+                        println!(
+                            "{}",
+                            tr!("{a}: {b}, {c} — {d} Fehler{e}, {f} neue Fehlertexte", a = name, b = e.fahrzeug, c = e.datum, d = e.fehler, e = if e.neu_im_verlauf { tr!(" (in den Verlauf übernommen)") } else { tr!(" (war schon im Verlauf)") }, f = e.neue_texte)
+                        );
+                        if e.labeldateien > 0 {
+                            println!("{}", tr!("  {a} Labeldatei(en) je Steuergerät vermerkt", a = e.labeldateien));
+                        }
+                        if e.ohne_teilenummer > 0 {
+                            println!("{}", tr!("{a} Fehlertexte ohne Teilenummer des Steuergeräts nicht übernommen.", a = e.ohne_teilenummer));
+                        }
+                    }
                     Err(e) => println!("{name}: {e:#}"),
                 }
             }

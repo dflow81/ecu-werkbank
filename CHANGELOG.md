@@ -4,6 +4,32 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Behoben
+- **Datensicherung einspielen: alles oder nichts.** Vor dem Einspielen wird die ganze Sicherung
+  geprüft (Archiv, Datenbank-Kopie vollständig, Zielkonflikte wie ein Ordner an der Stelle einer
+  Datei). Scheitert danach ein Schritt, werden Datenbank und geschriebene Dateien auf den Stand
+  vorher zurückgesetzt; ein neuer Versuch beginnt wieder dort. Bisher waren frühere Schritte schon
+  wirksam. Reine Datenbank-Sicherungen (nur Datenbank-Kopie und LIESMICH) lassen sich jetzt ansehen
+  und einspielen, statt als fremdes ZIP abgelehnt zu werden.
+- **Gleichnamige Quellen verschiedener Art:** Ein Textkatalog und ein Datenpaket mit demselben
+  Namen ersetzten sich gegenseitig. Ersetzt wird jetzt nur bei gleicher Art, gleichem Namen und
+  gleicher Importart, und die Quelle behält ihre Nummer. Vorhandene Datenbanken werden beim Start
+  ergänzt (Schema 9), die Vorschau nennt nur noch die wirklich ersetzte Quelle.
+- **VCDS-Auto-Scan-Protokolle:** Fehlertexte gelten nur noch für das Steuergerät, bei dem sie
+  standen (Teilenummer mit Index und Adresse), statt als eigene Texte für alle Autos; derselbe Code
+  zweier Steuergeräte behält je seinen Text. Eigene Fehlertexte gehen weiter vor. Die Labeldatei
+  („Labeldatei:“/„Labels:“) geht nicht mehr verloren: sie steht im Scan und dient als Beleg für die
+  VCDS-Rohlabels. Früher übernommene Texte bleiben in den eigenen Texten, weil sich ihre Herkunft
+  nicht sicher erkennen lässt.
+- **VCDS-Rohlabels strenger:** Ein Beleg ohne Diagnoseadresse wählt keine Variante mehr; eine Datei
+  ohne Index trifft eine Teilenummer mit Index nur als Familienmuster (`x`) oder über eine
+  zutreffende bedingte Weiterleitung; gleichnamige Dateien werden je in ihrem Ordner bis zum Ziel
+  aufgelöst und erst dann verglichen.
+- **Anonymisierte Aufnahme:** Der Kommentar „Quelle“ nennt keine Dateinamen mehr (oft mit Name oder
+  Kennzeichen), sondern „Aufnahme 1, 2 …“.
+- **UDS:** Eine verspätete Ablehnung einer früheren Anfrage beendet die aktuelle nicht mehr mit
+  einem falschen Fehler; sie wird wie andere fremde Antworten (begrenzt) übersprungen.
+
 ### Neu
 - **VCDS-Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften
   jetzt Messwertfelder (Blockanzeige, Scope), Anpassungskanäle und Codier-Bits, wenn die Datei

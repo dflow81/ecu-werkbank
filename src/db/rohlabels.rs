@@ -11,11 +11,12 @@
 //!
 //! **Zuordnung** (Teilenummer normalisiert, einschließlich Index):
 //! 1. *Belegt* — ein Diagnosebericht der Datenbank (`ecu_diagnostic_reference`,
-//!    Feld `labeldatei`) zu genau dieser Teilenummer und einer der möglichen
-//!    Diagnoseadressen nennt die Datei. Ein vollständiger Katalogpfad gilt
-//!    direkt; ein bloßer Dateiname trifft alle gleichnamigen Pfade, und nur
-//!    wenn deren Zeilen übereinstimmen, ist das ein Treffer. Fehlt die Datei im
-//!    Katalog, gibt es keinen Treffer (es wird dann nicht geraten).
+//!    Feld `labeldatei`) oder ein übernommenes Auto-Scan-Protokoll ([`super::protokoll`]) zu genau dieser Teilenummer und einer der möglichen
+//!    Diagnoseadressen nennt die Datei (ein Beleg ohne Adresse zählt nicht).
+//!    Ein vollständiger Katalogpfad gilt direkt und geht einem bloßen Namen
+//!    derselben Datei vor; ein bloßer Dateiname trifft alle gleichnamigen Pfade,
+//!    und nur wenn deren Inhalt übereinstimmt, ist das ein Treffer. Fehlt die
+//!    Datei im Katalog, gibt es keinen Treffer (es wird dann nicht geraten).
 //! 2. *Dateiname* — sonst nur vollständig erkannte Namensmuster
 //!    ([`Muster`]): die ersten drei Gruppen sind die Grundnummer, `x` steht für
 //!    genau eine Ziffer. Danach optional ein Index (1–2 Buchstaben, muss gleich
@@ -23,15 +24,19 @@
 //!    möglichen Diagnoseadressen nach den belegten Umsetzungen aus
 //!    [`super::anzeigenamen`]) oder eine Motorkennung (3–4 Buchstaben, nur bei
 //!    gleicher, vom Steuergerät gelesener Motorkennung). Eine Datei ohne Index
-//!    gilt nach VCDS-Konvention für jeden Index ihrer Grundnummer. Alles andere
+//!    trifft eine Teilenummer mit Index nur als Familienmuster: mit Platzhalter
+//!    `x` oder über eine Weiterleitung, deren Bedingung für diesen Index gilt.
+//!    Alles andere
 //!    (`-V1`…`-V4`, `-CAX2`, `-6R`, `-EC1-V1` …) ist eine bekannte, aber
 //!    ungeklärte Variante: gibt es sie zur Grundnummer, wird nichts per
 //!    Dateiname zugeordnet. Unter den passenden Dateien gewinnt die genaueste
 //!    (Index vor Zusatz vor weniger Platzhaltern); sind dort mehrere inhaltlich
 //!    verschieden, ist der Treffer mehrdeutig — ohne Rückfall auf eine
 //!    allgemeinere Datei.
-//! 3. *Weiterleitung* — enthält die gewählte Datei `REDIRECT,<Ziel>,<Bedingungen>`,
-//!    gilt das Ziel, wenn die Bedingungen erfüllt sind. Verstanden werden nur
+//! 3. *Weiterleitung* — enthält eine Kandidatendatei `REDIRECT,<Ziel>,<Bedingungen>`,
+//!    gilt das Ziel, wenn die Bedingungen erfüllt sind. Jeder Kandidat wird in
+//!    seinem eigenen Ordner bis zum Ende aufgelöst; erst die Endinhalte werden
+//!    verglichen (gleiche Weiterleitung, verschiedene Ziele = mehrdeutig). Verstanden werden nur
 //!    Index-Buchstaben (`A`, `BE` …) und vollständige Teilenummern; unbekannte
 //!    Bedingungen, fehlende Ziele, mehrdeutige Ziele und Zyklen ergeben keinen Treffer.
 //!
@@ -380,7 +385,8 @@ impl Db {
         let ecus: Vec<(i64, String, Option<u16>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut v: Vec<String> = Vec::new();
         for (id, sw, adr) in ecus {
-            if norm(&sw) != teil || adr.is_some_and(|a| !adressen.contains(&a)) {
+            // ein Beleg ohne Diagnoseadresse wählt keine Datei für ein Gerät an einer bestimmten Adresse
+            if norm(&sw) != teil || !adr.is_some_and(|a| adressen.contains(&a)) {
                 continue;
             }
             let d = super::diagnosedaten::ecu_laden(&self.con, id)?;
@@ -416,22 +422,47 @@ impl Db {
             .unwrap_or_default()
     }
 
-    /// Mehrere Dateien → ein Inhalt (gleichlautende Kopien) oder offen.
-    fn zusammenfassen(&self, ix: &Index, dateien: &[usize], was: &str) -> Result<std::result::Result<(usize, usize, Rohnamen), String>> {
-        let mut gruppen: Vec<(usize, usize, Rohnamen)> = Vec::new();
-        for &i in dateien {
-            let (q, p) = &ix.dateien[i];
-            let r = auswerten(&self.label_zeilen(*q, p)?);
-            match gruppen.iter_mut().find(|(_, _, g)| *g == r) {
-                Some(g) => g.1 += 1,
-                None => gruppen.push((i, 1, r)),
+    /// Eine Datei bis zum Ende ihrer Weiterleitungen auflösen. Relative Ziele gelten
+    /// im Ordner der weiterleitenden Datei; trifft ein Ziel mehrere Dateien, müssen
+    /// alle zum selben Inhalt führen. `Err(Grund)`: kein Treffer.
+    fn aufloesen(&self, ix: &Index, datei: usize, teil: &str, index: &str, besucht: &[String]) -> Result<std::result::Result<Aufgeloest, String>> {
+        let (q, pfad) = &ix.dateien[datei];
+        let klein = pfad.to_ascii_lowercase();
+        if besucht.contains(&klein) || besucht.len() > 8 {
+            return Ok(Err(crate::tr!("Weiterleitung im Kreis ({a})", a = pfad)));
+        }
+        let namen = auswerten(&self.label_zeilen(*q, pfad)?);
+        let mut ziel: Option<(String, bool)> = None;
+        for (z, bed) in &namen.weiterleitungen {
+            match weiterleitung_gilt(bed, teil, index) {
+                Some(true) if ziel.is_none() => ziel = Some((z.clone(), !bed.is_empty())),
+                Some(true) => return Ok(Err(crate::tr!("mehrere Weiterleitungen treffen zu"))),
+                Some(false) => {}
+                None => return Ok(Err(crate::tr!("Weiterleitung mit unbekannter Bedingung ({a})", a = bed.join(",")))),
             }
         }
-        Ok(match gruppen.len() {
-            0 => Err(crate::tr!("{a} fehlt im Katalog", a = was)),
-            1 => Ok(gruppen.pop().expect("eine")),
-            n => Err(crate::tr!("{a}: {n} gleichnamige Dateien mit verschiedenem Inhalt ({b})", a = was, n = n, b = gruppen.iter().map(|(i, ..)| ix.dateien[*i].1.as_str()).collect::<Vec<_>>().join(", "))),
-        })
+        let Some((z, bedingt)) = ziel else { return Ok(Ok(Aufgeloest { datei, namen, weitergeleitet: false, bedingt: false })) };
+        let mut weiter = besucht.to_vec();
+        weiter.push(klein);
+        let ziele = self.verweis_dateien(ix, &z, Some(pfad));
+        if ziele.is_empty() {
+            return Ok(Err(crate::tr!("Weiterleitung: {a}", a = crate::tr!("{a} fehlt im Katalog", a = &z))));
+        }
+        let mut erg: Vec<Aufgeloest> = Vec::new();
+        for d in ziele {
+            match self.aufloesen(ix, d, teil, index, &weiter)? {
+                Ok(r) => erg.push(r),
+                Err(g) => return Ok(Err(g)),
+            }
+        }
+        if erg.iter().any(|r| r.namen != erg[0].namen) {
+            let b = erg.iter().map(|r| ix.dateien[r.datei].1.as_str()).collect::<Vec<_>>().join(", ");
+            return Ok(Err(crate::tr!("Weiterleitung: {a}", a = crate::tr!("{a}: {n} gleichnamige Dateien mit verschiedenem Inhalt ({b})", a = &z, n = erg.len(), b = b))));
+        }
+        let mut r = erg.swap_remove(0);
+        r.weitergeleitet = true;
+        r.bedingt |= bedingt;
+        Ok(Ok(r))
     }
 
     /// Passende Rohlabel-Datei zu einem Steuergerät (siehe Modulbeschreibung).
@@ -447,36 +478,48 @@ impl Db {
         if ix.dateien.is_empty() {
             return Ok(Rohtreffer::Keiner);
         }
-        // 1. belegt durch einen Diagnosebericht
+        // 1. belegt durch einen Diagnosebericht (mit Adresse)
         let mut belegt = self.belegte_labeldateien(&teil, adressen)?;
+        // … oder durch ein übernommenes Auto-Scan-Protokoll
+        for l in self.protokoll_labeldateien(&teil, adressen)? {
+            let l = l.trim().replace('\\', "/");
+            if !l.is_empty() && !belegt.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
+                belegt.push(l);
+            }
+        }
         // vollständiger Pfad vor bloßem Dateinamen: nennt der Bericht beides, gilt der Pfad
         let mit_pfad: Vec<String> = belegt.iter().filter(|b| b.contains('/')).map(|b| dateiname(b)).collect();
         belegt.retain(|b| b.contains('/') || !mit_pfad.contains(&dateiname(b)));
-        let (start, weg) = if !belegt.is_empty() {
+        // Kandidaten: (Datei, gilt nur über eine bedingte Weiterleitung)
+        let (kandidaten, weg, was): (Vec<(usize, bool)>, Weg, String) = if !belegt.is_empty() {
             let mut dateien: Vec<usize> = Vec::new();
             for b in &belegt {
                 dateien.extend(self.verweis_dateien(&ix, b, None));
             }
             dateien.sort_unstable();
             dateien.dedup();
-            match self.zusammenfassen(&ix, &dateien, &belegt.join(", "))? {
-                Ok(g) => (g, Weg::Diagnosebericht),
-                Err(grund) => return Ok(Rohtreffer::Offen(crate::tr!("belegte Labeldatei: {a}", a = grund))),
+            let was = belegt.join(", ");
+            if dateien.is_empty() {
+                return Ok(Rohtreffer::Offen(crate::tr!("belegte Labeldatei: {a}", a = crate::tr!("{a} fehlt im Katalog", a = &was))));
             }
+            (dateien.into_iter().map(|d| (d, false)).collect(), Weg::Diagnosebericht, crate::tr!("belegte Labeldatei: {a}", a = &was))
         } else {
             // 2. Dateiname
-            let mut passend: Vec<(&Muster, &String)> = Vec::new();
+            let mut passend: Vec<(&Muster, &String, bool)> = Vec::new();
             let mut ungeklaert: Vec<&String> = Vec::new();
             for (m, name) in &ix.muster {
                 if !m.grund_passt(grund) || m.index.as_deref().is_some_and(|i| i != index) {
                     continue;
                 }
+                // Datei ohne Index zu einer Teilenummer mit Index: nur als Familienmuster
+                // (Platzhalter `x`) oder über eine zutreffende bedingte Weiterleitung
+                let familie = m.index.is_none() && !index.is_empty() && !m.grund.contains('X');
                 match &m.zusatz {
-                    Zusatz::Keiner => passend.push((m, name)),
-                    Zusatz::Adresse(a) if adressen.contains(a) => passend.push((m, name)),
+                    Zusatz::Keiner => passend.push((m, name, familie)),
+                    Zusatz::Adresse(a) if adressen.contains(a) => passend.push((m, name, familie)),
                     Zusatz::Adresse(_) => {}
                     Zusatz::Motor(k) => match motor.map(|x| x.trim().to_ascii_uppercase()) {
-                        Some(x) if x == *k => passend.push((m, name)),
+                        Some(x) if x == *k => passend.push((m, name, familie)),
                         Some(_) => {}
                         None => ungeklaert.push(name),
                     },
@@ -487,47 +530,48 @@ impl Db {
                 ungeklaert.sort();
                 return Ok(Rohtreffer::Offen(crate::tr!("ungeklärte Variante ({a})", a = ungeklaert.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))));
             }
-            let Some(beste) = passend.iter().map(|(m, _)| m.genauigkeit()).max() else { return Ok(Rohtreffer::Keiner) };
-            let namen: Vec<&String> = passend.iter().filter(|(m, _)| m.genauigkeit() == beste).map(|(_, n)| *n).collect();
-            let dateien: Vec<usize> = namen.iter().flat_map(|n| ix.je_name.get(*n).cloned().unwrap_or_default()).collect();
-            let was = namen.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
-            match self.zusammenfassen(&ix, &dateien, &was)? {
-                Ok(g) => (g, Weg::Dateiname),
-                Err(grund) => return Ok(Rohtreffer::Offen(grund)),
-            }
+            let Some(beste) = passend.iter().map(|(m, ..)| m.genauigkeit()).max() else { return Ok(Rohtreffer::Keiner) };
+            let gewaehlt: Vec<&(&Muster, &String, bool)> = passend.iter().filter(|(m, ..)| m.genauigkeit() == beste).collect();
+            let was = gewaehlt.iter().map(|(_, n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+            let dateien = gewaehlt.iter().flat_map(|(_, n, f)| ix.je_name.get(*n).cloned().unwrap_or_default().into_iter().map(move |d| (d, *f))).collect();
+            (dateien, Weg::Dateiname, was)
         };
-        // 3. Weiterleitungen
-        let (mut datei, mut kopien, mut namen) = start;
-        let mut besucht: Vec<String> = vec![ix.dateien[datei].1.to_ascii_lowercase()];
-        let mut weitergeleitet = false;
-        loop {
-            let mut ziel: Option<String> = None;
-            for (z, bed) in &namen.weiterleitungen {
-                match weiterleitung_gilt(bed, &teil, index) {
-                    Some(true) if ziel.is_none() => ziel = Some(z.clone()),
-                    Some(true) => return Ok(Rohtreffer::Offen(crate::tr!("mehrere Weiterleitungen treffen zu"))),
-                    Some(false) => {}
-                    None => return Ok(Rohtreffer::Offen(crate::tr!("Weiterleitung mit unbekannter Bedingung ({a})", a = bed.join(",")))),
-                }
-            }
-            let Some(z) = ziel else { break };
-            let dateien = self.verweis_dateien(&ix, &z, Some(&ix.dateien[datei].1));
-            match self.zusammenfassen(&ix, &dateien, &z)? {
-                Ok((d, k, n)) => {
-                    let p = ix.dateien[d].1.to_ascii_lowercase();
-                    if besucht.contains(&p) || besucht.len() > 8 {
-                        return Ok(Rohtreffer::Offen(crate::tr!("Weiterleitung im Kreis ({a})", a = z)));
-                    }
-                    besucht.push(p);
-                    (datei, kopien, namen) = (d, k, n);
-                    weitergeleitet = true;
-                }
-                Err(grund) => return Ok(Rohtreffer::Offen(crate::tr!("Weiterleitung: {a}", a = grund))),
+        // 3. jeden Kandidaten in seinem Ordner auflösen, dann vergleichen
+        let mut erg: Vec<Aufgeloest> = Vec::new();
+        for (d, familie) in kandidaten {
+            match self.aufloesen(&ix, d, &teil, index, &[])? {
+                Ok(r) if familie && !r.bedingt => {}
+                Ok(r) => erg.push(r),
+                Err(g) => return Ok(Rohtreffer::Offen(g)),
             }
         }
-        let (quelle_id, pfad) = ix.dateien[datei].clone();
-        Ok(Rohtreffer::Eindeutig { pfad, quelle_id, kopien, weg, weitergeleitet, namen })
+        if erg.is_empty() {
+            return Ok(Rohtreffer::Keiner);
+        }
+        let mut gruppen: Vec<(Aufgeloest, usize)> = Vec::new();
+        for r in erg {
+            match gruppen.iter_mut().find(|(g, _)| g.namen == r.namen) {
+                Some(g) => g.1 += 1,
+                None => gruppen.push((r, 1)),
+            }
+        }
+        if gruppen.len() > 1 {
+            let b = gruppen.iter().map(|(r, _)| ix.dateien[r.datei].1.as_str()).collect::<Vec<_>>().join(", ");
+            return Ok(Rohtreffer::Offen(crate::tr!("{a}: {n} gleichnamige Dateien mit verschiedenem Inhalt ({b})", a = was, n = gruppen.len(), b = b)));
+        }
+        let (r, kopien) = gruppen.pop().expect("eine Gruppe");
+        let (quelle_id, pfad) = ix.dateien[r.datei].clone();
+        Ok(Rohtreffer::Eindeutig { pfad, quelle_id, kopien, weg, weitergeleitet: r.weitergeleitet, namen: r.namen })
     }
+}
+
+/// Eine bis zum Ende aufgelöste Labeldatei.
+struct Aufgeloest {
+    datei: usize,
+    namen: Rohnamen,
+    weitergeleitet: bool,
+    /// über eine Weiterleitung mit zutreffender Bedingung erreicht
+    bedingt: bool,
 }
 
 /// Gilt eine Weiterleitung? Bedingungen: Index-Buchstaben oder vollständige
@@ -667,9 +711,11 @@ mod tests {
         assert_eq!(pfad(&treffer(&db, "9Z9937085E", &[0x09], None)), Some("Labels/9Z9-937-08x-09.clb"));
         assert_eq!(treffer(&db, "9Z9937085E", &[0x46], None), Rohtreffer::Keiner);
         assert_eq!(treffer(&db, "9Z9937085E", &[], None), Rohtreffer::Keiner);
-        // Index: gleicher Index genauer als die Datei ohne Index; anderer Index → ohne Index
+        // Index: gleicher Index genauer als die Datei ohne Index; anderer Index → nichts
+        // (Datei ohne Index und ohne Platzhalter ist kein Familienmuster)
         assert_eq!(pfad(&treffer(&db, "9Z9907111AB", &[0x01], None)), Some("Labels/9Z9-907-111-AB.lbl"));
-        assert_eq!(pfad(&treffer(&db, "9Z9907111AC", &[0x01], None)), Some("Labels/9Z9-907-111.lbl"));
+        assert_eq!(treffer(&db, "9Z9907111AC", &[0x01], None), Rohtreffer::Keiner);
+        assert_eq!(pfad(&treffer(&db, "9Z9907111", &[0x01], None)), Some("Labels/9Z9-907-111.lbl"));
         // Motorkennung: nur bestätigt
         assert_eq!(pfad(&treffer(&db, "9Z9906016", &[0x01], Some("qqx"))), Some("Labels/9Z9-906-016-QQX.clb"));
         assert_eq!(treffer(&db, "9Z9906016", &[0x01], Some("QQY")), Rohtreffer::Keiner);
@@ -735,7 +781,7 @@ mod tests {
         assert!(matches!(treffer(&db, "9Z9937086", &[0x09], None), Rohtreffer::Offen(_)));
         // Bericht nennt bloßen Namen und Pfad derselben Datei: der Pfad gilt
         assert_eq!(pfad(&treffer(&db, "9Z9937087", &[0x09], None)), Some("Labels/DRV/9Z9-937-08x-09.clb"));
-        // Index A: die Datei mit Index direkt; Index B: über die Weiterleitung; Index C: die Datei selbst
+        // Index A: die Datei mit Index direkt; Index B: über die bedingte Weiterleitung
         match treffer(&db, "9Z9907487A", &[0x01], None) {
             Rohtreffer::Eindeutig { pfad, weitergeleitet, .. } => assert_eq!((pfad.as_str(), weitergeleitet), ("Labels/9Z9-907-487-A.LBL", false)),
             t => panic!("{t:?}"),
@@ -744,7 +790,10 @@ mod tests {
             Rohtreffer::Eindeutig { pfad, weitergeleitet, .. } => assert_eq!((pfad.as_str(), weitergeleitet), ("Labels/9Z9-907-487-A.LBL", true)),
             t => panic!("{t:?}"),
         }
-        match treffer(&db, "9Z9907487C", &[0x01], None) {
+        // Index C: keine Bedingung trifft zu, die Datei ohne Index ist kein Familienmuster
+        assert_eq!(treffer(&db, "9Z9907487C", &[0x01], None), Rohtreffer::Keiner);
+        // ohne Index: die Datei selbst
+        match treffer(&db, "9Z9907487", &[0x01], None) {
             Rohtreffer::Eindeutig { pfad, namen, .. } => assert_eq!((pfad.as_str(), namen.felder[&(1, 1)].as_str()), ("Labels/9Z9-907-487.lbl", "Grunddatei")),
             t => panic!("{t:?}"),
         }

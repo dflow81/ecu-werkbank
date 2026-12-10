@@ -244,8 +244,9 @@ impl Eingespielt {
     }
 }
 
-/// Datenbank-Kopie aus der Sicherung übernehmen (siehe Moduldoku).
-fn datenbank_einspielen(kopie: &Path, ueberschreiben: bool) -> Result<DbEinspielen> {
+/// Datenbank-Kopie aus der Sicherung übernehmen (siehe Moduldoku). `war_da`: gab es
+/// vor dem Einspielen schon eine Datenbank (dann wird sie daneben gelegt)?
+fn datenbank_einspielen(kopie: &Path, ueberschreiben: bool, war_da: bool) -> Result<DbEinspielen> {
     let pfad = crate::db::standard_pfad();
     let vorhanden = pfad.exists();
     if vorhanden && !ueberschreiben && crate::db::eigen::mit_db(|db| db.hat_eigene_daten())? {
@@ -254,7 +255,7 @@ fn datenbank_einspielen(kopie: &Path, ueberschreiben: bool) -> Result<DbEinspiel
     // Einstellungen dieses Rechners (z. B. gerade eingerichteter Sicherungsordner)
     // behalten — sie gehören nicht zu den gesicherten Daten
     let einstellungen = if vorhanden { crate::db::eigen::mit_db(|db| db.einstellungen())? } else { Vec::new() };
-    let alt = if vorhanden {
+    let alt = if vorhanden && war_da {
         let dir = pfad.parent().unwrap_or(Path::new("."));
         let teil = crate::vehicle::zwischendatei(dir, "fahrzeugdaten");
         let a = crate::db::eigen::mit_db(|db| db.sichern(&teil))
@@ -275,61 +276,224 @@ fn datenbank_einspielen(kopie: &Path, ueberschreiben: bool) -> Result<DbEinspiel
     Ok(DbEinspielen::Eingespielt(alt))
 }
 
+/// Ist das eine Sicherung von ECUWerkbank? Daten-Ordner oder (auch allein) die
+/// Datenbank-Kopie mit ihrer Begleitdatei.
+fn ist_sicherung(dateien: &[String]) -> bool {
+    dateien.iter().any(|d| d.starts_with(&format!("{DATEN}/")) || d.starts_with(&format!("{ALT_DATEN}/")) || *d == format!("{DATENBANK}/{DB_DATEI}"))
+}
+
+/// Datenbank-Kopie vollständig prüfen, ohne die eigene anzufassen (an einer Kopie,
+/// mit Schema-Aktualisierung und `integrity_check`).
+fn kopie_pruefen(kopie: &Path) -> Result<()> {
+    let probe = kopie.with_extension(format!("probe-{}.sqlite", std::process::id()));
+    std::fs::copy(kopie, &probe)?;
+    let r = (|| -> Result<()> {
+        let db = crate::db::Db::oeffnen(&probe)?;
+        let befund: String = db.con.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if befund != "ok" {
+            bail!(tr!("Die Datenbank-Kopie ist beschädigt ({a}) — nichts übernommen.", a = befund));
+        }
+        Ok(())
+    })();
+    for ende in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ende}", probe.display()));
+    }
+    r.context(tr!("Datenbank-Kopie der Sicherung prüfen"))
+}
+
+/// Ein vorbereiteter Schritt des Einspielens (Inhalt schon gelesen und geprüft).
+enum Schritt {
+    EigeneTexte { bereich: &'static str, text: String },
+    Ablage { ziel: PathBuf, inhalt: Vec<u8> },
+    Datei { ziel: PathBuf, inhalt: Vec<u8> },
+    Label { text: Option<String> },
+}
+
+/// Alles lesen und auf Zielkonflikte prüfen — ändert nichts.
+fn planen(tmp: &Path, dateien: &[String]) -> Result<Vec<Schritt>> {
+    let daten = crate::history::data_dir();
+    let mut plan = Vec::new();
+    for rel in dateien {
+        let quelle = tmp.join(rel);
+        match rel.split_once('/') {
+            Some((DATEN | ALT_DATEN, r)) if crate::db::eigen::bereich_zur_datei(r).is_some() => {
+                let bereich = crate::db::eigen::bereich_zur_datei(r).expect("geprüft");
+                let text = std::fs::read_to_string(&quelle).with_context(|| tr!("Lesen: {a}", a = rel))?;
+                plan.push(Schritt::EigeneTexte { bereich, text });
+            }
+            Some((DATEN | ALT_DATEN, r)) => {
+                let ziel = daten.join(r);
+                let inhalt = std::fs::read(&quelle).with_context(|| tr!("Lesen: {a}", a = rel))?;
+                if crate::ablage::ist_daten(&ziel) {
+                    plan.push(Schritt::Ablage { ziel, inhalt });
+                } else {
+                    // Zielkonflikt: an der Stelle steht ein Ordner, oder ein Teil des Wegs ist eine Datei
+                    if ziel.is_dir() {
+                        bail!(tr!("Zielkonflikt: {a} ist ein Ordner — nichts eingespielt.", a = ziel.display()));
+                    }
+                    let mut p = ziel.parent();
+                    while let Some(d) = p.filter(|d| d.starts_with(&daten) && *d != daten) {
+                        if d.is_file() {
+                            bail!(tr!("Zielkonflikt: {a} ist eine Datei, kein Ordner — nichts eingespielt.", a = d.display()));
+                        }
+                        p = d.parent();
+                    }
+                    plan.push(Schritt::Datei { ziel, inhalt });
+                }
+            }
+            Some((LABELS | ALT_LABELS, _)) => plan.push(Schritt::Label { text: std::fs::read_to_string(&quelle).ok() }),
+            _ => {}
+        }
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test: Schreibfehler beim n-ten Schritt des Einspielens auslösen.
+    static FEHLER_BEI_SCHRITT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stand vor dem Einspielen: Kopie der Datenbank und je geschriebener Datei ihr
+/// voriger Inhalt (None = gab es nicht).
+struct Vorher {
+    db: PathBuf,
+    dateien: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Vorher {
+    fn sichern() -> Result<Self> {
+        let pfad = crate::db::standard_pfad();
+        let dir = pfad.parent().unwrap_or(Path::new(".")).to_path_buf();
+        std::fs::create_dir_all(&dir)?;
+        let db = crate::vehicle::zwischendatei(&dir, "fahrzeugdaten.vor-einspielen");
+        crate::db::eigen::mit_db(|d| d.sichern(&db)).context(tr!("Stand vor dem Einspielen sichern"))?;
+        Ok(Vorher { db, dateien: Vec::new() })
+    }
+
+    /// Datei schreiben und den vorigen Inhalt merken.
+    fn datei(&mut self, ziel: &Path, inhalt: &[u8]) -> Result<()> {
+        self.dateien.push((ziel.to_path_buf(), std::fs::read(ziel).ok()));
+        if let Some(p) = ziel.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(ziel, inhalt).with_context(|| tr!("Schreiben: {a}", a = ziel.display()))
+    }
+
+    /// Alles auf den Stand vorher zurück.
+    fn zurueck(&self) -> Result<()> {
+        let mut fehler = Vec::new();
+        for (p, alt) in self.dateien.iter().rev() {
+            let r = match alt {
+                Some(b) => std::fs::write(p, b),
+                None => std::fs::remove_file(p).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+            };
+            if let Err(e) = r {
+                fehler.push(format!("{}: {e}", p.display()));
+            }
+        }
+        if let Err(e) = crate::db::eigen::mit_db(|d| d.ersetzen_durch(&self.db)) {
+            fehler.push(format!("{e:#}"));
+        }
+        if fehler.is_empty() {
+            Ok(())
+        } else {
+            bail!(fehler.join("; "))
+        }
+    }
+
+    fn aufraeumen(&self) {
+        for ende in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ende}", self.db.display()));
+        }
+    }
+}
+
+// der Schrittzähler wird nur im Test (Fehler auslösen) gebraucht
+#[cfg_attr(not(test), allow(clippy::unused_enumerate_index))]
+fn anwenden(plan: Vec<Schritt>, kopie: &Path, ueberschreiben: bool, db_war_da: bool, vorher: &mut Vorher) -> Result<Eingespielt> {
+    // zuerst die Datenbank (darin stehen auch Ablage und eigene Texte), dann die Dateien
+    let datenbank = if kopie.is_file() { datenbank_einspielen(kopie, ueberschreiben, db_war_da)? } else { DbEinspielen::KeineKopie };
+    let (mut ein, mut ueber) = (0, 0);
+    for (_i, s) in plan.into_iter().enumerate() {
+        #[cfg(test)]
+        if FEHLER_BEI_SCHRITT.with(|f| f.get()) == Some(_i) {
+            bail!("Testfehler beim Schreiben (Schritt {_i})");
+        }
+        match s {
+            Schritt::EigeneTexte { bereich, text } => {
+                let (e, u) = crate::db::eigen::datei_einspielen(bereich, &text, ueberschreiben)?;
+                ein += e;
+                ueber += u;
+            }
+            Schritt::Ablage { ziel, inhalt } => {
+                if crate::ablage::existiert(&ziel) && !ueberschreiben {
+                    ueber += 1;
+                    continue;
+                }
+                crate::ablage::schreiben(&ziel, inhalt)?;
+                ein += 1;
+            }
+            Schritt::Datei { ziel, inhalt } => {
+                if ziel.exists() && !ueberschreiben {
+                    ueber += 1;
+                    continue;
+                }
+                vorher.datei(&ziel, &inhalt)?;
+                ein += 1;
+            }
+            Schritt::Label { text } => match text.map(|t| crate::db::labels::datei_einspielen(&t, ueberschreiben)) {
+                Some(Ok(true)) => ein += 1,
+                Some(Err(e)) => return Err(e),
+                _ => ueber += 1,
+            },
+        }
+    }
+    Ok(Eingespielt { ein, ueber, datenbank })
+}
+
 /// Sicherung einspielen. Vorhandene Dateien bleiben, außer `ueberschreiben`.
+///
+/// Alles oder nichts: zuerst wird die ganze Sicherung geprüft (Archiv, Datenbank-
+/// Kopie, Zielkonflikte), dann der jetzige Stand gesichert. Scheitert ein Schritt,
+/// werden Datenbank und geschriebene Dateien zurückgesetzt; ein erneuter Versuch
+/// beginnt wieder beim selben Stand. Gelingt das Zurücksetzen nicht, nennt die
+/// Meldung die Kopie des vorigen Stands.
 pub fn zurueckspielen(zip: &Path, ueberschreiben: bool) -> Result<Eingespielt> {
     let tmp = std::env::temp_dir().join(format!("ecu-werkbank-zurueck-{}-{}", std::process::id(), crate::report::unix_now()));
+    let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let r = (|| -> Result<Eingespielt> {
         // prüft das ganze Archiv (Inhaltsverzeichnis, lokale Köpfe, Eintragsgrenzen,
-        // Größen, Prüfsummen), bevor etwas übernommen wird; die Datenbank-Kopie
-        // wird beim Einspielen zusätzlich auf Beschädigung geprüft
-        // ([`crate::db::Db::ersetzen_durch`])
+        // Größen, Prüfsummen), bevor etwas übernommen wird
         let dateien = crate::zip::unzip_to(zip, &tmp, true).with_context(|| tr!("Die Sicherung {a} ist beschädigt oder unvollständig — nichts eingespielt", a = zip.display()))?;
-        if !dateien.iter().any(|d| d.starts_with(&format!("{DATEN}/")) || d.starts_with(&format!("{ALT_DATEN}/"))) {
+        if !ist_sicherung(&dateien) {
             bail!(tr!("Das ist keine ECUWerkbank-Datensicherung: {a}", a = zip.display()));
         }
-        // zuerst die Datenbank (darin stehen auch Ablage und eigene Texte), dann die Dateien
         let kopie = tmp.join(DATENBANK).join(DB_DATEI);
-        let datenbank = if kopie.is_file() { datenbank_einspielen(&kopie, ueberschreiben)? } else { DbEinspielen::KeineKopie };
-        let (mut ein, mut ueber) = (0, 0);
-        let daten = crate::history::data_dir();
-        for rel in &dateien {
-            let quelle = tmp.join(rel);
-            match rel.split_once('/') {
-                // eigene Texte (oberste Ebene) → Datenbank
-                Some((DATEN | ALT_DATEN, r)) if crate::db::eigen::bereich_zur_datei(r).is_some() => {
-                    let b = crate::db::eigen::bereich_zur_datei(r).expect("geprüft");
-                    let (e, u) = crate::db::eigen::datei_einspielen(b, &std::fs::read_to_string(&quelle)?, ueberschreiben)?;
-                    ein += e;
-                    ueber += u;
-                }
-                // Daten-Einträge → Ablage, Dokumente → Dateien
-                Some((DATEN | ALT_DATEN, r)) => {
-                    let ziel = daten.join(r);
-                    let vorhanden = if crate::ablage::ist_daten(&ziel) { crate::ablage::existiert(&ziel) } else { ziel.exists() };
-                    if vorhanden && !ueberschreiben {
-                        ueber += 1;
-                        continue;
-                    }
-                    if crate::ablage::ist_daten(&ziel) {
-                        crate::ablage::schreiben(&ziel, std::fs::read(&quelle)?)?;
-                    } else {
-                        if let Some(p) = ziel.parent() {
-                            std::fs::create_dir_all(p)?;
-                        }
-                        std::fs::copy(&quelle, &ziel).with_context(|| tr!("Schreiben: {a}", a = ziel.display()))?;
-                    }
-                    ein += 1;
-                }
-                // eigene Labels → Datenbank
-                Some((LABELS | ALT_LABELS, _)) => match std::fs::read_to_string(&quelle).ok().map(|t| crate::db::labels::datei_einspielen(&t, ueberschreiben)) {
-                    Some(Ok(true)) => ein += 1,
-                    _ => ueber += 1,
-                },
-                _ => continue,
-            }
+        if kopie.is_file() {
+            kopie_pruefen(&kopie)?;
         }
-        Ok(Eingespielt { ein, ueber, datenbank })
+        let plan = planen(&tmp, &dateien)?;
+        let db_war_da = crate::db::standard_pfad().exists();
+        let mut vorher = Vorher::sichern()?;
+        match anwenden(plan, &kopie, ueberschreiben, db_war_da, &mut vorher) {
+            Ok(e) => {
+                vorher.aufraeumen();
+                Ok(e)
+            }
+            Err(e) => match vorher.zurueck() {
+                Ok(()) => {
+                    vorher.aufraeumen();
+                    Err(e.context(tr!("Einspielen abgebrochen — der vorige Stand ist wiederhergestellt, ein neuer Versuch ist möglich")))
+                }
+                Err(z) => Err(e.context(tr!(
+                    "Einspielen abgebrochen, Zurücksetzen unvollständig ({a}). Die Fahrzeug-Datenbank vor dem Einspielen liegt in {b} — nicht löschen; erneutes Einspielen oder Zurückkopieren ist möglich",
+                    a = format!("{z:#}"),
+                    b = vorher.db.display()
+                ))),
+            },
+        }
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     r
@@ -430,7 +594,7 @@ fn entpackt<T>(zip: &Path, f: impl FnOnce(&Path, &[String]) -> Result<T>) -> Res
     std::fs::create_dir_all(&tmp)?;
     let r = (|| {
         let dateien = crate::zip::unzip_to(zip, &tmp, true).with_context(|| tr!("Die Sicherung {a} ist beschädigt oder unvollständig — nichts eingespielt", a = zip.display()))?;
-        if !dateien.iter().any(|d| d.starts_with(&format!("{DATEN}/")) || d.starts_with(&format!("{ALT_DATEN}/"))) {
+        if !ist_sicherung(&dateien) {
             bail!(tr!("Das ist keine ECUWerkbank-Datensicherung: {a}", a = zip.display()));
         }
         f(&tmp, &dateien)
@@ -660,6 +824,81 @@ mod tests {
         let alt = zurueckspielen(&altzip, false).unwrap();
         assert_eq!((alt.ein, alt.datenbank), (1, DbEinspielen::KeineKopie));
         assert!(crate::ablage::existiert(daten.join("wissen.toml")), "landet in der Datenbank");
+
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Später Schreibfehler: alles (Dokumente, Ablage, eigene Texte) zurück auf den
+    /// Stand vorher; ein neuer Versuch klappt. Dazu eine reine Datenbank-Sicherung.
+    #[test]
+    fn einspielen_alles_oder_nichts_und_reine_datenbanksicherung() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wurzel = std::env::temp_dir().join(format!("vag-ds-aon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        let daten = wurzel.join("daten");
+        std::fs::create_dir_all(daten.join("fahrzeuge/TEST")).unwrap();
+        std::env::set_var("VAG_DATA_DIR", &daten);
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        // Sicherungsinhalt: Dokument, Ablage-Eintrag, eigener Text
+        let q = wurzel.join("quelle");
+        std::fs::create_dir_all(q.join("fahrzeuge/TEST")).unwrap();
+        std::fs::write(q.join("fahrzeuge/TEST/bericht.pdf"), b"%PDF neu").unwrap();
+        std::fs::write(q.join("fahrzeuge/TEST/fahrzeug.toml"), "kennzeichen = \"T 9\"\n").unwrap();
+        std::fs::write(q.join("fahrzeuge/TEST/zweit.pdf"), b"%PDF zwei").unwrap();
+        std::fs::write(q.join("fehlertexte.toml"), "\"01627\" = \"aus Sicherung\"\n").unwrap();
+        let zip = wurzel.join("sicherung.zip");
+        crate::zip::zip_dirs(&[(q.as_path(), DATEN)], &zip).unwrap();
+        // Stand hier
+        std::fs::write(daten.join("fahrzeuge/TEST/bericht.pdf"), b"%PDF alt").unwrap();
+        crate::ablage::schreiben(daten.join("fahrzeuge/TEST/fahrzeug.toml"), "kennzeichen = \"T 1\"\n").unwrap();
+        crate::fehlertexte::setzen("01627", "hier").unwrap();
+        let stand = || {
+            (
+                std::fs::read(daten.join("fahrzeuge/TEST/bericht.pdf")).unwrap(),
+                daten.join("fahrzeuge/TEST/zweit.pdf").exists(),
+                crate::ablage::lesen(daten.join("fahrzeuge/TEST/fahrzeug.toml")).unwrap(),
+                crate::fehlertexte::alle().get("01627").cloned(),
+            )
+        };
+        let vorher = stand();
+        // Fehler beim letzten Schritt: alles Geschriebene wird zurückgesetzt
+        FEHLER_BEI_SCHRITT.with(|f| f.set(Some(3)));
+        let e = zurueckspielen(&zip, true).unwrap_err();
+        FEHLER_BEI_SCHRITT.with(|f| f.set(None));
+        assert!(format!("{e:#}").contains("vorige Stand ist wiederhergestellt"), "{e:#}");
+        assert_eq!(stand(), vorher);
+        assert!(std::fs::read_dir(daten.parent().unwrap().join("daten")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("vor-einspielen")), "Hilfskopie aufgeräumt");
+        // neuer Versuch: klappt
+        let ok = zurueckspielen(&zip, true).unwrap();
+        assert_eq!(ok.ein, 4);
+        assert_eq!(std::fs::read(daten.join("fahrzeuge/TEST/bericht.pdf")).unwrap(), b"%PDF neu");
+        assert!(crate::ablage::lesen(daten.join("fahrzeuge/TEST/fahrzeug.toml")).unwrap().contains("T 9"));
+        assert_eq!(crate::fehlertexte::alle().get("01627").map(String::as_str), Some("aus Sicherung"));
+
+        // reine Datenbank-Sicherung (Kopie + LIESMICH, keine Daten-Dateien): ansehen und einspielen
+        let dbq = wurzel.join("dbq");
+        std::fs::create_dir_all(&dbq).unwrap();
+        let kopie = crate::db::Db::oeffnen(&dbq.join(DB_DATEI)).unwrap();
+        kopie.paket_importieren(&crate::db::paket::Datenpaket::aus_text("[quelle]\nname = \"Gesichert\"\n[[fehler]]\ncode = \"P0001\"\ntext = \"t\"\n", false).unwrap(), crate::db::QuellArt::User).unwrap();
+        kopie.festschreiben().unwrap();
+        drop(kopie);
+        for ende in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(dbq.join(format!("{DB_DATEI}{ende}")));
+        }
+        std::fs::write(dbq.join("LIESMICH.txt"), "x").unwrap();
+        let nur_db = wurzel.join("nur-db.zip");
+        crate::zip::zip_dirs(&[(dbq.as_path(), DATENBANK)], &nur_db).unwrap();
+        let i = inhalt(&nur_db).unwrap();
+        assert_eq!(i.quellen.as_ref().map(|q| q.iter().any(|(n, ..)| n == "Gesichert")), Some(true));
+        let e = zurueckspielen(&nur_db, true).unwrap();
+        assert!(matches!(e.datenbank, DbEinspielen::Eingespielt(_)), "{e:?}");
+        assert!(crate::db::eigen::mit_db(|d| d.quellen()).unwrap().iter().any(|q| q.name == "Gesichert"));
+        // fremdes ZIP bleibt abgelehnt
+        let fremd = wurzel.join("fremd.zip");
+        crate::zip::zip_dirs(&[(q.as_path(), "irgendwas")], &fremd).unwrap();
+        assert!(format!("{:#}", zurueckspielen(&fremd, false).unwrap_err()).contains("keine ECUWerkbank-Datensicherung"));
 
         std::env::remove_var("VAG_DATA_DIR");
         std::env::remove_var("XDG_CONFIG_HOME");

@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 pub mod anzeigenamen;
+pub mod protokoll;
 pub mod rohlabels;
 pub mod api;
 pub mod diagnosedaten;
@@ -28,7 +29,7 @@ pub mod teile;
 pub mod textkatalog;
 
 /// Migrationen in Reihenfolge; Index + 1 = Schema-Version.
-const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql")];
+const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql"), include_str!("schema_009.sql")];
 
 /// Aktuelle Schema-Version dieses Programms.
 pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
@@ -37,6 +38,51 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
 /// aktives Fahrzeug, Erkennung aus, Label-Ordner, Ansichten, Datensicherung.
 /// Firmenkopf, Wissen und Favoriten sind dagegen eigene Daten.
 pub const EINSTELLUNGEN: [&str; 5] = ["aktives-fahrzeug", "erkennung-aus", "lbl-ordner", "ansichten.toml", "datensicherung.toml"];
+
+/// Wie eine Quelle übernommen wurde — entscheidet, welche Quelle ein erneuter
+/// Import gleichen Namens ersetzt (Spalte `data_source.import_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Importart {
+    /// andere Wege (CSV, Labels, DBC …) oder vor Schema 9 übernommen
+    #[default]
+    Sonstige,
+    /// Datenpaket (TOML/JSON, auch ODX/PDX über das Paketformat)
+    Paket,
+    /// lokaler Textkatalog
+    Textkatalog,
+    /// gesammelte VCDS-Auto-Scan-Protokolle (wird ergänzt, nie ersetzt)
+    Protokoll,
+}
+
+impl Importart {
+    pub fn sql(self) -> &'static str {
+        match self {
+            Importart::Sonstige => "",
+            Importart::Paket => "PAKET",
+            Importart::Textkatalog => "TEXTKATALOG",
+            Importart::Protokoll => "PROTOKOLL",
+        }
+    }
+
+    pub fn aus_sql(s: &str) -> Self {
+        match s {
+            "PAKET" => Importart::Paket,
+            "TEXTKATALOG" => Importart::Textkatalog,
+            "PROTOKOLL" => Importart::Protokoll,
+            _ => Importart::Sonstige,
+        }
+    }
+
+    /// Ersetzt ein Import dieser Art eine vorhandene Quelle der Importart `alt`?
+    /// Ein Datenpaket ersetzt auch ältere Quellen ohne Angabe (wie vor Schema 9).
+    pub fn ersetzt(self, alt: Importart) -> bool {
+        self == alt || (self == Importart::Paket && alt == Importart::Sonstige)
+    }
+}
+
+/// SQL-Bedingung: Fehlertext-Zeile stammt nicht aus übernommenen Auto-Scan-
+/// Protokollen (die gelten nur gerätebezogen, nie als allgemeiner Text).
+const NICHT_PROTOKOLL: &str = "source_id NOT IN (SELECT id FROM data_source WHERE import_kind = 'PROTOKOLL')";
 
 /// Art einer Datenquelle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +149,7 @@ pub struct Quelle {
     pub importiert: String,
     pub zeilen: u64,
     pub nur_lokal: bool,
+    pub import: Importart,
 }
 
 impl Quelle {
@@ -327,6 +374,23 @@ impl Db {
         Ok(self.con.last_insert_rowid())
     }
 
+    /// Quelle für einen Import anlegen. Gibt es schon eine mit gleicher Art, gleichem
+    /// Namen und passender Importart, wird sie ersetzt: ihre Daten werden gelöscht und
+    /// sie bekommt dieselbe Nummer wieder. Gehört in die Transaktion des Imports.
+    pub(crate) fn quelle_fuer_import(&self, art: QuellArt, import: Importart, name: &str, version: &str, lizenz: &str, herkunft: &str) -> Result<i64> {
+        let mut st = self.con.prepare("SELECT id, import_kind FROM data_source WHERE source_type = ?1 AND source_name = ?2 ORDER BY id")?;
+        let alt: Vec<(i64, String)> = st.query_map(params![art.text(), name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let ersetzt: Vec<i64> = alt.into_iter().filter(|(_, k)| import.ersetzt(Importart::aus_sql(k))).map(|(id, _)| id).collect();
+        for id in &ersetzt {
+            self.con.execute("DELETE FROM data_source WHERE id = ?1", params![id])?;
+        }
+        self.con.execute(
+            "INSERT INTO data_source (id, source_type, source_name, version, license, origin, imported_at, import_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![ersetzt.first(), art.text(), name, version, lizenz, herkunft, crate::report::now_local(), import.sql()],
+        )?;
+        Ok(self.con.last_insert_rowid())
+    }
+
     pub fn quellen(&self) -> Result<Vec<Quelle>> {
         let mut st = self.con.prepare(
             "SELECT id, source_type, source_name, version, license, origin, imported_at,
@@ -339,7 +403,7 @@ impl Db {
              + (SELECT COUNT(*) FROM can_message WHERE source_id = s.id)
              + (SELECT COUNT(*) FROM dtc_alternative WHERE source_id = s.id)
              + (SELECT COUNT(*) FROM dtc_combination WHERE source_id = s.id)
-             + (SELECT COUNT(*) FROM text_catalog WHERE source_id = s.id), local_only
+             + (SELECT COUNT(*) FROM text_catalog WHERE source_id = s.id), local_only, import_kind
              FROM data_source s ORDER BY id",
         )?;
         let v = st
@@ -355,6 +419,7 @@ impl Db {
                     importiert: r.get(6)?,
                     zeilen: r.get::<_, i64>(7)? as u64,
                     nur_lokal: r.get(8)?,
+                    import: Importart::aus_sql(&r.get::<_, String>(9)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -420,11 +485,12 @@ impl Db {
     pub fn fehlertext(&self, code: &str) -> Result<Option<String>> {
         Ok(self
             .con
-            .query_row("SELECT title FROM dtc WHERE dtc_code = ?1 ORDER BY source_id DESC LIMIT 1", params![code.trim().to_ascii_uppercase()], |r| r.get(0))
+            .query_row(&format!("SELECT title FROM dtc WHERE dtc_code = ?1 AND {NICHT_PROTOKOLL} ORDER BY source_id DESC LIMIT 1"), params![code.trim().to_ascii_uppercase()], |r| r.get(0))
             .optional()?)
     }
 
     /// Alle Fehlertexte (Code → Text); bei mehreren Quellen gewinnt die neueste.
+    /// Texte aus Auto-Scan-Protokollen fehlen hier: sie gelten nur für ihr Gerät.
     /// Codes ohne eigentlichen Text bekommen ihren (ersten) Alternativtext — die
     /// stehen vorne, damit ein echter Text sie beim Einsammeln überschreibt.
     /// Texte, die zu einem bestimmten Steuergerät gehören, stehen davor: sie gelten
@@ -436,7 +502,7 @@ impl Db {
               WHERE code NOT IN (SELECT dtc_code FROM dtc WHERE title <> '') GROUP BY code",
         )?;
         let mut v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut st = self.con.prepare("SELECT dtc_code, title FROM dtc WHERE title <> '' ORDER BY ecu_id IS NULL, source_id, id")?;
+        let mut st = self.con.prepare(&format!("SELECT dtc_code, title FROM dtc WHERE title <> '' AND {NICHT_PROTOKOLL} ORDER BY ecu_id IS NULL, source_id, id"))?;
         v.extend(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?);
         Ok(v)
     }
