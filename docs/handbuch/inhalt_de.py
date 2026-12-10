@@ -423,6 +423,10 @@ p("Unter dem gewählten Scan steht seine <b>Abdeckung</b>: wie viele Steuergerä
   "<b>🔁 Offene erneut prüfen</b> fragt nur diese Geräte noch einmal ab und ergänzt den Scan; dazu entsteht ein "
   "neues PDF. Vorher prüft ECUWerkbank die Fahrgestellnummer — an einem anderen Auto wird nichts ergänzt. "
   "Im Terminal: <font face='DV-M'>report --nachholen</font>.")
+p("Darunter, als eigener Befund, die <b>📚 Datenabdeckung</b>: welche Messwertfelder, Anpassungskanäle und "
+  "Codierbeschreibungen die Datenbank für jedes Steuergerät dieses Scans kennt, mit Quelle. Geräte ohne "
+  "Teilenummer oder Adresse und mehrdeutige Zuordnungen werden benannt. Im Terminal: "
+  "<font face='DV-M'>-f &lt;Fahrzeug&gt; datenabdeckung</font>.")
 p("<b>🕶 Anonym teilen</b> macht aus dem Scan einen Text für Forum oder Support: Die laufende Nummer der "
   "Fahrgestellnummer, Kennzeichen, Notizen, Seriennummern, Werkstattdaten und Benutzernamen in Pfaden werden "
   "ersetzt; Teilenummern, Fehlercodes und Messwerte bleiben. Das Fenster zeigt vorher, was ersetzt wird. "
@@ -448,7 +452,10 @@ code("~/.local/share/ecu-werkbank/",
 p("Fahrzeug → Fahrzeuge &amp; Wartung → <b>Datensicherung</b> schreibt alles als ZIP mit lesbaren Dateien, z. B. "
   "auf einen USB-Stick, und spielt es auch zurück. <b>🔍 Sicherung ansehen</b> zeigt vorher je Fahrzeug, ob es hier "
   "neu, gleich oder anders ist; einzelne Fahrzeuge lassen sich gezielt einspielen oder erst in einen eigenen Ordner "
-  "legen. Vorhandene Dateien bleiben beim Einspielen immer unverändert.")
+  "legen. Vorhandene Dateien bleiben beim Einspielen immer unverändert. Für den <b>Umzug auf einen neuen Rechner</b> "
+  "lassen sich auch einzelne Diagnosequellen übernehmen (Kataloge, Pakete): Die Ansicht zeigt je Quelle, ob sie "
+  "neu, gleich oder ein Konflikt ist; Herkunft, Lizenz und „nur lokal“ bleiben erhalten, ersetzt wird nur mit "
+  "<b>⇄ ersetzen</b>.")
 
 # ---------------------------------------------------------------- 10
 h1("10  Testlauf und Sicherheit &amp; Assistenz")
@@ -559,7 +566,10 @@ kasten("Die Teilenummer ist der Schlüssel",
        "Steuergeräts (z. B. 5K0937086) — die steht in jeder Kennung. Darum beim Eintragen die Teilenummer nicht "
        "vergessen. Mit <b>🔎 Teilenummer</b> siehst du, was die Datenbank zu einem Steuergerät weiß. Steckt dieselbe "
        "Teilenummer an zwei Adressen (z. B. Kombi und Wegfahrsperre in einem Gerät), hält ECUWerkbank die Angaben "
-       "je Adresse getrennt.")
+       "je Adresse getrennt. Mit Adresse zeigt die Ansicht auch die <b>VCDS-Labelzuordnung</b>: welche Labeldatei "
+       "aus welcher Quelle verwendet wird oder warum keine. Einen Kandidaten kannst du ausdrücklich "
+       "<b>bestätigen</b>; ändert sich die Datei oder verschwindet sie, wird die Wahl nicht mehr verwendet, bis du "
+       "sie neu bestätigst.")
 p("Du kannst dir auch selbst Beschriftungen anlegen — so viel oder so wenig du willst. Es gibt drei Wege:")
 tabelle(["Weg", "Wofür", "Wo"], [
     ["Eigene Namen", "Namen von Messwertblöcken und ihren Feldern", "✏ am Messwertblock; Liste: Fahrzeug-Datenbank → Eigene Texte"],

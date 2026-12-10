@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.8.0 — 10.12.2026
 
 ### Behoben
 - **Datensicherung einspielen: alles oder nichts.** Vor dem Einspielen wird die ganze Sicherung

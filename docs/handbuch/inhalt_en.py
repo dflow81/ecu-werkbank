@@ -422,6 +422,10 @@ p("Below the selected scan you see its <b>coverage</b>: how many control units w
   "was not readable and which known control units did not respond at all. <b>🔁 Check open ones again</b> queries "
   "only those units again and completes the scan; a new PDF is created. ECUWerkbank checks the VIN first — on a "
   "different car nothing is completed. In the terminal: <font face='DV-M'>report --nachholen</font>.")
+p("Below that, as a separate finding, the <b>📚 Data coverage</b>: which measuring value fields, adaptation "
+  "channels and coding descriptions the database knows for each control unit of this scan, with source. Units "
+  "without part number or address and ambiguous assignments are named. In the terminal: "
+  "<font face='DV-M'>-f &lt;vehicle&gt; datenabdeckung</font>.")
 p("<b>🕶 Share anonymously</b> turns the scan into a text for a forum or support: the serial part of the VIN, "
   "licence plates, notes, serial numbers, workshop data and user names in paths are replaced; part numbers, "
   "fault codes and measured values stay. The window shows beforehand what will be replaced. "
@@ -446,7 +450,9 @@ code("~/.local/share/ecu-werkbank/",
 p("Vehicle → Vehicles &amp; maintenance → <b>Data backup</b> writes everything as a ZIP with readable files, e.g. to a "
   "USB stick, and restores it too. <b>🔍 View backup</b> first shows per vehicle whether it is new here, the same "
   "or different; single vehicles can be restored on their own or first put into a separate folder. Restoring "
-  "never changes existing files.")
+  "never changes existing files. For <b>moving to a new computer</b>, single diagnostic sources (catalogues, "
+  "packages) can be imported too: the view shows per source whether it is new, identical or a conflict; origin, "
+  "licence and “local only” are kept, and a source is only replaced with <b>⇄ replace</b>.")
 
 # ---------------------------------------------------------------- 10
 h1("10  Test run and safety &amp; assistance")
@@ -552,7 +558,9 @@ kasten("The part number is the key",
        "control unit (e.g. 5K0937086) — it is in every identification. So do not forget the part number when "
        "entering data. With <b>🔎 Part number</b> you see what the database knows about a control unit. If the same part "
        "number sits at two addresses (e.g. instrument cluster and immobiliser in one unit), ECUWerkbank keeps the "
-       "data separate per address.")
+       "data separate per address. With an address the view also shows the <b>VCDS label assignment</b>: which "
+       "label file from which source is used, or why none is. You can explicitly <b>confirm</b> a candidate; if the "
+       "file changes or disappears, the choice is no longer used until you confirm it again.")
 p("You can also create descriptions yourself — as much or as little as you like. There are three ways:")
 tabelle(["Way", "What for", "Where"], [
     ["Own names", "Names of measuring blocks and their fields", "✏ at the measuring block; list: Vehicle database → Own texts"],
