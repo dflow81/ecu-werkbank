@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 pub mod anzeigenamen;
+pub mod rohlabels;
 pub mod api;
 pub mod diagnosedaten;
 pub mod eigen;

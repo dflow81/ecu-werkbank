@@ -249,6 +249,12 @@ pub fn load(path: &Path) -> Result<ScanReport> {
 }
 
 /// Alle gespeicherten Scans eines Fahrzeugs, älteste zuerst.
+/// Anzahl gespeicherter Scans eines Fahrzeugs (nur Ordnerliste, ohne Lesen) —
+/// ändert sich mit jedem neuen oder gelöschten Scan.
+pub fn anzahl(vehicle_key: &str) -> usize {
+    crate::ablage::liste(&history_dir(vehicle_key)).iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml")).count()
+}
+
 pub fn list(vehicle_key: &str) -> Vec<(PathBuf, ScanReport)> {
     let dir = history_dir(vehicle_key);
     let mut v: Vec<(PathBuf, ScanReport)> = crate::ablage::liste(&dir)

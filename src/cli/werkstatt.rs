@@ -631,6 +631,9 @@ pub(super) fn kwp_anpassung(be: &Backend, address: u8, kanaele: &[u8]) -> Result
     if let Some(w) = wissen.as_ref().filter(|w| !w.kanaele.is_empty()) {
         println!("{}", tr!("  Namen aus der Fahrzeug-Datenbank ({a}, Adresse {b})", a = w.teilenummer, b = w.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
     }
+    if let Some(r) = wissen.as_ref().and_then(|w| w.rohlabel.as_ref()) {
+        println!("  {}", r.text());
+    }
     for r in kwp::anpassung_lesen(be, address, kanaele)? {
         match r {
             Ok(k) => {

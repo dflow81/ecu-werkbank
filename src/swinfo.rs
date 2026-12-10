@@ -255,6 +255,15 @@ pub fn teilenummer_fuer(vehicle: &str, geraet: u16) -> Option<String> {
     st.module.into_iter().find(|m| m.adresse == gesucht).map(|m| m.teilenummer).filter(|t| !t.is_empty())
 }
 
+/// Motorkennung („CGPA“) des Steuergeräts mit Anfrage-ID `tx` aus dem letzten
+/// gespeicherten Scan des Fahrzeugs (dort vom Steuergerät gelesen, 0xF1AD).
+pub fn motorkennung_fuer(vehicle: &str, tx: u16) -> Option<String> {
+    let (_, r) = crate::history::list(vehicle).pop()?;
+    let can = format!("{tx:#05x}/");
+    let m = r.modules.iter().find(|m| m.can.eq_ignore_ascii_case(&can) || m.can.to_ascii_lowercase().starts_with(&can))?;
+    m.ident.iter().find_map(|i| i.strip_prefix(crate::report::MKB)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub fn list(vehicle: &str) -> Vec<Stand> {
     let dir = crate::vehicle::dir(vehicle).join("software");
     let mut v: Vec<(u32, Stand)> = crate::ablage::liste(&dir)

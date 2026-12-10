@@ -596,6 +596,9 @@ impl App {
         if !db_namen.codierung.is_empty() {
             ui.weak(tr!("{a} Byte-/Bit-Namen aus der Fahrzeug-Datenbank ({b}, Adresse {c}) — eigene Labels und Texte gehen vor.", a = db_namen.codierung.len(), b = db_namen.teilenummer, c = db_namen.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
         }
+        if let Some(r) = &db_namen.rohlabel {
+            ui.weak(r.text());
+        }
         let name = |i: usize, bit: Option<u8>| -> Option<String> {
             namen.get(i).and_then(|(b, bits)| match bit {
                 None => b.clone(),
@@ -882,19 +885,22 @@ impl App {
     /// über die Anfrage-ID). Gibt (Bits mit Regeln wie bisher — nur genutzt, wenn
     /// keine eigenen Labels da sind —, Anzeigenamen nur bei genau passender
     /// Teilenummer und Adresse) zurück. Je Gerät (Teilenummer@Adresse) einmal.
-    fn code_bits_aus_datenbank(&mut self) -> (Vec<ecu_werkbank::labels::Coding>, ecu_werkbank::db::anzeigenamen::Anzeigenamen) {
-        use ecu_werkbank::db::anzeigenamen::{falls_vorhanden, Geraeteadresse};
+    pub(super) fn code_bits_aus_datenbank(&mut self) -> (Vec<ecu_werkbank::labels::Coding>, ecu_werkbank::db::anzeigenamen::Anzeigenamen) {
+        use ecu_werkbank::db::anzeigenamen::{falls_vorhanden_mit, Geraeteadresse};
+        let uds_tx = if self.code_tp20.is_none() { u16::from_str_radix(self.code_tx.trim().trim_start_matches("0x"), 16).ok() } else { None };
         let (teil, adresse, geraet) = match self.code_tp20 {
             Some(a) => (self.tp_teilenummer(a), Some(u16::from(a)), Some(Geraeteadresse::Tp20(a))),
             None => {
-                let tx = u16::from_str_radix(self.code_tx.trim().trim_start_matches("0x"), 16).ok();
-                let adresse = tx.and_then(|tx| self.db.adresse_zu_tx(tx));
-                (self.active_vehicle.as_deref().zip(tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), adresse, adresse.map(Geraeteadresse::Diagnose))
+                let adresse = uds_tx.and_then(|tx| self.db.adresse_zu_tx(tx));
+                (self.active_vehicle.as_deref().zip(uds_tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), adresse, adresse.map(Geraeteadresse::Diagnose))
             }
         };
         let Some(teil) = teil else { return Default::default() };
-        // Schlüssel mit Adresse: gleiche Teilenummer an zwei Adressen (Kombi/Wegfahrsperre)
-        let teil_schluessel = format!("{teil}@{geraet:?}");
+        // Schlüssel mit Adresse: gleiche Teilenummer an zwei Adressen (Kombi/Wegfahrsperre).
+        // Bei UDS dazu die Zahl der Scans: ein neuer Scan kann eine andere Motorkennung
+        // melden (Rohlabels). Fahrzeugwechsel und Datenbank-Änderungen leeren den Speicher.
+        let scans = self.active_vehicle.as_deref().filter(|_| uds_tx.is_some()).map(ecu_werkbank::history::anzahl);
+        let teil_schluessel = format!("{teil}@{geraet:?}@{scans:?}");
         if self.code_wissen.as_ref().map(|(t, ..)| t != &teil_schluessel).unwrap_or(true) {
             let bits = ecu_werkbank::db::teile::wissen_falls_vorhanden(&teil, adresse)
                 .map(|w| {
@@ -904,7 +910,9 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            let namen = geraet.map(|g| falls_vorhanden(&teil, g, &self.verbau_paare())).unwrap_or_default();
+            // Motorkennung, die dieses Steuergerät im letzten Scan gemeldet hat (nur für die Rohlabels)
+            let motor = self.active_vehicle.as_deref().zip(uds_tx).and_then(|(v, tx)| ecu_werkbank::swinfo::motorkennung_fuer(v, tx));
+            let namen = geraet.map(|g| falls_vorhanden_mit(&teil, g, &self.verbau_paare(), motor.as_deref())).unwrap_or_default();
             self.code_wissen = Some((teil_schluessel, bits, namen));
         }
         self.code_wissen.as_ref().map(|(_, b, n)| (b.clone(), n.clone())).unwrap_or_default()

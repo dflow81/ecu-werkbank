@@ -2,6 +2,21 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Neu
+- **VCDS-Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften
+  jetzt Messwertfelder (Blockanzeige, Scope), Anpassungskanäle und Codier-Bits, wenn die Datei
+  eindeutig zum Steuergerät gehört. Zuerst gilt die Datei, die ein Diagnosebericht für genau diese
+  Teilenummer und Adresse nennt (vollständiger Pfad vor bloßem Dateinamen), sonst der Dateiname
+  (`x` = eine Ziffer, `-09` = Diagnoseadresse 09, Motorkennung nur, wenn das Steuergerät sie
+  gemeldet hat). Weiterleitungen werden nur mit verstandener Bedingung befolgt. Varianten (V1–V4,
+  unbekannte Zusätze), gleichnamige Dateien mit verschiedenem Inhalt, fehlende Ziele und
+  Kreisverweise ergeben keine Namen, nur einen Hinweis je Steuergerät. Rohlabels füllen nur Lücken:
+  eigene Texte, eigene Labels und Datenpakete gehen vor. Werte, Umrechnung, Codierlogik und
+  Schreibfreigaben bleiben unverändert; die abgeleiteten Namen werden nicht gespeichert und
+  erscheinen weder im Export noch in der Schnittstelle.
+
 ## 1.7.0 — 10.12.2026
 
 ### Behoben

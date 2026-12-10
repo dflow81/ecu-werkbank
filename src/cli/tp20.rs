@@ -515,7 +515,7 @@ pub(super) fn kwp_coding(be: &Backend, address: u8, db: &LabelDb) -> Result<()> 
             let zeilen = if ident_raw.is_empty() { kwp::ident_zeilen(&mut k) } else { kwp::ident_9b(&ident_raw).unwrap_or_else(|| kwp::ident_strings(&ident_raw)) };
             let teil = ecu_werkbank::verbauliste::teilenummer(&zeilen);
             let geraet = ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(address);
-            print_coding(None, Some(key), &b, db, Some(teil.as_str()).filter(|t| !t.is_empty()).map(|t| (t, geraet)));
+            print_coding(None, Some(key), &b, db, Some(teil.as_str()).filter(|t| !t.is_empty()).map(|t| (t, geraet)), None);
         }
         Some(TpCodierung::Kurz { wert, roh }) => {
             println!("{}", tr!("Kurzcodierung {a}: {b}", a = format!("{address:02X}"), b = format!("{wert:07}")));
@@ -533,6 +533,9 @@ pub(super) fn kwp_blockscan(be: &Backend, address: u8, von: u8, bis: u8) -> Resu
     let texte = ecu_werkbank::messwerttexte::Texte::laden_fuer(be, address);
     if texte.hat_wissen(address) {
         println!("{}", tr!("Feldnamen und Sollwerte aus der Fahrzeug-Datenbank (über die Teilenummer)."));
+    }
+    if let Some(h) = texte.rohlabel(address) {
+        println!("{h}");
     }
     println!("{}", tr!("Blockscan Steuergerät {a}, Block {b}–{c} (nur lesen) …", a = format!("{address:02X}"), b = von, c = bis));
     let gefunden = kwp::blockscan(be, address, von, bis, |_| {})?;
@@ -608,6 +611,9 @@ pub(super) fn kwp_block(
     let texte = ecu_werkbank::messwerttexte::Texte::laden_fuer(be, address);
     if texte.hat_wissen(address) {
         println!("{}", tr!("Feldnamen und Sollwerte aus der Fahrzeug-Datenbank (über die Teilenummer)."));
+    }
+    if let Some(h) = texte.rohlabel(address) {
+        println!("{h}");
     }
     let mut ch = kwp_open(be, address)?;
     for &block in blocks {

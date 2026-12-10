@@ -2690,10 +2690,12 @@ fn main() -> Result<()> {
             let raw = parse_hex_bytes(&bytes)?;
             // Teilenummer aus dem letzten gespeicherten Software-Stand des Fahrzeugs
             // (für die Bit-Namen der Fahrzeug-Datenbank)
-            let teil = tx.zip(active_vehicle(cli.fahrzeug.as_deref()).ok().flatten()).and_then(|(t, key)| ecu_werkbank::swinfo::teilenummer_fuer(&key, t));
+            let fahrzeug = active_vehicle(cli.fahrzeug.as_deref()).ok().flatten();
+            let teil = tx.zip(fahrzeug.as_deref()).and_then(|(t, key)| ecu_werkbank::swinfo::teilenummer_fuer(key, t));
+            let motor = tx.zip(fahrzeug.as_deref()).and_then(|(t, key)| ecu_werkbank::swinfo::motorkennung_fuer(key, t));
             let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
             let geraet = teil.as_deref().zip(adresse).map(|(t, a)| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(a)));
-            print_coding(ecu, tx, &raw, &db, geraet);
+            print_coding(ecu, tx, &raw, &db, geraet, motor.as_deref());
             Ok(())
         }
         Command::CodeWrite { tx, rx, did, bytes, ja } => {
@@ -3130,7 +3132,9 @@ fn coding_read(be: &Backend, tx: u16, rx: u16, did: u16, ecu: u16, db: &LabelDb)
     println!("{}", tr!("Codierung {did} = {a}", did = format!("{:#06x}", did), a = hex.join(" ")));
     // Teilenummer (0xF187) für die Bit-Namen der Fahrzeug-Datenbank
     let teil = uds.read_data_by_id(0xF187).ok().map(|r| String::from_utf8_lossy(&r).trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string()).filter(|t| !t.is_empty());
-    print_coding(Some(ecu), Some(tx), &bytes, db, teil.as_deref().map(|t| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(ecu))));
+    // Motorkennung (0xF1AD) des Steuergeräts, falls es sie meldet
+    let motor = uds.read_data_by_id(0xF1AD).ok().and_then(|d| ecu_werkbank::report::motorkennbuchstabe(&d));
+    print_coding(Some(ecu), Some(tx), &bytes, db, teil.as_deref().map(|t| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(ecu))), motor.as_deref());
     Ok(())
 }
 
@@ -3138,7 +3142,8 @@ fn coding_read(be: &Backend, tx: u16, rx: u16, did: u16, ecu: u16, db: &LabelDb)
 /// Codiertexten (über `tx`) und `[[coding]]`-Labels (über `ecu`).
 /// `teil`: Teilenummer des Geräts mit seiner Adresse (TP-2.0-Kanal oder Diagnoseadresse)
 /// — für die Bit-Namen der Fahrzeug-Datenbank.
-fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, teil: Option<(&str, ecu_werkbank::db::anzeigenamen::Geraeteadresse)>) {
+/// `motor`: vom Steuergerät gelesene Motorkennung (nur für die Wahl der VCDS-Rohlabels).
+fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, teil: Option<(&str, ecu_werkbank::db::anzeigenamen::Geraeteadresse)>, motor: Option<&str>) {
     let lokal: Vec<ecu_werkbank::labels::Coding> = ecu.and_then(|e| db.coding(e)).map(|c| c.to_vec()).unwrap_or_default();
     let mut labels = lokal.clone();
     let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
@@ -3155,11 +3160,14 @@ fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, t
     // Beschriftung: eigene Labels zuerst, fehlende Namen aus der Datenbank — nur bei
     // genau passender Teilenummer und Adresse
     let namen = match teil {
-        Some((t, g)) => ecu_werkbank::db::anzeigenamen::falls_vorhanden(t, g, &[]),
+        Some((t, g)) => ecu_werkbank::db::anzeigenamen::falls_vorhanden_mit(t, g, &[], motor),
         None => Default::default(),
     };
     if !namen.codierung.is_empty() {
         println!("{}", tr!("Bit-Namen aus der Fahrzeug-Datenbank ({a}, Adresse {b}) — eigene Labels gehen vor", a = namen.teilenummer, b = namen.adresse.map(|a| format!("{a:02X}")).unwrap_or_default()));
+    }
+    if let Some(r) = &namen.rohlabel {
+        println!("{}", r.text());
     }
     // (Beschriftung nur aus eigenen Labels + Anzeigenamen, nicht aus den Regel-Einträgen)
     let anzeige = ecu_werkbank::codiertexte::beschriftung_ergaenzen(&lokal, &namen.codier_labels());

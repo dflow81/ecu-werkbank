@@ -204,12 +204,14 @@ pub struct Texte {
     db: BTreeMap<u8, DbBloecke>,
     /// Umsetzungen TP-2.0-Kanal → Diagnoseadresse aus der Verbauliste dieses Autos
     verbau: Vec<(u8, u8)>,
+    /// Adresse → Hinweis zu den VCDS-Rohlabels (verwendet oder warum nicht), einmal je Gerät
+    rohlabel: BTreeMap<u8, String>,
 }
 
 impl Texte {
     /// Eigene Texte laden.
     pub fn laden() -> Self {
-        Self { m: alle(), db: BTreeMap::new(), verbau: Vec::new() }
+        Self { m: alle(), ..Default::default() }
     }
 
     /// Eigene Texte laden und für `adresse` zusätzlich das Wissen der
@@ -242,6 +244,10 @@ impl Texte {
 
     /// Anzeigenamen und Sollbereiche zu einem Steuergerät setzen.
     pub fn namen_setzen(&mut self, adresse: u8, namen: &crate::db::anzeigenamen::Anzeigenamen, soll: Option<&crate::db::teile::SgWissen>) {
+        match &namen.rohlabel {
+            Some(r) => self.rohlabel.insert(adresse, r.text()),
+            None => self.rohlabel.remove(&adresse),
+        };
         let d = DbBloecke::aus_namen(namen, soll);
         if d.namen.is_empty() && d.soll.is_empty() {
             self.db.remove(&adresse);
@@ -252,6 +258,7 @@ impl Texte {
 
     /// Wissen zu einem Steuergerät setzen (None = entfernen).
     pub fn wissen_setzen(&mut self, adresse: u8, w: Option<&crate::db::teile::SgWissen>) {
+        self.rohlabel.remove(&adresse);
         match w.map(DbBloecke::aus).filter(|d| !d.namen.is_empty() || !d.soll.is_empty()) {
             Some(d) => {
                 self.db.insert(adresse, d);
@@ -260,6 +267,11 @@ impl Texte {
                 self.db.remove(&adresse);
             }
         }
+    }
+
+    /// Hinweis zu den VCDS-Rohlabels des Geräts an `adresse` (einmal je Gerät anzeigen).
+    pub fn rohlabel(&self, adresse: u8) -> Option<&str> {
+        self.rohlabel.get(&adresse).map(String::as_str)
     }
 
     /// Ist für `adresse` Wissen aus der Datenbank geladen?

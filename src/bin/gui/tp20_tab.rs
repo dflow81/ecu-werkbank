@@ -639,6 +639,9 @@ impl App {
             } else if !wissen.hinweise.is_empty() {
                 ui.weak(tr!("Zu ähnlichen Teilenummern oder anderen Adressen gibt es Kanalnamen — nicht automatisch verwendet (siehe Werkzeuge → Fahrzeug-Datenbank → 🔎 Teilenummer)."));
             }
+            if let Some(r) = &wissen.rohlabel {
+                ui.weak(r.text());
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Kanäle (dezimal, mit Komma):"));
                 ui.add(egui::TextEdit::singleline(&mut self.an_kanaele).desired_width(160.0).hint_text("1,3,17"));
@@ -1228,6 +1231,9 @@ impl App {
         }
         if !self.tp_block_values.is_empty() {
             let (addr, block) = self.tp_block_key;
+            if let Some(h) = self.mw_texte.rohlabel(addr) {
+                ui.weak(h);
+            }
             let mut speichern: Option<(Option<u8>, String)> = None;
             ui.horizontal(|ui| {
                 match self.mw_texte.block(addr, block) {
@@ -1363,10 +1369,14 @@ mod tests {
     use ecu_werkbank::db::{eigen::mit_db, paket::Datenpaket, QuellArt};
 
     fn paket(quelle: &str, teil: &str, name: &str) -> Datenpaket {
+        paket_datei(quelle, teil, name, "syn.lbl")
+    }
+
+    fn paket_datei(quelle: &str, teil: &str, name: &str, labeldatei: &str) -> Datenpaket {
         Datenpaket::aus_text(
             &format!(
                 "[quelle]\nname = \"{quelle}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x09\nname = \"Bordnetz\"\nteilenummer = \"{teil}\"\n\
-                 anpassung = [{{ kanal = 23, name = \"Kanal {name}\" }}]\n[hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"Feld {name}\", labeldatei = \"syn.lbl\" }}]\n"
+                 anpassung = [{{ kanal = 23, name = \"Kanal {name}\" }}]\n[hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"Feld {name}\", labeldatei = \"{labeldatei}\" }}]\n"
             ),
             false,
         )
@@ -1445,4 +1455,77 @@ mod tests {
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }
+
+    /// VCDS-Rohlabels in der Oberfläche (Punkt 4): synthetischer Katalog, Golf-6-Demo-
+    /// Adresse 0x20 (Diagnoseadresse 0x09). Blockanzeige, Anpassung und Codierhilfe
+    /// nehmen dieselben Namen; Gerätewechsel und Katalogersetzung in einer Sitzung.
+    #[test]
+    fn rohlabels_in_der_oberflaeche() {
+        use ecu_werkbank::db::textkatalog::Textkatalog;
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-roh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let katalog = |x: &str| {
+            Textkatalog::aus_text(&format!(
+                "[quelle]\nname = \"Syn-Katalog\"\n[[quelle_datei]]\ndatei = \"Labels/9Z9-937-08x-09.clb\"\nzeilen = [\"002,2,Roh Feld {x}\", \"A024,0,Roh Kanal {x}\", \"LC,00,2,Roh Bit {x}\", \"A023,0,Nie sichtbar\"]\n"
+            ))
+            .unwrap()
+        };
+        mit_db(|d| {
+            d.paket_importieren(&paket("Syn A", "9Z9937085E", "A"), QuellArt::User)?;
+            d.textkatalog_importieren(&katalog("1"))?;
+            d.festschreiben()
+        })
+        .unwrap();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-ROH 1", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+        app.tp_found = vec![gefunden("9Z9937085E")];
+        app.mw_wissen_fuer(0x20);
+        // der Diagnosebericht belegt „syn.lbl“, die fehlt im Katalog: keine Rohlabels, nur der Hinweis
+        assert_eq!((app.mw_texte.db_name(0x20, 2, 1), app.mw_texte.db_name(0x20, 2, 2)), (Some("Feld A"), None));
+        assert!(app.mw_texte.rohlabel(0x20).is_some_and(|t| t.contains("nicht verwendet") && t.contains("syn.lbl")), "{:?}", app.mw_texte.rohlabel(0x20));
+        // Bericht nennt die Katalogdatei
+        mit_db(|d| {
+            d.paket_importieren(&paket_datei("Syn A", "9Z9937085E", "A", "9Z9-937-08x-09.clb"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        app.reload_labels();
+        // Blockanzeige (und damit Scope): strukturierter Name bleibt, Lücke aus dem Rohlabel
+        assert_eq!((app.mw_texte.db_name(0x20, 2, 1), app.mw_texte.db_name(0x20, 2, 2)), (Some("Feld A"), Some("Roh Feld 1")));
+        assert!(app.mw_texte.rohlabel(0x20).is_some_and(|t| t.contains("Labels/9Z9-937-08x-09.clb")), "{:?}", app.mw_texte.rohlabel(0x20));
+        // Anpassung
+        let an = app.an_namen_fuer(0x20);
+        assert_eq!((an.kanal(23), an.kanal(24)), (Some("Kanal A"), Some("Roh Kanal 1")));
+        // Codierhilfe
+        app.code_tp20 = Some(0x20);
+        let (_, namen) = app.code_bits_aus_datenbank();
+        assert_eq!(namen.codierung.get(&(0, Some(2))).map(|e| e.name.as_str()), Some("Roh Bit 1"));
+        assert!(namen.rohlabel.is_some());
+
+        // Katalog ersetzen (gleich groß) in derselben Sitzung
+        mit_db(|d| {
+            d.textkatalog_importieren(&katalog("2"))?;
+            d.festschreiben()
+        })
+        .unwrap();
+        app.reload_labels();
+        assert_eq!(app.mw_texte.db_name(0x20, 2, 2), Some("Roh Feld 2"));
+        assert_eq!(app.an_namen_fuer(0x20).kanal(24), Some("Roh Kanal 2"));
+        assert_eq!(app.code_bits_aus_datenbank().1.codierung.get(&(0, Some(2))).map(|e| e.name.as_str()), Some("Roh Bit 2"));
+
+        // Gerätewechsel an derselben Adresse: keine Rohlabels des vorigen Geräts
+        app.tp_found = vec![gefunden("9Z9999999")];
+        app.mw_wissen_fuer(0x20);
+        assert_eq!((app.mw_texte.db_name(0x20, 2, 2), app.mw_texte.rohlabel(0x20)), (None, None));
+        assert_eq!(app.an_namen_fuer(0x20).kanal(24), None);
+        assert!(app.code_bits_aus_datenbank().1.codierung.is_empty());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 }
+

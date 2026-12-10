@@ -30,6 +30,11 @@
 //!
 //! Abweichende Namen anderer passender Quellen gehen nicht verloren: sie stehen
 //! in [`Eintrag::andere`] (gleichlautende Belege zählen als ein Name).
+//!
+//! **Zuletzt** ergänzen VCDS-Rohlabels aus dem lokalen Textkatalog Schlüssel, die
+//! sonst keinen Namen hätten ([`super::rohlabels`], eigene strenge Zuordnung);
+//! sie ersetzen nie einen vorhandenen Namen. Was dabei passiert ist, steht einmal
+//! je Steuergerät in [`Anzeigenamen::rohlabel`].
 
 use super::teile::{ist_platzhalter, norm, passt};
 use super::Db;
@@ -177,6 +182,42 @@ pub struct Anzeigenamen {
     /// (Block, Feld)
     pub felder: BTreeMap<(u16, u8), Eintrag>,
     pub hinweise: Vec<Hinweis>,
+    /// VCDS-Rohlabels: verwendet (mit Datei) oder bewusst nicht (mit Grund)
+    pub rohlabel: Option<Rohstand>,
+}
+
+/// Was die VCDS-Rohlabels zu diesem Steuergerät beigetragen haben.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rohstand {
+    Verwendet {
+        /// vollständiger Katalogpfad
+        pfad: String,
+        quelle: String,
+        weg: super::rohlabels::Weg,
+        weitergeleitet: bool,
+        /// ergänzte Namen
+        ergaenzt: usize,
+    },
+    /// passende Labeldateien gefunden, aber nicht eindeutig: keine Namen daraus
+    Offen(String),
+}
+
+impl Rohstand {
+    /// Eine Zeile für den Diagnose-/Quellenbereich.
+    pub fn text(&self) -> String {
+        match self {
+            Rohstand::Verwendet { pfad, quelle, weg, weitergeleitet, ergaenzt } => {
+                let wie = match (weg, weitergeleitet) {
+                    (super::rohlabels::Weg::Diagnosebericht, false) => crate::tr!("laut Diagnosebericht"),
+                    (super::rohlabels::Weg::Diagnosebericht, true) => crate::tr!("laut Diagnosebericht, weitergeleitet"),
+                    (super::rohlabels::Weg::Dateiname, false) => crate::tr!("nach Dateiname"),
+                    (super::rohlabels::Weg::Dateiname, true) => crate::tr!("nach Dateiname, weitergeleitet"),
+                };
+                crate::tr!("VCDS-Rohlabel {p} ({w}, „{q}“): {n} fehlende Namen ergänzt", p = pfad, w = wie, q = quelle, n = ergaenzt)
+            }
+            Rohstand::Offen(g) => crate::tr!("VCDS-Rohlabels nicht verwendet: {g}", g = g),
+        }
+    }
 }
 
 impl Anzeigenamen {
@@ -233,7 +274,57 @@ impl Db {
     /// Anzeigenamen für das Gerät mit `teilenummer` an `adresse` (siehe Modulbeschreibung).
     /// `verbau`: Umsetzungen (TP-2.0-Kanal, Diagnoseadresse) aus der Verbauliste, falls bekannt.
     pub fn anzeigenamen(&self, teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)]) -> Result<Anzeigenamen> {
-        self.anzeigenamen_an(teilenummer, &adresse.diagnoseadressen(verbau))
+        self.anzeigenamen_mit(teilenummer, adresse, verbau, None)
+    }
+
+    /// Wie [`Db::anzeigenamen`], dazu die vom Steuergerät gelesene Motorkennung
+    /// (nur für die Wahl der VCDS-Rohlabels, z. B. „…-CAX.clb“).
+    pub fn anzeigenamen_mit(&self, teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)], motor: Option<&str>) -> Result<Anzeigenamen> {
+        let adressen = adresse.diagnoseadressen(verbau);
+        let mut a = self.anzeigenamen_an(teilenummer, &adressen)?;
+        self.rohlabels_ergaenzen(&mut a, &adressen, motor)?;
+        Ok(a)
+    }
+
+    /// Fehlende Namen aus den VCDS-Rohlabels ergänzen (nie vorhandene ersetzen).
+    fn rohlabels_ergaenzen(&self, a: &mut Anzeigenamen, adressen: &[u16], motor: Option<&str>) -> Result<()> {
+        use super::rohlabels::Rohtreffer;
+        a.rohlabel = match self.rohlabels(&a.teilenummer, adressen, motor)? {
+            Rohtreffer::Keiner => None,
+            Rohtreffer::Offen(g) => Some(Rohstand::Offen(g)),
+            Rohtreffer::Eindeutig { pfad, quelle_id, weg, weitergeleitet, namen, .. } => {
+                let quelle = self.rohlabel_quelle(quelle_id);
+                let eintrag = |name: String| Eintrag { name, quelle: quelle.clone(), herkunft: crate::tr!("Rohlabel {a}", a = &pfad), andere: Vec::new() };
+                let mut ergaenzt = 0;
+                for (k, n) in namen.kanaele {
+                    if let std::collections::btree_map::Entry::Vacant(e) = a.kanaele.entry(k) {
+                        e.insert(eintrag(n));
+                        ergaenzt += 1;
+                    }
+                }
+                for (k, n) in namen.codierung {
+                    if let std::collections::btree_map::Entry::Vacant(e) = a.codierung.entry(k) {
+                        e.insert(eintrag(n));
+                        ergaenzt += 1;
+                    }
+                }
+                for (k, n) in namen.felder {
+                    if let std::collections::btree_map::Entry::Vacant(e) = a.felder.entry(k) {
+                        e.insert(eintrag(n));
+                        ergaenzt += 1;
+                    }
+                }
+                if ergaenzt > 0 && a.adresse.is_none() {
+                    // die Zuordnung galt für die (einzige) Diagnoseadresse des Geräts
+                    a.adresse = match adressen {
+                        [x] => Some(*x),
+                        _ => None,
+                    };
+                }
+                (ergaenzt > 0).then_some(Rohstand::Verwendet { pfad, quelle, weg, weitergeleitet, ergaenzt })
+            }
+        };
+        Ok(())
     }
 
     /// Anzeigenamen je Diagnoseadresse, an der die Teilenummer genau steht (für die
@@ -441,10 +532,16 @@ impl Db {
                 if let Some(a) = adresse {
                     z.push(crate::tr!("  Keine Namen für Adresse {a} (Teilenummer und Adresse müssen genau passen).", a = format!("{a:02X}")));
                 }
+                if let Some(r) = &n.rohlabel {
+                    z.push(format!("  {}", r.text()));
+                }
                 continue;
             }
-            let wo = n.adresse.map(|a| format!("{a:02X}")).unwrap_or_else(|| "–".into());
+            let wo = n.adresse.or(adresse).map(|a| format!("{a:02X}")).unwrap_or_else(|| "–".into());
             z.push(crate::tr!("  Namen für {t} an Adresse {a}:", t = n.teilenummer, a = wo));
+            if let Some(r) = &n.rohlabel {
+                z.push(format!("    {}", r.text()));
+            }
             let mut zeile = |was: String, e: &Eintrag| {
                 z.push(format!("    {was}: {}   [{}]", e.name, e.herkunft_text()));
                 z.extend(e.andere_text().into_iter().map(|t| format!("      ⚠ {t}")));
@@ -489,11 +586,16 @@ impl Db {
 /// Anzeigenamen aus der Nutzer-Datenbank (nur lesen, eigene Verbindung — darf
 /// auch aus Hintergrund-Arbeiten aufgerufen werden). Leer ohne Datenbank.
 pub fn falls_vorhanden(teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)]) -> Anzeigenamen {
+    falls_vorhanden_mit(teilenummer, adresse, verbau, None)
+}
+
+/// Wie [`falls_vorhanden`], mit vom Steuergerät gelesener Motorkennung (für die Rohlabels).
+pub fn falls_vorhanden_mit(teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)], motor: Option<&str>) -> Anzeigenamen {
     let p = super::standard_pfad();
     if !p.exists() {
         return Anzeigenamen { teilenummer: norm(teilenummer), ..Default::default() };
     }
-    Db::nur_lesen(&p).and_then(|d| d.anzeigenamen(teilenummer, adresse, verbau)).unwrap_or_default()
+    Db::nur_lesen(&p).and_then(|d| d.anzeigenamen_mit(teilenummer, adresse, verbau, motor)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -504,11 +606,17 @@ mod tests {
 
     /// Synthetisches Paket: ein Steuergerät mit Kanal 23, Codier-Bit 0.1 und Feld 002.1.
     fn paket(quelle: &str, adresse: u16, teil: &str, name: &str) -> Datenpaket {
+        paket_mit(quelle, adresse, teil, name, &format!("{teil}.lbl"), "nur_lokal = true")
+    }
+
+    /// Wie [`paket`], mit belegter Labeldatei (leer: keine belegt) und eigenen Quellangaben.
+    fn paket_mit(quelle: &str, adresse: u16, teil: &str, name: &str, labeldatei: &str, quellzeilen: &str) -> Datenpaket {
+        let datei = format!(", labeldatei = \"{labeldatei}\"");
         Datenpaket::aus_text(
             &format!(
-                "[quelle]\nname = \"{quelle}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = {adresse}\nname = \"SG\"\nteilenummer = \"{teil}\"\n\
+                "[quelle]\nname = \"{quelle}\"\n{quellzeilen}\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = {adresse}\nname = \"SG\"\nteilenummer = \"{teil}\"\n\
                  anpassung = [{{ kanal = 23, name = \"Kanal {name}\" }}]\ncodierung = [{{ byte = 0, bit = 1, name = \"Bit {name}\" }}]\n\
-                 [hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"Feld {name}\", labeldatei = \"{teil}.lbl\" }}]\n"
+                 [hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{{ block = 2, feld = 1, name = \"Feld {name}\"{datei} }}]\n"
             ),
             false,
         )
@@ -620,5 +728,154 @@ mod tests {
         let e = &db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap().felder[&(2, 1)];
         assert_eq!(e.name, "Feld neu");
         assert_eq!(e.andere.len(), 1, "„Feld neu“ aus zwei Quellen zählt einmal: {:?}", e.andere);
+    }
+
+    // ---- VCDS-Rohlabels (synthetischer Katalog, temporäre Datenbank) ----
+
+    use crate::db::rohlabels::Weg;
+    use crate::db::textkatalog::{KatalogQuelle, QuellDatei, Textkatalog};
+
+    fn katalog(name: &str, dateien: &[(&str, &[&str])]) -> Textkatalog {
+        Textkatalog {
+            quelle: KatalogQuelle { name: name.into(), version: "1".into(), ..Default::default() },
+            quelle_datei: dateien.iter().map(|(d, z)| QuellDatei { datei: d.to_string(), kategorie: "Labeltext".into(), zeilen: z.iter().map(|s| s.to_string()).collect() }).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Datenbank als Datei (wie im Programm: der Rohlabel-Index wird zwischengespeichert).
+    fn datei_db(name: &str) -> (Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ecuwb-an-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (Db::oeffnen(&dir.join("t.sqlite")).unwrap(), dir)
+    }
+
+    const ROH: &[&str] = &["002,0,Synthetische Gruppe", "002,1,Roh Feld 1", "002,2,Roh Feld 2", "A023,0,Roh Kanal 23", "A024,0,Roh Kanal 24", "LC,00,1,Roh Bit 1", "LC,00,2,Roh Bit 2"];
+
+    fn name<K: Ord>(m: &BTreeMap<K, Eintrag>, k: K) -> Option<&str> {
+        m.get(&k).map(|e| e.name.as_str())
+    }
+
+    fn verwendet(a: &Anzeigenamen) -> Option<(&str, Weg, usize)> {
+        match &a.rohlabel {
+            Some(Rohstand::Verwendet { pfad, weg, ergaenzt, .. }) => Some((pfad.as_str(), *weg, *ergaenzt)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn rohlabels_ergaenzen_nur_fehlende_namen() {
+        let (db, dir) = datei_db("prio");
+        db.textkatalog_importieren(&katalog(
+            "Syn-Katalog",
+            &[
+                ("Labels/9Z9-937-08x-09.clb", ROH),
+                ("Labels/9Z9-937-087.clb", &["002,2,Falsche Datei"]),
+                ("Labels/DRV/9Z9-937-087.clb", &["002,2,Belegte Datei"]),
+            ],
+        ))
+        .unwrap();
+        // unbeschriftetes Gerät, genaue Zuordnung: Feld, Kanal und Codier-Bit aus dem Rohlabel
+        let a = db.anzeigenamen("9Z9 937 085 E", Geraeteadresse::Diagnose(0x09), &[]).unwrap();
+        assert_eq!((name(&a.felder, (2, 1)), name(&a.kanaele, 23), name(&a.codierung, (0, Some(1)))), (Some("Roh Feld 1"), Some("Roh Kanal 23"), Some("Roh Bit 1")));
+        assert_eq!(verwendet(&a), Some(("Labels/9Z9-937-08x-09.clb", Weg::Dateiname, 6)));
+        assert_eq!(a.adresse, Some(0x09));
+        assert!(!a.felder.contains_key(&(2, 0)), "Blocküberschrift ist kein Feldname");
+        assert_eq!(a.felder[&(2, 1)].herkunft_text(), "aus Syn-Katalog (Rohlabel Labels/9Z9-937-08x-09.clb)");
+        assert!(a.rohlabel.as_ref().unwrap().text().contains("6 fehlende Namen ergänzt"));
+        // belegte TP-2.0-Umsetzung 0x20 → 0x09 passt, eine andere Adresse nicht
+        assert_eq!(verwendet(&db.anzeigenamen("9Z9937085E", Geraeteadresse::Tp20(0x20), &[]).unwrap()).map(|v| v.2), Some(6));
+        let b = db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x46), &[]).unwrap();
+        assert!(b.ist_leer() && b.rohlabel.is_none(), "{b:?}");
+        let z = db.teileansicht("9Z9937085E", Some(0x09)).unwrap().join("\n");
+        assert!(z.contains("VCDS-Rohlabel Labels/9Z9-937-08x-09.clb (nach Dateiname"), "{z}");
+
+        // strukturierte Daten gehen vor, das Rohlabel füllt nur Lücken
+        db.paket_importieren(&paket_mit("Struktur", 0x09, "9Z9937085E", "A", "", "nur_lokal = true"), QuellArt::User).unwrap();
+        let a = db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x09), &[]).unwrap();
+        assert_eq!((name(&a.felder, (2, 1)), name(&a.felder, (2, 2))), (Some("Feld A"), Some("Roh Feld 2")));
+        assert_eq!((name(&a.kanaele, 23), name(&a.kanaele, 24)), (Some("Kanal A"), Some("Roh Kanal 24")));
+        assert_eq!((name(&a.codierung, (0, Some(1))), name(&a.codierung, (0, Some(2)))), (Some("Bit A"), Some("Roh Bit 2")));
+        assert!(a.felder[&(2, 1)].andere.is_empty(), "ein Rohlabel ist kein Widerspruch zu strukturierten Daten");
+        assert_eq!(verwendet(&a).map(|v| v.2), Some(3));
+        // eigene Labels gehen auch vor
+        let lf = crate::labels::LabelFile::parse("[ecu]\naddress = 0x09\nname = \"BCM\"\npart = \"9Z9937085E\"\n[[adaptation]]\nchannel = 24\nname = \"Mein Kanal\"\n").unwrap();
+        db.label_speichern(None, &lf).unwrap();
+        let a = db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x09), &[]).unwrap();
+        assert_eq!((name(&a.kanaele, 24), verwendet(&a).map(|v| v.2)), (Some("Mein Kanal"), Some(2)));
+
+        // belegte Zuordnung (Diagnosebericht) vor gleichnamiger Datei an anderem Ort
+        db.paket_importieren(&paket_mit("Bericht", 0x09, "9Z9937087", "B", "DRV/9Z9-937-087.clb", "nur_lokal = true"), QuellArt::User).unwrap();
+        let a = db.anzeigenamen("9Z9937087", Geraeteadresse::Diagnose(0x09), &[]).unwrap();
+        assert_eq!((name(&a.felder, (2, 1)), name(&a.felder, (2, 2))), (Some("Feld B"), Some("Belegte Datei")));
+        assert_eq!(verwendet(&a), Some(("Labels/DRV/9Z9-937-087.clb", Weg::Diagnosebericht, 1)));
+        // ohne Beleg: zwei gleichnamige Dateien mit verschiedenem Inhalt → keine Namen, ein Hinweis
+        let a = db.anzeigenamen("9Z9937087", Geraeteadresse::Diagnose(0x46), &[]).unwrap();
+        assert!(a.ist_leer() && matches!(a.rohlabel, Some(Rohstand::Offen(_))), "{a:?}");
+        // andere Abnehmer behalten ihre Trefferlogik: der Teile-Lookup kennt keine Rohlabels
+        assert!(db.wissen_zur_teilenummer_an("9Z9937085E", Some(0x09)).unwrap().is_some_and(|w| w.kanal(24).is_some_and(|n| !n.starts_with("Roh"))));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn geraetewechsel_und_katalogersetzung_in_einer_sitzung() {
+        let (db, dir) = datei_db("wechsel");
+        let dateien = |x: &'static str| -> Vec<(&'static str, Vec<String>)> {
+            vec![("Labels/9Z9-937-08x-09.clb", vec![format!("002,1,Feld {x}")]), ("Labels/9Z9-907-111.lbl", vec![format!("002,1,Gerät 2 {x}")])]
+        };
+        let laden = |x: &'static str| {
+            let d = dateien(x);
+            let v: Vec<(&str, Vec<&str>)> = d.iter().map(|(p, z)| (*p, z.iter().map(String::as_str).collect())).collect();
+            let r: Vec<(&str, &[&str])> = v.iter().map(|(p, z)| (*p, z.as_slice())).collect();
+            db.textkatalog_importieren(&katalog("Syn-Katalog", &r)).unwrap()
+        };
+        let feld = |teil: &str, adr: u16| db.anzeigenamen(teil, Geraeteadresse::Diagnose(adr), &[]).unwrap().felder.get(&(2, 1)).map(|e| e.name.clone());
+        let e1 = laden("A");
+        // Gerätewechsel: jedes Gerät bekommt seine Datei, nichts bleibt hängen
+        assert_eq!(feld("9Z9937085E", 0x09).as_deref(), Some("Feld A"));
+        assert_eq!(feld("9Z9907111", 0x01).as_deref(), Some("Gerät 2 A"));
+        assert_eq!(feld("9Z9937085E", 0x46), None);
+        assert_eq!(feld("9Z9937085E", 0x09).as_deref(), Some("Feld A"));
+        // Anzeige (Messwert-Texte): anderes Gerät an derselben Adresse → Hinweis weg
+        let mut t = crate::messwerttexte::Texte::default();
+        t.namen_setzen(0x20, &db.anzeigenamen("9Z9937085E", Geraeteadresse::Tp20(0x20), &[]).unwrap(), None);
+        assert!(t.rohlabel(0x20).is_some_and(|s| s.contains("9Z9-937-08x-09")) && t.db_name(0x20, 2, 1) == Some("Feld A"));
+        t.namen_setzen(0x20, &db.anzeigenamen("9Z9999999", Geraeteadresse::Tp20(0x20), &[]).unwrap(), None);
+        assert_eq!((t.rohlabel(0x20), t.db_name(0x20, 2, 1)), (None, None));
+        // Katalog durch einen gleich großen ersetzen (gleiche Nummern, gleiche Sekunde): neuer Inhalt sofort
+        let e2 = laden("B");
+        assert_eq!((e1.quelle_id, e1.katalog_labelzeilen), (e2.quelle_id, e2.katalog_labelzeilen), "Quellnummer wird wieder vergeben");
+        assert_eq!(feld("9Z9937085E", 0x09).as_deref(), Some("Feld B"));
+        assert_eq!(feld("9Z9907111", 0x01).as_deref(), Some("Gerät 2 B"));
+        // Katalog entfernt: keine Namen und kein Hinweis mehr
+        assert!(db.quelle_entfernen(e2.quelle_id).unwrap());
+        let a = db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x09), &[]).unwrap();
+        assert!(a.ist_leer() && a.rohlabel.is_none(), "{a:?}");
+        // und nichts davon steht dauerhaft in der Datenbank
+        let n: i64 = db.con.query_row("SELECT (SELECT count(*) FROM measurement) + (SELECT count(*) FROM adaptation) + (SELECT count(*) FROM coding_item)", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rohlabels_nicht_in_export_und_schnittstelle() {
+        let db = Db::im_speicher().unwrap();
+        db.textkatalog_importieren(&katalog("Syn-Katalog", &[("Labels/9Z9-937-08x-09.clb", ROH)])).unwrap();
+        db.paket_importieren(&paket_mit("Offen", 0x09, "9Z9937085E", "A", "", "lizenz = \"CC0-1.0\""), QuellArt::Community).unwrap();
+        assert_eq!(verwendet(&db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x09), &[]).unwrap()).map(|v| v.2), Some(3));
+        let (p, _) = db.paket_exportieren("Export", "CC0-1.0").unwrap();
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("Feld A") && !text.contains("Roh ") && !text.contains("Syn-Katalog"), "{text}");
+        let ecu: i64 = db.con.query_row("SELECT id FROM ecu", [], |r| r.get(0)).unwrap();
+        let hersteller: i64 = db.con.query_row("SELECT manufacturer_id FROM ecu", [], |r| r.get(0)).unwrap();
+        for pfad in ["/api/v1/status".to_string(), "/api/v1/quellen".into(), "/api/v1/hersteller".into(), format!("/api/v1/hersteller/{hersteller}/steuergeraete"), format!("/api/v1/steuergeraete/{ecu}")] {
+            let (code, v) = crate::db::api::antworten(&db, "GET", &pfad);
+            let t = v.to_string();
+            assert!(code == 200 && !t.contains("Roh ") && !t.contains("Syn-Katalog"), "{pfad}: {t}");
+        }
+        let (_, v) = crate::db::api::antworten(&db, "GET", &format!("/api/v1/steuergeraete/{ecu}"));
+        assert!(v.to_string().contains("Kanal A"), "{v}");
     }
 }

@@ -43,6 +43,18 @@ use std::path::Path;
 /// Tabellen der obersten Ebene, an denen ein Textkatalog erkannt wird.
 pub const TABELLEN: &[&str] = &["code_drv", "rod_textkatalog", "rod_einheiten", "quelle_datei"];
 
+/// Interner Schlüssel in `text_catalog_info`: einmaliger Stempel je Import. Quell-
+/// und Zeilennummern können nach dem Ersetzen wieder dieselben sein; der Stempel
+/// macht jeden Import für zwischengespeicherte Auswertungen (Rohlabel-Index)
+/// unterscheidbar. Wird in [`Db::katalog_info`] nicht gezeigt.
+pub(crate) const STEMPEL: &str = "~importstempel";
+
+fn neuer_stempel() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{t:x}-{:x}-{:x}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Textkatalog {
@@ -235,6 +247,7 @@ impl Db {
             if !k.quelle.sprache.trim().is_empty() {
                 info.execute(params![q, "sprache", k.quelle.sprache.trim()])?;
             }
+            info.execute(params![q, STEMPEL, neuer_stempel()])?;
             let mut ein = tx.prepare(
                 "INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -285,8 +298,8 @@ impl Db {
 
     /// Angaben zum Umfang einer Katalogquelle (Schlüssel → Text).
     pub fn katalog_info(&self, quelle: i64) -> Result<Vec<(String, String)>> {
-        let mut st = self.con.prepare("SELECT key, value FROM text_catalog_info WHERE source_id = ?1 ORDER BY key")?;
-        let v = st.query_map([quelle], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = self.con.prepare("SELECT key, value FROM text_catalog_info WHERE source_id = ?1 AND key <> ?2 ORDER BY key")?;
+        let v = st.query_map(params![quelle, STEMPEL], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
