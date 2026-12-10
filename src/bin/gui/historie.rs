@@ -51,6 +51,15 @@ impl App {
         });
     }
 
+    /// Datenabdeckung zum Scan Nummer `b` bestimmen (einmal je Scan, zwischengespeichert).
+    pub(super) fn hist_datenabdeckung_fuer(&mut self, b: usize) {
+        let Some((pfad, r)) = self.hist_scans.get(b) else { return };
+        if self.hist_datenabdeckung.as_ref().map(|(p, _)| p) != Some(pfad) {
+            let a = ecu_werkbank::db::eigen::mit_db(|d| d.datenabdeckung(r)).map_err(|e| format!("{e:#}"));
+            self.hist_datenabdeckung = Some((pfad.clone(), a));
+        }
+    }
+
     pub(super) fn ui_historie(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::history;
         self.ui_anonym(&ui.ctx().clone());
@@ -205,6 +214,39 @@ impl App {
                 let (pfad, r) = (pfad.clone(), r.clone());
                 self.hist_nachholen(pfad, r);
             }
+            // eigener Befund: welche Namen die Datenbank für die identifizierten Geräte kennt
+            let offen = egui::CollapsingHeader::new(tr!("📚 Datenabdeckung: Namen aus der Datenbank je Steuergerät"))
+                .id_source("hist_datenabdeckung")
+                .show(ui, |ui| {
+                    self.hist_datenabdeckung_fuer(b);
+                    match &self.hist_datenabdeckung {
+                        Some((_, Ok(a))) => {
+                            use ecu_werkbank::db::datenabdeckung::Stand;
+                            ui.label(a.kurz());
+                            ui.weak(tr!("Messwertfelder, Anpassungskanäle und Codierbeschreibungen mit ihrer Quelle — unabhängig davon, welche Steuergeräte geantwortet haben (Scan-Abdeckung oben)."));
+                            for g in &a.geraete {
+                                let farbe = match g.stand {
+                                    Stand::Vorhanden => stufe_color(Stufe::Gut),
+                                    Stand::Teilweise | Stand::Keine => ui.visuals().text_color(),
+                                    Stand::Mehrdeutig | Stand::Unbekannt => stufe_color(Stufe::Hinweis),
+                                };
+                                let z = g.zeilen();
+                                ui.colored_label(farbe, &z[0]);
+                                for zeile in &z[1..] {
+                                    ui.add(egui::Label::new(egui::RichText::new(zeile).monospace().weak()).wrap());
+                                }
+                            }
+                        }
+                        Some((_, Err(e))) => {
+                            ui.colored_label(stufe_color(Stufe::Hinweis), e);
+                        }
+                        None => {}
+                    }
+                });
+            if offen.fully_closed() {
+                // beim nächsten Öffnen neu bestimmen (Datenbank kann sich geändert haben)
+                self.hist_datenabdeckung = None;
+            }
         }
         let (Some(a), Some(b)) = (self.hist_a, self.hist_b) else { return };
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
@@ -337,5 +379,52 @@ impl App {
         if !offen {
             self.anonym = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hintergrund::tests::testumgebung;
+    use ecu_werkbank::db::eigen::mit_db;
+    use ecu_werkbank::report::{ModuleReport, ScanReport};
+
+    /// Datenabdeckung in der Historie: zum gewählten Scan, mit Quelle; eigener Befund
+    /// neben der Scan-Abdeckung; ein Bild der Seite läuft durch.
+    #[test]
+    fn datenabdeckung_in_der_historie() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-abdeckung-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let paket = ecu_werkbank::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x09\nname = \"Bordnetz\"\nteilenummer = \"9Z9937085E\"\nanpassung = [{ kanal = 3, name = \"Kanal Syn\" }]\n",
+            false,
+        )
+        .unwrap();
+        mit_db(|d| d.paket_importieren(&paket, ecu_werkbank::db::QuellArt::User).map(|_| ())).unwrap();
+        let v = ecu_werkbank::vehicle::create("T-ABD 1", "", "Demo").unwrap();
+        let m = |adr: u16, ident: &str| ModuleReport { protocol: "TP 2.0".into(), address: Some(adr), name: "SG".into(), can: String::new(), ident: vec![ident.into()], vin: None, dtcs: Some(Vec::new()) };
+        let mut r = ScanReport { created: "10.12.2026 12:00".into(), timestamp: 1, modules: vec![m(0x20, "9Z9937085E  0010"), m(0x01, "Motor")], ..Default::default() };
+        r.vehicle = v.key.clone();
+        ecu_werkbank::history::save(&r).unwrap();
+        let mut app = App::new();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.hist_refresh();
+        let b = app.hist_b.expect("ein Scan");
+        app.hist_datenabdeckung_fuer(b);
+        let a = match &app.hist_datenabdeckung {
+            Some((_, Ok(a))) => a.clone(),
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(a.geraete.len(), 2);
+        assert!(a.geraete[0].zeilen().iter().any(|z| z.contains("Syn-Paket 1")), "{:?}", a.geraete[0].zeilen());
+        assert_eq!(a.geraete[1].stand, ecu_werkbank::db::datenabdeckung::Stand::Unbekannt);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_historie(ui));
+        });
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 }

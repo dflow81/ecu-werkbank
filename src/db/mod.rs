@@ -15,7 +15,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 pub mod anzeigenamen;
+pub mod datenabdeckung;
+pub mod labelwahl;
 pub mod protokoll;
+pub mod umzug;
 pub mod rohlabels;
 pub mod api;
 pub mod diagnosedaten;
@@ -280,6 +283,18 @@ impl Db {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Nur für Tests: Datenbank-Datei mit dem Schema eines älteren Programmstands
+    /// (Migrationen 1 bis `version`), ohne weitere Migration.
+    #[cfg(test)]
+    pub(crate) fn alte_datei(pfad: &std::path::Path, version: usize) -> Result<rusqlite::Connection> {
+        let con = rusqlite::Connection::open(pfad)?;
+        for (i, sql) in MIGRATIONEN.iter().take(version).enumerate() {
+            con.execute_batch(sql)?;
+            con.pragma_update(None, "user_version", i as u32 + 1)?;
+        }
+        Ok(con)
     }
 
     /// Wie lange auf eine gesperrte Datenbank gewartet wird (andere Verbindung schreibt gerade).

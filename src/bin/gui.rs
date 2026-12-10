@@ -556,6 +556,8 @@ struct App {
     ds_job: Option<mpsc::Receiver<Result<(PathBuf, usize), String>>>,
     /// Sicherung ansehen: laufendes Lesen und Ergebnis (ZIP, Inhalt)
     ds_inhalt_job: Option<mpsc::Receiver<Result<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt), String>>>,
+    /// Übernahme einer einzelnen Diagnosequelle aus einer Sicherung (Umzug)
+    ds_quelle_job: Option<mpsc::Receiver<Result<ecu_werkbank::db::umzug::Uebernommen, String>>>,
     ds_inhalt: Option<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt)>,
     ds_geprueft: bool,
     /// Fehlertext-Gerüst: laufende Abfrage, Fortschritt, Ergebnis, Eingaben je Code
@@ -793,6 +795,8 @@ struct App {
     // Historie: Reparatur-Notiz des gewählten Scans
     hist_note: String,
     hist_note_for: Option<usize>,
+    /// Datenabdeckung (Namen aus der Datenbank) zum Scan mit diesem Pfad, zwischengespeichert
+    hist_datenabdeckung: Option<(PathBuf, Result<ecu_werkbank::db::datenabdeckung::Datenabdeckung, String>)>,
 
     // Wartung (Fahrzeuge-Reiter)
     wt_new_name: String,

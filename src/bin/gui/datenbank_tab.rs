@@ -85,6 +85,10 @@ pub(super) struct DatenbankSeite {
     teil_suche: String,
     teil_adresse: String,
     teil_ergebnis: Vec<String>,
+    /// Motorkennung für die Labelzuordnung (optional)
+    teil_motor: String,
+    /// VCDS-Labelzuordnung zur nachgeschlagenen Teilenummer und Adresse
+    teil_zuordnung: Option<db::labelwahl::Labelzuordnung>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
     katalog_suche: String,
@@ -118,6 +122,8 @@ impl Default for DatenbankSeite {
             teil_suche: String::new(),
             teil_adresse: String::new(),
             teil_ergebnis: Vec::new(),
+            teil_motor: String::new(),
+            teil_zuordnung: None,
             fehler_suche: String::new(),
             fehler_ergebnis: Vec::new(),
             katalog_suche: String::new(),
@@ -405,15 +411,13 @@ impl App {
             let r = ui.add(egui::TextEdit::singleline(&mut self.dbs.teil_suche).desired_width(140.0).hint_text("5K0937086"));
             ui.label(tr!("Adresse:"));
             let r2 = ui.add(egui::TextEdit::singleline(&mut self.dbs.teil_adresse).desired_width(36.0).hint_text("09")).on_hover_text(tr!("Diagnoseadresse (hex), optional. Namen von Kanälen, Codier-Bits und Messwertfeldern gelten nur bei genau gleicher Teilenummer und Adresse; ohne Adresse je Adresse getrennt."));
-            let enter = (r.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.label(tr!("Motorkennung:"));
+            let r3 = ui
+                .add(egui::TextEdit::singleline(&mut self.dbs.teil_motor).desired_width(44.0).hint_text("CAXA"))
+                .on_hover_text(tr!("Optional, nur für die VCDS-Labelzuordnung: Dateien wie „…-CAX.clb“ gelten nur bei dieser Motorkennung; eine Bestätigung mit Motorkennung gilt nur für sie."));
+            let enter = (r.lost_focus() || r2.lost_focus() || r3.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tr!("Nachschlagen")).clicked() || enter {
-                let t = self.dbs.teil_suche.clone();
-                let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
-                self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
-                    (true, _) => mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]),
-                    (false, Ok(a)) => mit_db(|d| d.teileansicht(&t, Some(a))).unwrap_or_else(|e| vec![format!("{e:#}")]),
-                    (false, Err(_)) => vec![tr!("Adresse hexadezimal angeben, z. B. 17.")],
-                };
+                self.teil_nachschlagen();
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -476,6 +480,7 @@ impl App {
                     ui.monospace(z);
                 }
             });
+            self.ui_labelzuordnung(ui);
         }
         for z in &self.dbs.meldungen {
             ui.monospace(z);
@@ -699,6 +704,72 @@ fn hex_opt(s: &str) -> Result<Option<u16>, ()> {
 
 impl App {
     /// Abschnitt „Eigene Texte“: alles, was du selbst benannt hast, an einer Stelle.
+    /// Teileansicht und (mit Adresse) die VCDS-Labelzuordnung neu bestimmen.
+    pub(super) fn teil_nachschlagen(&mut self) {
+        let t = self.dbs.teil_suche.clone();
+        let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
+        let motor = Some(self.dbs.teil_motor.trim().to_ascii_uppercase()).filter(|m| !m.is_empty());
+        self.dbs.teil_zuordnung = None;
+        self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
+            (true, _) => {
+                let mut z = mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]);
+                z.push(tr!("VCDS-Labelzuordnung: dazu eine Diagnoseadresse angeben."));
+                z
+            }
+            (false, Ok(a)) => {
+                self.dbs.teil_zuordnung = mit_db(|d| d.rohlabel_zuordnung(&t, &[a], motor.as_deref())).ok();
+                mit_db(|d| d.teileansicht(&t, Some(a))).unwrap_or_else(|e| vec![format!("{e:#}")])
+            }
+            (false, Err(_)) => vec![tr!("Adresse hexadezimal angeben, z. B. 17.")],
+        };
+    }
+
+    /// VCDS-Labelzuordnung: verwendete Datei, Quelle, Grund, Kandidaten zum Bestätigen.
+    fn ui_labelzuordnung(&mut self, ui: &mut egui::Ui) {
+        let Some(z) = self.dbs.teil_zuordnung.clone() else { return };
+        let Some(&adresse) = z.adressen.first() else { return };
+        let variante = z.motor.clone().unwrap_or_default();
+        let mut neu = false;
+        egui::CollapsingHeader::new(tr!("VCDS-Labelzuordnung ({a} an Adresse {b})", a = &z.teil, b = format!("{adresse:02X}"))).id_source("labelzuordnung").default_open(true).show(ui, |ui| {
+            for zeile in z.zeilen() {
+                ui.add(egui::Label::new(egui::RichText::new(zeile).monospace()).wrap());
+            }
+            for b in z.bestaetigungen.iter().filter(|b| b.adresse == adresse) {
+                if ui.small_button(tr!("Bestätigung aufheben ({a})", a = if b.variante.is_empty() { tr!("jede Motorkennung") } else { b.variante.clone() })).clicked() {
+                    self.status = match mit_db(|d| d.rohlabel_bestaetigung_aufheben(&z.teil, adresse, &b.variante)) {
+                        Ok(_) => tr!("Bestätigung aufgehoben."),
+                        Err(e) => format!("{e:#}"),
+                    };
+                    neu = true;
+                }
+            }
+            if z.kandidaten.is_empty() {
+                return;
+            }
+            ui.weak(tr!("Kandidaten im Katalog — eine Bestätigung gilt nur für diese Teilenummer (mit Index), diese Adresse und {a}. Eigene Labels und Datenpakete gehen weiter vor.", a = if variante.is_empty() { tr!("jede Motorkennung") } else { tr!("Motorkennung {a}", a = &variante) }));
+            egui::Grid::new("label_kandidaten").striped(true).show(ui, |ui| {
+                for k in &z.kandidaten {
+                    ui.label(if k.gewaehlt { "✔" } else { "" });
+                    ui.monospace(&k.pfad);
+                    ui.label(&k.quelle);
+                    ui.label(&k.merkmale);
+                    if ui.small_button(tr!("Bestätigen")).on_hover_text(tr!("Diese Datei ausdrücklich für Teilenummer, Adresse und Motorkennung verwenden. Wird die Datei ersetzt oder entfernt, wird die Wahl erneut geprüft.")).clicked() {
+                        self.status = match mit_db(|d| d.rohlabel_bestaetigen(&z.teil, adresse, &variante, k.quelle_id, &k.pfad)) {
+                            Ok(()) => tr!("Labeldatei {a} bestätigt.", a = &k.pfad),
+                            Err(e) => format!("{e:#}"),
+                        };
+                        neu = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if neu {
+            self.teil_nachschlagen();
+            self.reload_labels();
+        }
+    }
+
     fn ui_db_eigene_texte(&mut self, ui: &mut egui::Ui) {
         ui.strong(tr!("Eigene Texte"));
         ui.weak(tr!("Was du selbst benannt hast: Fehlertexte, Namen von Messwertblöcken, Codier-Bits und Kennungen. Gilt vor allen anderen Quellen."));
@@ -1266,6 +1337,44 @@ mod tests {
     use super::*;
     use crate::hintergrund::tests::testumgebung;
     use std::time::{Duration, Instant};
+
+    /// Labelzuordnung in der Datenbank-Ansicht: Grund ohne Treffer, Kandidat
+    /// bestätigen (wird verwendet, auch im Bild), aufheben.
+    #[test]
+    fn labelzuordnung_bestaetigen_in_der_oberflaeche() {
+        use ecu_werkbank::db::rohlabels::{Rohtreffer, Weg};
+        use ecu_werkbank::db::textkatalog::Textkatalog;
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-labelwahl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let k = Textkatalog::aus_text("[quelle]\nname = \"Syn-Katalog\"\n[[quelle_datei]]\ndatei = \"Labels/9Z9-937-081.clb\"\nzeilen = [\"001,1,Roh Feld\"]\n").unwrap();
+        mit_db(|d| d.textkatalog_importieren(&k).map(|_| ())).unwrap();
+        let mut app = App::new();
+        app.dbs.teil_suche = "9Z9 937 081 AC".into();
+        app.dbs.teil_adresse = "09".into();
+        app.teil_nachschlagen();
+        let z = app.dbs.teil_zuordnung.clone().expect("mit Adresse eine Zuordnung");
+        assert_eq!(z.treffer, Rohtreffer::Keiner);
+        assert!(z.zeilen()[0].contains("keine passt genau"), "{:?}", z.zeilen());
+        assert_eq!(z.kandidaten.len(), 1);
+        let ctx = egui::Context::default();
+        bild(&mut app, &ctx);
+        // Bestätigen (wie der Knopf)
+        mit_db(|d| d.rohlabel_bestaetigen(&z.teil, 0x09, "", z.kandidaten[0].quelle_id, &z.kandidaten[0].pfad)).unwrap();
+        app.teil_nachschlagen();
+        let z = app.dbs.teil_zuordnung.clone().unwrap();
+        assert!(matches!(z.treffer, Rohtreffer::Eindeutig { weg: Weg::Bestaetigt, .. }), "{z:?}");
+        assert!(app.dbs.teil_ergebnis.iter().any(|l| l.contains("Roh Feld")), "Teileansicht nutzt die Bestätigung: {:?}", app.dbs.teil_ergebnis);
+        bild(&mut app, &ctx);
+        // ohne Adresse: nur der Hinweis
+        app.dbs.teil_adresse.clear();
+        app.teil_nachschlagen();
+        assert!(app.dbs.teil_zuordnung.is_none() && app.dbs.teil_ergebnis.last().is_some_and(|l| l.contains("Diagnoseadresse angeben")));
+        assert!(mit_db(|d| d.rohlabel_bestaetigung_aufheben("9Z9937081AC", 0x09, "")).unwrap());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 
     /// Ein Bild der Seite „Fahrzeug-Datenbank“ wie in `update`; gibt die Dauer zurück.
     fn bild(app: &mut App, ctx: &egui::Context) -> Duration {

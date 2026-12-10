@@ -10,6 +10,9 @@
 //! gespeichert (keine eigene Datenquelle, nichts im Export oder in der API).
 //!
 //! **Zuordnung** (Teilenummer normalisiert, einschließlich Index):
+//! 0. *Bestätigt* — eine in der Datenbank-Ansicht ausdrücklich bestätigte Datei
+//!    ([`super::labelwahl`]) geht allem anderen vor. Hat sich ihr Inhalt geändert
+//!    oder fehlt sie, gibt es keinen Treffer, bis sie neu bestätigt wird.
 //! 1. *Belegt* — ein Diagnosebericht der Datenbank (`ecu_diagnostic_reference`,
 //!    Feld `labeldatei`) oder ein übernommenes Auto-Scan-Protokoll ([`super::protokoll`]) zu genau dieser Teilenummer und einer der möglichen
 //!    Diagnoseadressen nennt die Datei (ein Beleg ohne Adresse zählt nicht).
@@ -82,6 +85,8 @@ impl Rohnamen {
 pub enum Weg {
     Diagnosebericht,
     Dateiname,
+    /// vom Nutzer ausdrücklich bestätigt ([`super::labelwahl`])
+    Bestaetigt,
 }
 
 /// Ergebnis der Zuordnung.
@@ -288,7 +293,7 @@ impl Muster {
     }
 
     /// Passt die Grundnummer (`x` = genau eine Ziffer)?
-    fn grund_passt(&self, grund: &str) -> bool {
+    pub(super) fn grund_passt(&self, grund: &str) -> bool {
         grund.len() == 9 && self.grund.bytes().zip(grund.bytes()).all(|(m, g)| if m == b'X' { g.is_ascii_digit() } else { m == g })
     }
 
@@ -302,17 +307,17 @@ impl Muster {
 
 /// Dateinamensindex der Labelzeilen (je Datenbank und Katalogstand einmal gebaut).
 #[derive(Debug, Default)]
-struct Index {
+pub(super) struct Index {
     /// (Quelle, vollständiger Pfad)
-    dateien: Vec<(i64, String)>,
+    pub(super) dateien: Vec<(i64, String)>,
     /// Dateiname (groß) → Positionen in `dateien`
-    je_name: HashMap<String, Vec<usize>>,
+    pub(super) je_name: HashMap<String, Vec<usize>>,
     /// erkannte Dateinamensmuster: (Muster, Dateiname groß)
-    muster: Vec<(Muster, String)>,
-    quellen: HashMap<i64, String>,
+    pub(super) muster: Vec<(Muster, String)>,
+    pub(super) quellen: HashMap<i64, String>,
 }
 
-fn dateiname(pfad: &str) -> String {
+pub(super) fn dateiname(pfad: &str) -> String {
     pfad.rsplit(['/', '\\']).next().unwrap_or(pfad).to_ascii_uppercase()
 }
 
@@ -334,7 +339,7 @@ impl Db {
         Ok(format!("{}|{}|{}|{}", self.con.path().unwrap_or(""), q.unwrap_or_default(), st.unwrap_or_default(), max.unwrap_or(0)))
     }
 
-    fn label_index(&self) -> Result<Arc<Index>> {
+    pub(super) fn label_index(&self) -> Result<Arc<Index>> {
         let stand = self.katalog_stand()?;
         // Datenbanken im Speicher (Tests) haben keinen Pfad: nicht zwischenspeichern
         let merken = self.con.path().is_some_and(|p| !p.is_empty());
@@ -369,7 +374,7 @@ impl Db {
     }
 
     /// Zeilen einer Katalogdatei in Zeilenfolge.
-    fn label_zeilen(&self, quelle: i64, pfad: &str) -> Result<Vec<String>> {
+    pub(super) fn label_zeilen(&self, quelle: i64, pfad: &str) -> Result<Vec<String>> {
         let mut st = self.con.prepare_cached("SELECT text FROM text_catalog WHERE source_id = ?1 AND kind = 'LABEL' AND file = ?2 ORDER BY line_no, id")?;
         let v = st.query_map(params![quelle, pfad], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -381,7 +386,7 @@ impl Db {
     }
 
     /// Labeldateien, die ein Diagnosebericht zu genau dieser Teilenummer und Adresse nennt.
-    fn belegte_labeldateien(&self, teil: &str, adressen: &[u16]) -> Result<Vec<String>> {
+    pub(super) fn belegte_labeldateien(&self, teil: &str, adressen: &[u16]) -> Result<Vec<String>> {
         let mut st = self.con.prepare_cached("SELECT id, software_number, diagnostic_address FROM ecu WHERE software_number <> ''")?;
         let ecus: Vec<(i64, String, Option<u16>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut v: Vec<String> = Vec::new();
@@ -402,7 +407,7 @@ impl Db {
     }
 
     /// Dateien zu einem Verweis: vollständiger Pfad zuerst, sonst alle mit dieser Endung.
-    fn verweis_dateien(&self, ix: &Index, verweis: &str, neben: Option<&str>) -> Vec<usize> {
+    pub(super) fn verweis_dateien(&self, ix: &Index, verweis: &str, neben: Option<&str>) -> Vec<usize> {
         let v = verweis.replace('\\', "/");
         let genau: Vec<usize> = ix.dateien.iter().enumerate().filter(|(_, (_, p))| p.eq_ignore_ascii_case(&v)).map(|(i, _)| i).collect();
         if !genau.is_empty() {
@@ -426,7 +431,7 @@ impl Db {
     /// Eine Datei bis zum Ende ihrer Weiterleitungen auflösen. Relative Ziele gelten
     /// im Ordner der weiterleitenden Datei; trifft ein Ziel mehrere Dateien, müssen
     /// alle zum selben Inhalt führen. `Err(Grund)`: kein Treffer.
-    fn aufloesen(&self, ix: &Index, datei: usize, teil: &str, index: &str, besucht: &[String]) -> Result<std::result::Result<Aufgeloest, String>> {
+    pub(super) fn aufloesen(&self, ix: &Index, datei: usize, teil: &str, index: &str, besucht: &[String]) -> Result<std::result::Result<Aufgeloest, String>> {
         let (q, pfad) = &ix.dateien[datei];
         let klein = pfad.to_ascii_lowercase();
         if besucht.contains(&klein) || besucht.len() > 8 {
@@ -475,6 +480,10 @@ impl Db {
             return Ok(Rohtreffer::Keiner);
         }
         let (grund, index) = teil.split_at(9);
+        // 0. ausdrücklich bestätigt (geht allem anderen vor; ungültig = offen, kein Raten)
+        if let Some(t) = self.bestaetigt_treffer(&teil, index, adressen, motor)? {
+            return Ok(t);
+        }
         let ix = self.label_index()?;
         if ix.dateien.is_empty() {
             return Ok(Rohtreffer::Keiner);
@@ -567,10 +576,10 @@ impl Db {
 }
 
 /// Eine bis zum Ende aufgelöste Labeldatei.
-struct Aufgeloest {
-    datei: usize,
-    namen: Rohnamen,
-    weitergeleitet: bool,
+pub(super) struct Aufgeloest {
+    pub(super) datei: usize,
+    pub(super) namen: Rohnamen,
+    pub(super) weitergeleitet: bool,
     /// über eine Weiterleitung mit zutreffender Bedingung erreicht
     bedingt: bool,
 }
@@ -594,7 +603,7 @@ fn weiterleitung_gilt(bed: &[String], teil: &str, index: &str) -> Option<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::db::QuellArt;
 

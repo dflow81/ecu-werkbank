@@ -45,6 +45,22 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   vorübergehende Spiegelstörung ließ ihn scheitern).
 
 ### Neu
+- **Labelzuordnung in der Datenbank-Ansicht:** „🔎 Teilenummer“ mit Adresse (und optional
+  Motorkennung) zeigt die verwendete VCDS-Labeldatei mit Quelle und Weg oder den Grund, warum keine
+  bzw. keine eindeutige, dazu die Kandidaten aus dem Katalog. Ein Kandidat lässt sich ausdrücklich
+  für Teilenummer (mit Index), Adresse und Motorkennung bestätigen; die Wahl wird lokal gespeichert
+  (Pfad und Fingerabdruck des Inhalts) und bei jeder Zuordnung neu geprüft — ersetzte oder entfernte
+  Dateien ergeben „bitte neu bestätigen“ statt geratener Namen. Eigene Labels und Datenpakete gehen
+  weiter vor.
+- **Umzug: einzelne Diagnosequellen aus einer Sicherung.** Der Sicherungsbrowser zeigt je Quelle
+  der Datenbank-Kopie neu/gleich/Konflikt und „nur lokal“; übernommen wird nur die gewählte, mit
+  Herkunft, Lizenz und „nur lokal“ (Weitergaberegeln bleiben). Konflikte nur mit „ersetzen“ (Nummer
+  bleibt). Auch ältere Sicherungen. Kommandozeile: `datensicherung-zurueck <ZIP> --quelle <Nr>`.
+- **Datenabdeckung je Fahrzeug:** Historie → „📚 Datenabdeckung“ bzw. `datenabdeckung` zeigt für die
+  Steuergeräte des gespeicherten Scans Messwertfelder, UDS-Messwerte, Anpassungskanäle und
+  Codierbeschreibungen mit Quelle und Status; unbekannte Identität (keine Teilenummer/Adresse) und
+  mehrdeutige Zuordnungen werden benannt. Die Scan-Abdeckung (geantwortet/offen) bleibt ein eigener
+  Befund.
 - **VCDS-Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften
   jetzt Messwertfelder (Blockanzeige, Scope), Anpassungskanäle und Codier-Bits, wenn die Datei
   eindeutig zum Steuergerät gehört. Zuerst gilt die Datei, die ein Diagnosebericht für genau diese

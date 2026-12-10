@@ -846,6 +846,9 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Datenabdeckung: welche Messwertfelder, Anpassungskanäle und Codierbeschreibungen die
+    /// Datenbank für die Steuergeräte des letzten gespeicherten Scans kennt (mit Quelle) — braucht --fahrzeug
+    Datenabdeckung,
     /// Fehlerspeicher-Protokoll aller Steuergeräte als PDF (oder .txt)
     Report {
         /// Ausgabedatei; Endung .pdf → PDF, sonst Text (Standard: Fahrzeugordner/berichte)
@@ -944,6 +947,10 @@ enum Command {
         /// Mit --fahrzeug: nicht in die Daten hier, sondern als lesbare Dateien in diesen Ordner
         #[arg(long, requires = "fahrzeug")]
         ordner: Option<PathBuf>,
+        /// Nur diese Diagnosequelle aus der Datenbank-Kopie (Nummer aus datensicherung-inhalt);
+        /// mit --ueberschreiben wird eine gleiche Quelle hier ersetzt
+        #[arg(long, conflicts_with_all = ["fahrzeug", "ordner"])]
+        quelle: Option<i64>,
     },
     /// Inhalt einer Datensicherung ansehen (Fahrzeuge, Konflikte, Datenquellen) — ändert nichts
     DatensicherungInhalt {
@@ -1878,6 +1885,15 @@ fn main() -> Result<()> {
             report(&be, out.as_deref(), &note, &db, !no_tp20, !no_history, voll, cli.fahrzeug.as_deref())
         }
         Command::History => history(cli.fahrzeug.as_deref()),
+        Command::Datenabdeckung => {
+            let key = active_vehicle(cli.fahrzeug.as_deref())?.ok_or_else(|| anyhow::anyhow!(tr!("Bitte das Fahrzeug mit --fahrzeug angeben.")))?;
+            let (_, r) = ecu_werkbank::history::letzter(&key).ok_or_else(|| anyhow::anyhow!(tr!("Noch kein Scan für {a} gespeichert.", a = key)))?;
+            for z in ecu_werkbank::db::eigen::mit_db(|d| d.datenabdeckung(&r))?.zeilen() {
+                println!("{z}");
+            }
+            println!("{}", tr!("Scan-Abdeckung (geantwortet/offen): {a}", a = r.abdeckung_kurz()));
+            Ok(())
+        }
         Command::Fahrzeuge => fahrzeuge(),
         Command::Software => software(&be, &db, cli.fahrzeug.as_deref()),
         Command::Nachruestung { name, phase, notiz } => nachruestung(&be, &db, &name, &phase, &notiz, cli.fahrzeug.as_deref()),
@@ -2456,7 +2472,18 @@ fn main() -> Result<()> {
             println!("{}", tr!("Datensicherung: {a} Dateien gesichert in {b}", a = n, b = p.display()));
             Ok(())
         }
-        Command::DatensicherungZurueck { datei, ueberschreiben, fahrzeug: Some(key), ordner } => {
+        Command::DatensicherungZurueck { datei, ueberschreiben, quelle: Some(id), .. } => {
+            let u = ecu_werkbank::datensicherung::quelle_zurueckspielen(&datei, id, ueberschreiben)?;
+            println!(
+                "{}",
+                match &u.ersetzt {
+                    Some((_, vorher)) => tr!("Quelle „{a}“ ersetzt: {b} Einträge (vorher {c})", a = &u.name, b = u.eintraege, c = vorher),
+                    None => tr!("Quelle „{a}“ übernommen: {b} Einträge", a = &u.name, b = u.eintraege),
+                }
+            );
+            Ok(())
+        }
+        Command::DatensicherungZurueck { datei, ueberschreiben, fahrzeug: Some(key), ordner, .. } => {
             use ecu_werkbank::datensicherung::{fahrzeug_zurueckspielen, FahrzeugZiel};
             let ziel = match ordner {
                 Some(o) => FahrzeugZiel::Ordner(o),
@@ -2478,6 +2505,7 @@ fn main() -> Result<()> {
                 println!("{z}");
             }
             println!("{}", tr!("\nEinzelnes Fahrzeug: ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner> [--ordner <Ziel>]"));
+            println!("{}", tr!("Einzelne Diagnosequelle: ecu-werkbank datensicherung-zurueck <ZIP> --quelle <Nr> [--ueberschreiben = ersetzen]"));
             Ok(())
         }
         Command::FahrzeugImport { datei, ueberschreiben } => {

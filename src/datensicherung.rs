@@ -538,8 +538,9 @@ pub struct SicherungsInhalt {
     pub eigene_texte: usize,
     /// eigene Label-Dateien
     pub labels: usize,
-    /// Datenquellen in der Datenbank-Kopie (Name, Art, „nur lokal“); None = keine Kopie (ältere Version)
-    pub quellen: Option<Vec<(String, String, bool)>>,
+    /// Datenquellen in der Datenbank-Kopie, verglichen mit dem Bestand hier
+    /// (neu, gleich, Konflikt; „nur lokal“); None = keine Kopie (ältere Version)
+    pub quellen: Option<Vec<crate::db::umzug::FremdeQuelle>>,
     /// Würde die Datenbank-Kopie beim normalen Einspielen übernommen? (nur, wenn hier noch keine eigenen Daten sind)
     pub datenbank_wird_uebernommen: bool,
 }
@@ -573,8 +574,8 @@ impl SicherungsInhalt {
             None => z.push(tr!("Keine Kopie der Fahrzeug-Datenbank (ältere Sicherung).")),
             Some(q) => {
                 z.push(tr!("Fahrzeug-Datenbank: {a} Datenquelle(n)", a = q.len()));
-                for (name, art, lokal) in q {
-                    z.push(format!("  {name} ({art}){}", if *lokal { tr!(" — nur lokal, nicht weitergeben") } else { String::new() }));
+                for f in q {
+                    z.push(format!("  [{}] {} — {}", f.quelle.id, f.text(), f.zustand()));
                 }
                 z.push(if self.datenbank_wird_uebernommen {
                     tr!("  → wird beim Einspielen übernommen (hier gibt es noch keine eigenen Daten).")
@@ -679,11 +680,33 @@ pub fn inhalt(zip: &Path) -> Result<SicherungsInhalt> {
         let kopie = tmp.join(DATENBANK).join(DB_DATEI);
         if kopie.is_file() {
             let db = crate::db::Db::oeffnen(&kopie)?;
-            erg.quellen = Some(db.quellen()?.into_iter().map(|q| (q.name.clone(), q.art.text().to_string(), !q.ist_teilbar())).collect());
             let pfad = crate::db::standard_pfad();
+            // ohne Datenbank hier gegen eine leere vergleichen (nichts anlegen, nur ansehen)
+            erg.quellen = Some(if pfad.exists() { crate::db::eigen::mit_db(|hier| hier.fremde_quellen(&db))? } else { crate::db::Db::im_speicher()?.fremde_quellen(&db)? });
             erg.datenbank_wird_uebernommen = !pfad.exists() || !crate::db::eigen::mit_db(|db| db.hat_eigene_daten())?;
         }
         Ok(erg)
+    })
+}
+
+/// Nur eine Diagnosequelle aus der Datenbank-Kopie einer Sicherung übernehmen
+/// (Umzug auf einen neuen Rechner; siehe [`crate::db::umzug`]). `id` = Nummer der
+/// Quelle in der Sicherung (aus [`inhalt`]). Gibt es hier dieselbe Quelle, nur mit
+/// `ersetzen`. Herkunft, Lizenz und „nur lokal“ bleiben erhalten.
+pub fn quelle_zurueckspielen(zip: &Path, id: i64, ersetzen: bool) -> Result<crate::db::umzug::Uebernommen> {
+    entpackt(zip, |tmp, _| {
+        let kopie = tmp.join(DATENBANK).join(DB_DATEI);
+        if !kopie.is_file() {
+            bail!(tr!("Keine Kopie der Fahrzeug-Datenbank (ältere Sicherung)."));
+        }
+        kopie_pruefen(&kopie)?;
+        // ältere Sicherung: Kopie auf den aktuellen Stand bringen (nur im Hilfsordner)
+        drop(crate::db::Db::oeffnen(&kopie)?);
+        crate::db::eigen::mit_db(|d| {
+            let u = d.quelle_uebernehmen_aus(&kopie, id, ersetzen)?;
+            d.festschreiben()?;
+            Ok(u)
+        })
     })
 }
 
@@ -830,6 +853,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&wurzel);
     }
 
+    /// Umzug: einzelne Quelle aus einer älteren Sicherung (Datenbank-Kopie mit
+    /// Schema 8) übernehmen. Darin zwei gleichnamige Quellen (Textkatalog und ein
+    /// altes Datenpaket); hier schon ein Bestand mit einem gleichnamigen Paket.
+    #[test]
+    fn quelle_aus_alter_sicherung_uebernehmen() {
+        use crate::db::umzug::QuellStand;
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wurzel = std::env::temp_dir().join(format!("vag-ds-umzug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        let daten = wurzel.join("daten");
+        std::fs::create_dir_all(&daten).unwrap();
+        std::env::set_var("VAG_DATA_DIR", &daten);
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        // Sicherung eines älteren Programmstands
+        let q = wurzel.join("quelle");
+        let qdb = wurzel.join("quelle-db");
+        std::fs::create_dir_all(q.join("fahrzeuge/ALT")).unwrap();
+        std::fs::create_dir_all(&qdb).unwrap();
+        std::fs::write(q.join("fahrzeuge/ALT/fahrzeug.toml"), "kennzeichen = \"A 1\"\n").unwrap();
+        {
+            let con = crate::db::Db::alte_datei(&qdb.join(DB_DATEI), 8).unwrap();
+            con.execute_batch(
+                "INSERT INTO data_source (id, source_type, source_name, version, license, origin, imported_at, local_only) VALUES
+                   (5, 'USER', 'Werkstatt', '3', 'proprietär', 'VCDS-Installation', '2026-01-02 10:00', 1),
+                   (6, 'USER', 'Werkstatt', '1', 'CC0-1.0', 'eigene Messung', '2026-01-03 10:00', 0);
+                 INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
+                   VALUES (5, 'LABEL', 'Labels/9Z9-937-081.clb', 'Labeltext', '', '', 1, '001,1,Feld Umzug', '001,1,feld umzug');
+                 INSERT INTO manufacturer (id, name, created_at, updated_at) VALUES (7, 'Volkswagen', '2026-01-01', '2026-01-01');
+                 INSERT INTO ecu (id, manufacturer_id, ecu_name, software_number, diagnostic_address, source_id) VALUES (40, 7, 'Motor', '9Z9906021A', 1, 6);
+                 INSERT INTO dtc (ecu_id, dtc_code, title, source_id) VALUES (40, 'P0101', 'Luftmasse Sicherung', 6);
+                 INSERT INTO adaptation (ecu_id, channel, name, source_id) VALUES (40, 5, 'Leerlauf', 6);",
+            )
+            .unwrap();
+        }
+        let zip = wurzel.join("sicherung.zip");
+        crate::zip::zip_dirs(&[(q.as_path(), DATEN), (qdb.as_path(), DATENBANK)], &zip).unwrap();
+        // Bestand hier: gleichnamiges Datenpaket (Importart Paket)
+        let paket = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Werkstatt\"\nversion = \"9\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"9Z9906021B\"\nfehler = [{ code = \"P0101\", text = \"Luftmasse hier\" }]\n",
+            false,
+        )
+        .unwrap();
+        crate::db::eigen::mit_db(|d| d.paket_importieren(&paket, crate::db::QuellArt::User).map(|_| ())).unwrap();
+        let vorher = crate::db::eigen::mit_db(|d| d.quellen()).unwrap();
+
+        // ansehen: Textkatalog neu, altes Paket (Importart leer) trifft das Paket hier
+        let inh = inhalt(&zip).unwrap();
+        let qs = inh.quellen.clone().unwrap();
+        assert_eq!(qs.len(), 2, "{qs:?}");
+        let k = qs.iter().find(|f| f.quelle.id == 5).unwrap();
+        let p = qs.iter().find(|f| f.quelle.id == 6).unwrap();
+        assert_eq!(k.stand, QuellStand::Neu, "Schema 9 erkennt den Katalog an seinen Zeilen");
+        assert!(matches!(p.stand, QuellStand::Konflikt(_)), "{p:?}");
+        assert!(inh.zeilen_rest().iter().any(|z| z.contains("nur lokal") && z.contains("neu")), "{:?}", inh.zeilen_rest());
+        assert!(inh.zeilen_rest().iter().any(|z| z.contains("Konflikt")));
+        assert_eq!(crate::db::eigen::mit_db(|d| d.quellen()).unwrap(), vorher, "Ansehen ändert nichts");
+
+        // nur den Katalog übernehmen
+        let u = quelle_zurueckspielen(&zip, 5, false).unwrap();
+        assert_eq!(u.eintraege, 1);
+        let nach = crate::db::eigen::mit_db(|d| d.quellen()).unwrap();
+        let neu = nach.iter().find(|x| x.id == u.id).unwrap();
+        assert_eq!((neu.nur_lokal, neu.herkunft.as_str(), neu.lizenz.as_str(), neu.import), (true, "VCDS-Installation", "proprietär", crate::db::Importart::Textkatalog));
+        assert_eq!(nach.len(), vorher.len() + 1);
+        // das Paket nicht ohne „ersetzen“; Fahrzeuge bleiben unberührt
+        assert!(quelle_zurueckspielen(&zip, 6, false).is_err());
+        assert!(!crate::ablage::existiert(daten.join("fahrzeuge/ALT/fahrzeug.toml")));
+        let alt_id = vorher.iter().find(|x| x.name == "Werkstatt").unwrap().id;
+        let u = quelle_zurueckspielen(&zip, 6, true).unwrap();
+        assert_eq!(u.id, alt_id, "ersetzte Quelle behält ihre Nummer");
+        let w = crate::db::eigen::mit_db(|d| d.wissen_zur_teilenummer_an("9Z9906021A", Some(1))).unwrap().unwrap();
+        assert_eq!((w.fehler[0].text.as_str(), w.anpassung.get(&5).map(String::as_str)), ("Luftmasse Sicherung", Some("Leerlauf")));
+        let inh = inhalt(&zip).unwrap();
+        assert!(inh.quellen.unwrap().iter().all(|f| matches!(f.stand, QuellStand::Gleich(_))));
+        std::env::remove_var("VAG_DATA_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
     /// Später Schreibfehler: alles (Dokumente, Ablage, eigene Texte) zurück auf den
     /// Stand vorher; ein neuer Versuch klappt. Dazu eine reine Datenbank-Sicherung.
     #[test]
@@ -891,7 +993,7 @@ mod tests {
         let nur_db = wurzel.join("nur-db.zip");
         crate::zip::zip_dirs(&[(dbq.as_path(), DATENBANK)], &nur_db).unwrap();
         let i = inhalt(&nur_db).unwrap();
-        assert_eq!(i.quellen.as_ref().map(|q| q.iter().any(|(n, ..)| n == "Gesichert")), Some(true));
+        assert_eq!(i.quellen.as_ref().map(|q| q.iter().any(|f| f.quelle.name == "Gesichert")), Some(true));
         let e = zurueckspielen(&nur_db, true).unwrap();
         assert!(matches!(e.datenbank, DbEinspielen::Eingespielt(_)), "{e:?}");
         assert!(crate::db::eigen::mit_db(|d| d.quellen()).unwrap().iter().any(|q| q.name == "Gesichert"));

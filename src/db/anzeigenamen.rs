@@ -212,6 +212,8 @@ impl Rohstand {
                     (super::rohlabels::Weg::Diagnosebericht, true) => crate::tr!("laut Diagnosebericht, weitergeleitet"),
                     (super::rohlabels::Weg::Dateiname, false) => crate::tr!("nach Dateiname"),
                     (super::rohlabels::Weg::Dateiname, true) => crate::tr!("nach Dateiname, weitergeleitet"),
+                    (super::rohlabels::Weg::Bestaetigt, false) => crate::tr!("bestätigt"),
+                    (super::rohlabels::Weg::Bestaetigt, true) => crate::tr!("bestätigt, weitergeleitet"),
                 };
                 crate::tr!("VCDS-Rohlabel {p} ({w}, „{q}“): {n} fehlende Namen ergänzt", p = pfad, w = wie, q = quelle, n = ergaenzt)
             }

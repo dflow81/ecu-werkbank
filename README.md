@@ -281,6 +281,10 @@ günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
   `report --nachholen` bzw. in der GUI Historie → „🔁 Offene erneut prüfen“ fragt nur diese
   Geräte noch einmal ab und ergänzt den gespeicherten Scan, mit neuem PDF. Das geht nur
   am selben Auto: Die Fahrgestellnummer wird vorher geprüft.
+- **Datenabdeckung** (eigener Befund): Historie → „📚 Datenabdeckung“ bzw.
+  `ecu-werkbank -f <Fahrzeug> datenabdeckung` zeigt für die Steuergeräte des Scans, welche
+  Messwertfelder, UDS-Messwerte, Anpassungskanäle und Codierbeschreibungen die Datenbank kennt,
+  mit Quelle — und nennt Geräte ohne Teilenummer/Adresse oder mit mehrdeutiger Zuordnung.
 - **Status alter Fehlercodes** (TP 2.0/KWP) im Klartext nach ISO 14230:
   sporadisch / aktuell / wird geprüft, Warnlampe, Fehlerart-Nummer.
 - **Eigene Fehlertexte:** `ecu-werkbank fehlertext --code 01627 --text "…"` oder GUI
@@ -572,6 +576,8 @@ Codierung.
 ./target/release/ecu-werkbank datensicherung-inhalt /media/usb/…/ecu-werkbank-sicherung-….zip   # nur ansehen
 ./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner>   # nur ein Fahrzeug (Ordnername aus …-inhalt)
 ./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --fahrzeug <Ordner> --ordner ~/ansehen   # in eigenen Ordner
+./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --quelle 5   # nur eine Diagnosequelle (Nummer aus …-inhalt)
+./target/release/ecu-werkbank datensicherung-zurueck <ZIP> --quelle 5 --ueberschreiben   # gleiche Quelle hier ersetzen
 ```
 
 GUI: **„✅ Schnell-Check“** oben (Ergebnisfenster mit Ampel), Reiter
@@ -591,7 +597,11 @@ auf die neuesten aufgeräumt. „Sicherung einspielen“ holt fehlende Dateien z
 vorhandene zu überschreiben. **„🔍 Sicherung ansehen …“** zeigt vorher, was im Archiv steckt:
 je Fahrzeug, ob es hier neu, gleich oder anders (Konflikt) ist, dazu eigene Texte, Labels und die
 Datenquellen der Fahrzeug-Datenbank. Einzelne Fahrzeuge lassen sich dann gezielt einspielen oder
-erst lesbar in einen eigenen Ordner legen, ohne die Daten hier anzufassen.
+erst lesbar in einen eigenen Ordner legen, ohne die Daten hier anzufassen. **Umzug auf einen
+neuen Rechner:** Unter „Diagnosequellen“ steht je Quelle der Sicherung, ob sie hier neu, gleich
+oder ein Konflikt ist und ob sie nur lokal bleiben muss; „↩ übernehmen“ holt genau diese eine
+Quelle (Kataloge, Pakete, Protokolle) mit Herkunft, Lizenz und „nur lokal“, „⇄ ersetzen“ ersetzt
+eine gleiche Quelle hier ausdrücklich. Gleichnamige Quellen verschiedener Art bleiben getrennt.
 
 **Programm-Updates:** Die GUI sieht beim Start höchstens einmal am Tag bei GitHub nach, ob es
 eine neuere Version gibt (nur die Versionsnummer, ohne Konto; ohne Internet passiert nichts).
@@ -1247,6 +1257,7 @@ Herkunft gespeichert und lässt sich als Ganzes wieder entfernen.
 ./target/release/ecu-werkbank db teil 5K0920860F --adresse 17   # gleiche Teilenummer an mehreren Adressen
 ./target/release/ecu-werkbank db bevorzugt "Meine Quelle"        # Vorrang bei widersprüchlichen Namen („-“ = keiner)
 ./target/release/ecu-werkbank db katalog Stellmotor    # lokalen Textkatalog durchsuchen (--feld kennung|datei|text)
+# VCDS-Labelzuordnung prüfen/bestätigen: GUI Fahrzeug-Datenbank → „🔎 Teilenummer“ mit Adresse
 ./target/release/ecu-werkbank db fehler B1054 --art 13 # Alternativtexte und Fehlerkombination zum Code
 ./target/release/ecu-werkbank db aufraeumen            # Anpassungskanäle ohne Namen („Kanal 4“) löschen
 ./target/release/ecu-werkbank db entfernen --id 3      # Vorschau; mit --ja wirklich

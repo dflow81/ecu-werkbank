@@ -297,6 +297,41 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => self.ds_inhalt_job = None,
             }
         }
+        if let Some(rx) = &self.ds_quelle_job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.ds_quelle_job = None;
+                    self.status = match r {
+                        Ok(u) => match &u.ersetzt {
+                            Some((_, vorher)) => tr!("Quelle „{a}“ ersetzt: {b} Einträge (vorher {c})", a = &u.name, b = u.eintraege, c = vorher),
+                            None => tr!("Quelle „{a}“ übernommen: {b} Einträge", a = &u.name, b = u.eintraege),
+                        },
+                        Err(e) => e,
+                    };
+                    self.reload_labels();
+                    self.dbs_zaehler_neu();
+                    // Ansicht auffrischen, damit „neu“/„gleich“ stimmt
+                    if let Some((zip, _)) = &self.ds_inhalt {
+                        self.sicherung_ansehen(zip.clone());
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                Err(mpsc::TryRecvError::Disconnected) => self.ds_quelle_job = None,
+            }
+        }
+    }
+
+    /// Eine Diagnosequelle aus einer Sicherung im Hintergrund übernehmen.
+    pub(super) fn sicherung_quelle_uebernehmen(&mut self, zip: PathBuf, id: i64, ersetzen: bool) {
+        if self.ds_quelle_job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(ecu_werkbank::datensicherung::quelle_zurueckspielen(&zip, id, ersetzen).map_err(|e| format!("{e:#}")));
+        });
+        self.ds_quelle_job = Some(rx);
+        self.status = tr!("Quelle wird übernommen …");
     }
 
     /// Inhalt einer Sicherung im Hintergrund lesen (nur Dateien, kein Adapter).
@@ -365,6 +400,41 @@ impl App {
                 });
             });
         }
+        let mut quelle: Option<(i64, bool)> = None;
+        if let Some(qs) = inh.quellen.as_ref().filter(|q| !q.is_empty()) {
+            use ecu_werkbank::db::umzug::QuellStand;
+            let laeuft = self.ds_quelle_job.is_some();
+            egui::CollapsingHeader::new(tr!("Diagnosequellen ({a}) — einzeln übernehmen", a = qs.len())).id_source("ds_inhalt_quellen").default_open(true).show(ui, |ui| {
+                ui.weak(tr!("Für den Umzug auf einen neuen Rechner: nur die gewählte Quelle wird aus der Datenbank-Kopie übernommen, mit Herkunft, Lizenz und „nur lokal“. Fahrzeuge und andere Quellen bleiben unberührt; die Weitergaberegeln gelten weiter."));
+                for f in qs {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(f.text());
+                        let farbe = match f.stand {
+                            QuellStand::Konflikt(_) => stufe_color(Stufe::Hinweis),
+                            _ => stufe_color(Stufe::Gut),
+                        };
+                        ui.colored_label(farbe, f.zustand());
+                        match &f.stand {
+                            QuellStand::Neu => {
+                                if ui.add_enabled(!laeuft, egui::Button::new(tr!("↩ übernehmen"))).clicked() {
+                                    quelle = Some((f.quelle.id, false));
+                                }
+                            }
+                            QuellStand::Konflikt(h) => {
+                                if ui
+                                    .add_enabled(!laeuft, egui::Button::new(tr!("⇄ ersetzen")))
+                                    .on_hover_text(tr!("Ersetzt „{a}“ hier ({b} Einträge) durch die Fassung aus der Sicherung. Die Nummer der Quelle bleibt.", a = &h.name, b = h.zeilen))
+                                    .clicked()
+                                {
+                                    quelle = Some((f.quelle.id, true));
+                                }
+                            }
+                            QuellStand::Gleich(_) => {}
+                        }
+                    });
+                }
+            });
+        }
         egui::CollapsingHeader::new(tr!("Übrige Daten")).id_source("ds_inhalt_rest").show(ui, |ui| {
             for z in inh.zeilen_rest() {
                 ui.label(z);
@@ -382,6 +452,9 @@ impl App {
                 // Ansicht auffrischen, damit „neu“/„gleich“ stimmt
                 self.sicherung_ansehen(zip.clone());
             }
+        }
+        if let Some((id, ersetzen)) = quelle {
+            self.sicherung_quelle_uebernehmen(zip.clone(), id, ersetzen);
         }
         if schliessen {
             self.ds_inhalt = None;

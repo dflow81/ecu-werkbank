@@ -283,6 +283,11 @@ adapter via USB, Bluetooth or Wi-Fi (`-t elm327`).
   time). `report --nachholen` or in the GUI History → “🔁 Check open ones again” queries only
   those units again and completes the saved scan, with a new PDF. Same car only: the VIN
   is checked first.
+- **Data coverage** (separate finding): History → “📚 Data coverage” or
+  `ecu-werkbank -f <vehicle> datenabdeckung` shows, for the control units of the scan, which
+  measuring value fields, UDS measured values, adaptation channels and coding descriptions the
+  database knows, with source — and names units without part number/address or with an
+  ambiguous assignment.
 - **Status of old fault codes** (TP 2.0/KWP) in plain text according to ISO 14230:
   sporadic / current / being tested, warning lamp, fault type number.
 - **Your own fault texts:** `ecu-werkbank fehlertext --code 01627 --text "…"` or GUI
@@ -583,7 +588,11 @@ newest ones. “Restore backup” brings back missing files without overwriting 
 the same or different (conflict), plus own texts, labels and the data sources of the vehicle
 database. Single vehicles can then be restored on their own, or first put readable into a
 separate folder without touching the data here (CLI: `datensicherung-inhalt <ZIP>`,
-`datensicherung-zurueck <ZIP> --fahrzeug <folder> [--ordner <target>]`).
+`datensicherung-zurueck <ZIP> --fahrzeug <folder> [--ordner <target>]`). **Moving to a new
+computer:** under “Diagnostic sources” each source of the backup is shown as new, identical or a
+conflict, and whether it must stay local; “↩ import” takes exactly that one source (catalogues,
+packages, protocols) with origin, license and “local only”, “⇄ replace” explicitly replaces the
+same source here (CLI: `datensicherung-zurueck <ZIP> --quelle <no> [--ueberschreiben]`).
 
 **Program updates:** at startup the GUI checks GitHub at most once a day for a newer version
 (version number only, no account; without internet nothing happens). If there is one, a bar
@@ -1219,6 +1228,7 @@ again as a whole.
 ./target/release/ecu-werkbank db teil 5K0937086        # what is known about this part number
 ./target/release/ecu-werkbank db teil 5K0920860F --adresse 17   # same part number at several addresses
 ./target/release/ecu-werkbank db katalog Stellmotor    # search the local text catalogue (--feld kennung|datei|text)
+# check/confirm the VCDS label assignment: GUI vehicle database → “🔎 Part number” with address
 ./target/release/ecu-werkbank db fehler B1054 --art 13 # alternative texts and fault combination for a code
 ./target/release/ecu-werkbank db aufraeumen            # delete adaptation channels without names (“Kanal 4”)
 ./target/release/ecu-werkbank db entfernen --id 3      # preview; really with --ja
