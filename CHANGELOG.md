@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.7.0 — 10.12.2026
 
 ### Behoben
 - **TP-2.0-Fehler: VCDS-Text vor dem P-Code-Text:** Zu einer VAG-Nummer (z. B. 16395) gilt zuerst
