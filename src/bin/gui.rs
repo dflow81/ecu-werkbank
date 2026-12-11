@@ -797,6 +797,8 @@ struct App {
     hist_note_for: Option<usize>,
     /// Datenabdeckung (Namen aus der Datenbank) zum Scan mit diesem Pfad, zwischengespeichert
     hist_datenabdeckung: Option<(PathBuf, Result<ecu_werkbank::db::datenabdeckung::Datenabdeckung, String>)>,
+    /// Labelauftrag zur Datenabdeckung: (Scan, Vorschlag oder Fehler, Auswahl je Gerät)
+    hist_labelauftrag: Option<(PathBuf, Result<ecu_werkbank::db::labelauftrag::Vorschlag, String>, Vec<bool>)>,
 
     // Wartung (Fahrzeuge-Reiter)
     wt_new_name: String,

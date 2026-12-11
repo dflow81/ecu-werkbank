@@ -24,8 +24,10 @@ pub mod api;
 pub mod diagnosedaten;
 pub mod eigen;
 pub mod import;
+pub mod importvergleich;
 pub mod inhalt;
 pub mod labels;
+pub mod labelauftrag;
 pub mod odx;
 pub mod paket;
 pub mod teile;
@@ -222,6 +224,9 @@ pub fn standard_pfad() -> PathBuf {
 
 pub struct Db {
     pub(crate) con: Connection,
+    /// Dateinamensindex der Labelzeilen für eine Datenbank ohne Pfad (im Speicher):
+    /// (Katalogstand, Index). Datenbanken mit Pfad teilen sich einen gemeinsamen.
+    ix: std::cell::RefCell<Option<(String, std::sync::Arc<rohlabels::Index>)>>,
 }
 
 impl Db {
@@ -233,7 +238,7 @@ impl Db {
         let neu = !pfad.exists();
         let con = Connection::open(pfad).with_context(|| crate::tr!("Datenbank {a} öffnen", a = pfad.display()))?;
         con.pragma_update(None, "journal_mode", "WAL")?;
-        let db = Db { con };
+        let db = Db { con, ix: Default::default() };
         db.migrieren(if neu { None } else { Some(pfad) })?;
         db.protokoll_quelle_benennen()?;
         Ok(db)
@@ -243,7 +248,7 @@ impl Db {
     /// Fehler, wenn die Datei fehlt oder eine andere Schema-Version hat.
     pub fn nur_lesen(pfad: &Path) -> Result<Db> {
         let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        let db = Db { con };
+        let db = Db { con, ix: Default::default() };
         let v = db.schema_version()?;
         if v != SCHEMA_VERSION {
             bail!(crate::tr!("Datenbank hat Schema-Version {a}, erwartet {b} — einmal „ecu-werkbank db“ ausführen.", a = v, b = SCHEMA_VERSION));
@@ -253,8 +258,24 @@ impl Db {
 
     /// Leere Datenbank im Speicher (Tests, Probeläufe).
     pub fn im_speicher() -> Result<Db> {
-        let db = Db { con: Connection::open_in_memory()? };
+        let db = Db { con: Connection::open_in_memory()?, ix: Default::default() };
         db.migrieren(None)?;
+        Ok(db)
+    }
+
+    /// Vollständige Kopie dieser Datenbank im Speicher (für Probeläufe gegen den
+    /// eigenen Datenbestand, z. B. den Importvergleich). Die Datei bleibt unberührt.
+    pub fn kopie_im_speicher(&self) -> Result<Db> {
+        let mut ziel = Connection::open_in_memory()?;
+        {
+            let b = rusqlite::backup::Backup::new(&self.con, &mut ziel)?;
+            b.run_to_completion(4096, std::time::Duration::ZERO, None)?;
+        }
+        let db = Db { con: ziel, ix: Default::default() };
+        db.con.pragma_update(None, "foreign_keys", "ON")?;
+        if db.schema_version()? != SCHEMA_VERSION {
+            bail!(crate::tr!("Datenbank hat Schema-Version {a}, erwartet {b} — einmal „ecu-werkbank db“ ausführen.", a = db.schema_version()?, b = SCHEMA_VERSION));
+        }
         Ok(db)
     }
 

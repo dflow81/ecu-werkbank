@@ -95,9 +95,21 @@ pub struct GeraetAbdeckung {
     pub nachgeschlagen: bool,
     /// Gründe und Hinweise (Rohlabels, Widersprüche, ähnliche Teilenummern …)
     pub hinweise: Vec<String>,
+    /// TP-2.0-Kanal ohne belegte Umsetzung: die Diagnoseadresse ist nur angenommen
+    pub adresse_angenommen: bool,
+    /// Adresse nicht aus dem Scan, sondern aus gespeicherten Angaben abgeleitet (wie)
+    pub adresse_abgeleitet: Option<String>,
+    /// was die Rohlabels beigetragen haben (verwendet oder warum nicht)
+    pub rohlabel: Option<Rohstand>,
 }
 
 impl GeraetAbdeckung {
+    /// Ist das Gerät eindeutig identifiziert? Teilenummer (mit Index, falls einer
+    /// gelesen wurde), genau eine Diagnoseadresse, nicht nur angenommen.
+    pub fn eindeutig(&self) -> bool {
+        self.nachgeschlagen && self.adressen.len() == 1 && !self.adresse_angenommen && super::teile::norm(&self.teil).len() >= 9
+    }
+
     pub fn zeilen(&self) -> Vec<String> {
         let wo = if self.adressen.is_empty() { "–".to_string() } else { self.adressen.iter().map(|a| format!("{a:02X}")).collect::<Vec<_>>().join("/") };
         let teil = if self.teil.is_empty() { "–" } else { self.teil.as_str() };
@@ -216,6 +228,9 @@ impl Db {
                 stand: Stand::Unbekannt,
                 nachgeschlagen: false,
                 hinweise: Vec::new(),
+                adresse_angenommen: false,
+                adresse_abgeleitet: None,
+                rohlabel: None,
             };
             if teil.is_empty() {
                 g.hinweise.push(crate::tr!("Keine Teilenummer im Scan — Namen lassen sich keinem Gerät sicher zuordnen."));
@@ -236,6 +251,7 @@ impl Db {
                 None => match self.adresse_ableiten(&teil, &m.can)? {
                     (v, wie) if v.len() == 1 => {
                         g.hinweise.push(crate::tr!("Adresse {a} {b}", a = format!("{:02X}", v[0]), b = wie));
+                        g.adresse_abgeleitet = Some(wie);
                         g.adressen = v.clone();
                         Geraeteadresse::Diagnose(v[0])
                     }
@@ -259,6 +275,7 @@ impl Db {
             };
             if let Geraeteadresse::Tp20(k) = adresse {
                 if !super::anzeigenamen::TP20_BELEGT.iter().any(|(t, _)| *t == k) {
+                    g.adresse_angenommen = true;
                     g.hinweise.push(crate::tr!(
                         "TP-2.0-Kanal {a} ohne belegte Umsetzung: Diagnoseadresse {a} angenommen — Namen an anderer Adresse werden nicht verwendet.",
                         a = format!("{k:02X}")
@@ -279,6 +296,7 @@ impl Db {
                     a = g.adressen.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(", ")
                 ));
             }
+            g.rohlabel = a.rohlabel.clone();
             match &a.rohlabel {
                 Some(r @ Rohstand::Offen(_)) => {
                     mehrdeutig = true;

@@ -341,13 +341,18 @@ impl Db {
 
     pub(super) fn label_index(&self) -> Result<Arc<Index>> {
         let stand = self.katalog_stand()?;
-        // Datenbanken im Speicher (Tests) haben keinen Pfad: nicht zwischenspeichern
+        // Datenbanken im Speicher (Tests, Probeläufe) haben keinen Pfad: nur in der
+        // eigenen Verbindung zwischenspeichern, nie im gemeinsamen
         let merken = self.con.path().is_some_and(|p| !p.is_empty());
         if merken {
             if let Some((s, i)) = INDEX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 if *s == stand {
                     return Ok(i.clone());
                 }
+            }
+        } else if let Some((s, i)) = self.ix.borrow().as_ref() {
+            if *s == stand {
+                return Ok(i.clone());
             }
         }
         let mut ix = Index::default();
@@ -369,6 +374,8 @@ impl Db {
         let ix = Arc::new(ix);
         if merken {
             *INDEX.lock().unwrap_or_else(|e| e.into_inner()) = Some((stand, ix.clone()));
+        } else {
+            *self.ix.borrow_mut() = Some((stand, ix.clone()));
         }
         Ok(ix)
     }

@@ -94,7 +94,31 @@ pub(super) fn db_cmd(aktion: DbAktion, datei: Option<PathBuf>, labels_dir: &std:
                 println!("{}", tr!("Community „{a}“: {b}", a = name, b = e.text()));
             }
         }
-        DbAktion::Import { datei, hersteller, lizenz } => {
+        DbAktion::Import { datei, hersteller, lizenz, vorschau: true } => {
+            // nur prüfen und vergleichen — die Datenbank bleibt, wie sie ist
+            let s = ecu_werkbank::db::import::stapel_pruefen(&db, datei, &hersteller, &lizenz, &|_, _, _| {})?;
+            for (n, (p, r)) in s.dateien.iter().enumerate() {
+                match r {
+                    Ok(v) => {
+                        println!("{}", tr!("{n}. {a} — {b}: {c}", n = n + 1, a = p.display(), b = v.art.text(), c = &v.text));
+                        if let Some(t) = v.ersetzt_text() {
+                            println!("   ⚠ {t}");
+                        }
+                        for h in &v.hinweise {
+                            println!("   ⚠ {h}");
+                        }
+                        match &v.vergleich {
+                            Some(Ok(vg)) => vg.zeilen().iter().for_each(|z| println!("   {z}")),
+                            Some(Err(e)) => println!("   {}", tr!("Vergleich je Steuergerät nicht möglich: {e}", e = e)),
+                            None => println!("   {}", v.inhalt.zusammenfassung()),
+                        }
+                    }
+                    Err(e) => eprintln!("{}", tr!("✗ {a}: {e}", a = p.display(), e = e)),
+                }
+            }
+            println!("{}", tr!("Nur Vorschau — nichts übernommen."));
+        }
+        DbAktion::Import { datei, hersteller, lizenz, .. } => {
             let (gesamt, mut fehler) = (datei.len(), 0usize);
             for p in datei {
                 match ecu_werkbank::db::import::datei(&db, &p, &hersteller, &lizenz) {

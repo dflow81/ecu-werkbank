@@ -350,6 +350,7 @@ impl App {
             hist_note: String::new(),
             hist_note_for: None,
             hist_datenabdeckung: None,
+            hist_labelauftrag: None,
             wt_new_name: String::new(),
             wt_new_km: String::new(),
             wt_new_mon: String::new(),

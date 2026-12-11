@@ -200,6 +200,8 @@ pub enum Schritt {
     Zusammenstellen,
     /// mit der eigenen Datenbank abgleichen (welche Quelle ersetzt würde)
     Abgleich,
+    /// Namen je Steuergerät vergleichen (in einer Kopie der eigenen Datenbank)
+    Vergleich,
     /// in die eigene Datenbank übernehmen
     Uebernehmen,
 }
@@ -211,6 +213,7 @@ impl Schritt {
             Schritt::Probeimport => crate::tr!("Inhalt prüfen und probeweise eintragen"),
             Schritt::Zusammenstellen => crate::tr!("Vorschau zusammenstellen"),
             Schritt::Abgleich => crate::tr!("mit der eigenen Datenbank abgleichen"),
+            Schritt::Vergleich => crate::tr!("Namen je Steuergerät vergleichen"),
             Schritt::Uebernehmen => crate::tr!("in die eigene Datenbank übernehmen"),
         }
     }
@@ -242,6 +245,10 @@ pub struct Vorschau {
     pub ersetzt: Option<(super::Quelle, String)>,
     /// Fingerabdruck der geprüften Datei (siehe [`datei_wie_geprueft`])
     pub fingerabdruck: u64,
+    /// Vergleich je Steuergerät (nur Datenpakete; None = für diese Art nicht vorgesehen)
+    pub vergleich: Option<std::result::Result<super::importvergleich::Vergleich, String>>,
+    /// Hinweise zur Reihenfolge (zwei Dateien für dieselbe Quelle …)
+    pub hinweise: Vec<String>,
 }
 
 impl Vorschau {
@@ -262,20 +269,149 @@ impl Vorschau {
 /// Geprüfte Datei mit der eigenen Datenbank `db` abgleichen: welche Quelle beim
 /// Übernehmen ersetzt würde. Nur lesen, kurz.
 pub fn abgleichen(db: &Db, g: Geprueft) -> Result<Vorschau> {
-    // nur diese Arten ersetzen beim Übernehmen eine Quelle mit gleichem Namen
-    let ersetzt = if matches!(g.art, Art::Datenpaket | Art::Textkatalog | Art::Odx) {
-        let import = if g.art == Art::Textkatalog { super::Importart::Textkatalog } else { super::Importart::Paket };
-        match db.quellen()?.into_iter().find(|q| q.art == g.inhalt.quelle.art && q.name == g.inhalt.quelle.name && import.ersetzt(q.import)) {
-            Some(q) => {
-                let alt = db.inhalt(q.id)?.zusammenfassung();
-                Some((q, alt))
-            }
-            None => None,
+    let ersetzt = match ersetzte_quelle(db, g.art, &g.inhalt.quelle)? {
+        Some(q) => {
+            let alt = db.inhalt(q.id)?.zusammenfassung();
+            Some((q, alt))
         }
-    } else {
-        None
+        None => None,
     };
-    Ok(Vorschau { art: g.art, text: g.text, inhalt: g.inhalt, ersetzt, fingerabdruck: g.fingerabdruck })
+    Ok(Vorschau { art: g.art, text: g.text, inhalt: g.inhalt, ersetzt, fingerabdruck: g.fingerabdruck, vergleich: None, hinweise: Vec::new() })
+}
+
+/// Importart, mit der eine Datei dieser Art übernommen wird (nur Arten, die beim
+/// Übernehmen eine Quelle mit gleichem Namen ersetzen).
+fn importart(art: Art) -> Option<super::Importart> {
+    match art {
+        Art::Datenpaket | Art::Odx => Some(super::Importart::Paket),
+        Art::Textkatalog => Some(super::Importart::Textkatalog),
+        _ => None,
+    }
+}
+
+/// Die Quelle in `db`, die eine Datei der Art `art` mit der Quelle `neu` beim
+/// Übernehmen ersetzen würde (gleiche Art, gleicher Name, passende Importart).
+pub fn ersetzte_quelle(db: &Db, art: Art, neu: &super::Quelle) -> Result<Option<super::Quelle>> {
+    let Some(import) = importart(art) else { return Ok(None) };
+    Ok(db.quellen()?.into_iter().find(|q| q.art == neu.art && q.name == neu.name && import.ersetzt(q.import)))
+}
+
+/// Ergebnis von [`stapel_pruefen`]: die Vorschau aller Dateien in Importreihenfolge.
+#[derive(Debug, Clone)]
+pub struct Stapel {
+    pub dateien: Vec<(std::path::PathBuf, std::result::Result<Vorschau, String>)>,
+    /// Ziele (Teilenummer, Diagnoseadresse), deren Anzeige der Vergleich berechnet hat
+    pub ziele: std::collections::BTreeSet<(String, u16)>,
+    /// Stand des betroffenen Datenbestands zur Zeit der Vorschau ([`super::importvergleich::stand`])
+    pub stand: u64,
+}
+
+impl Stapel {
+    /// Geprüfte Dateien mit Fingerabdruck (zum Übernehmen).
+    pub fn gut(&self) -> Vec<(std::path::PathBuf, u64)> {
+        self.dateien.iter().filter_map(|(p, r)| r.as_ref().ok().map(|v| (p.clone(), v.fingerabdruck))).collect()
+    }
+}
+
+/// Alle Dateien prüfen und mit der eigenen Datenbank `basis` vergleichen — in der
+/// Reihenfolge, in der sie übernommen würden. `basis` wird nur gelesen: der
+/// Vergleich läuft in einer Kopie im Speicher, in die jede Datei nach ihrem
+/// Vergleich probeweise übernommen wird (so sieht Datei 2 den Stand nach Datei 1).
+/// `melden(Nummer, Pfad, Schritt)` meldet den Arbeitsstand.
+pub fn stapel_pruefen(basis: &Db, dateien: Vec<std::path::PathBuf>, hersteller: &str, lizenz: &str, melden: &dyn Fn(usize, &Path, Schritt)) -> Result<Stapel> {
+    use super::importvergleich as iv;
+    // 1. jede Datei für sich prüfen und mit dem eigenen Stand abgleichen
+    let mut liste: Vec<(std::path::PathBuf, std::result::Result<Vorschau, String>)> = dateien
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let r = pruefen(&p, hersteller, lizenz, &|s| melden(i, &p, s)).and_then(|g| {
+                melden(i, &p, Schritt::Abgleich);
+                abgleichen(basis, g)
+            });
+            (p, r.map_err(|e| format!("{e:#}")))
+        })
+        .collect();
+    // gleiche Quelle in mehreren Dateien: die spätere gilt
+    let schluessel = |v: &Vorschau| importart(v.art).map(|i| (v.inhalt.quelle.art, v.inhalt.quelle.name.clone(), i));
+    let namen: Vec<(usize, String)> = liste.iter().enumerate().map(|(i, (p, _))| (i + 1, p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).collect();
+    for j in 0..liste.len() {
+        for i in 0..j {
+            let (a, b) = (liste[i].1.as_ref().ok().and_then(schluessel), liste[j].1.as_ref().ok().and_then(schluessel));
+            if let (Some((aa, an, ai)), Some((ba, bn, bi))) = (a, b) {
+                if aa == ba && an == bn && (ai.ersetzt(bi) || bi.ersetzt(ai)) {
+                    if let Ok(v) = &mut liste[j].1 {
+                        v.hinweise.push(crate::tr!("Aktualisiert dieselbe Quelle „{q}“ wie Datei {n} ({d}) — verglichen mit dem Stand nach Datei {n}; nach dem Übernehmen gilt diese Datei.", q = bn, n = namen[i].0, d = &namen[i].1));
+                    }
+                    if let Ok(v) = &mut liste[i].1 {
+                        v.hinweise.push(crate::tr!("Dieselbe Quelle „{q}“ wird danach von Datei {n} ({d}) ersetzt.", q = an, n = namen[j].0, d = &namen[j].1));
+                    }
+                }
+            }
+        }
+    }
+    // 2. Ziele aller Datenpakete (vorhandene und neue Geräte) und Stand der Kopie
+    let vergleichbar = |v: &Vorschau| matches!(v.art, Art::Datenpaket | Art::Odx);
+    if !liste.iter().any(|(_, r)| r.as_ref().is_ok_and(vergleichbar)) {
+        return Ok(Stapel { dateien: liste, ziele: Default::default(), stand: iv::stand(basis, &Default::default())? });
+    }
+    let kopie = basis.kopie_im_speicher()?;
+    let mut ids = std::collections::BTreeSet::new();
+    for (_, r) in &liste {
+        if let Some(v) = r.as_ref().ok().filter(|v| vergleichbar(v)) {
+            let alt = match &v.ersetzt {
+                Some((q, _)) => Some(kopie.inhalt(q.id)?),
+                None => None,
+            };
+            ids.extend(iv::identitaeten(alt.as_ref(), &v.inhalt));
+        }
+    }
+    let ziele = iv::ziele(&kopie, &ids)?;
+    let stand = iv::stand(&kopie, &ziele)?;
+    // 3. der Reihe nach: vorher ansehen, probeweise übernehmen, nachher ansehen
+    let letzte_vergleichbare = liste.iter().rposition(|(_, r)| r.as_ref().is_ok_and(vergleichbar)).unwrap_or(0);
+    for (i, (p, r)) in liste.iter_mut().enumerate() {
+        let Ok(v) = r else { continue };
+        if i > letzte_vergleichbare {
+            break;
+        }
+        if !vergleichbar(v) {
+            // Label-Dateien und Textkataloge ändern Anzeigenamen: für die folgenden
+            // Datenpakete übernehmen; Fehlerlisten und CAN-Datenbanken nicht
+            if matches!(v.art, Art::Label | Art::Textkatalog) {
+                melden(i, p, Schritt::Vergleich);
+                if let Err(e) = datei_wie_geprueft(&kopie, p, hersteller, lizenz, v.fingerabdruck) {
+                    v.hinweise.push(crate::tr!("Für den Vergleich nicht probeweise übernommen: {e}", e = format!("{e:#}")));
+                }
+            }
+            if v.art == Art::Textkatalog {
+                v.hinweise.push(crate::tr!("Ein Textkatalog wird keinem Steuergerät zugeordnet; seine Labelzeilen können die Rohlabels ändern. Vergleich je Steuergerät nur für Datenpakete."));
+            }
+            continue;
+        }
+        melden(i, p, Schritt::Vergleich);
+        let r = (|| -> Result<iv::Vergleich> {
+            let alt = match ersetzte_quelle(&kopie, v.art, &v.inhalt.quelle)? {
+                Some(q) => Some(kopie.inhalt(q.id)?),
+                None => None,
+            };
+            let ids = iv::identitaeten(alt.as_ref(), &v.inhalt);
+            let z = iv::ziele(&kopie, &ids)?;
+            let vorher: std::collections::BTreeMap<(String, u16), iv::Ansicht> = z.iter().map(|(t, a)| Ok(((t.clone(), *a), iv::ansicht(&kopie, t, *a)?))).collect::<Result<_>>()?;
+            datei_wie_geprueft(&kopie, p, hersteller, lizenz, v.fingerabdruck)?;
+            // nach dem Import kann eine Teilenummer ohne Adresse neue Ziele haben
+            let z = iv::ziele(&kopie, &ids)?.into_iter().chain(vorher.keys().cloned()).collect::<std::collections::BTreeSet<_>>();
+            let nachher: std::collections::BTreeMap<(String, u16), iv::Ansicht> = z.iter().map(|(t, a)| Ok(((t.clone(), *a), iv::ansicht(&kopie, t, *a)?))).collect::<Result<_>>()?;
+            Ok(iv::vergleichen(alt.as_ref(), &v.inhalt, Some(&vorher), Some(&nachher)))
+        })();
+        v.vergleich = Some(r.map_err(|e| format!("{e:#}")));
+    }
+    Ok(Stapel { dateien: liste, ziele, stand })
+}
+
+/// Ist der betroffene Datenbestand noch so wie bei der Vorschau `s`?
+pub fn stand_unveraendert(db: &Db, s: &Stapel) -> Result<bool> {
+    Ok(super::importvergleich::stand(db, &s.ziele)? == s.stand)
 }
 
 /// Vorschau wie [`vorschau`], dazu: welche Quelle der eigenen Datenbank `db` beim

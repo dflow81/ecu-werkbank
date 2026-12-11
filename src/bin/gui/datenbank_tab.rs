@@ -7,7 +7,7 @@ use ecu_werkbank::db::inhalt::{CanBotschaft, Inhalt};
 use ecu_werkbank::db::textkatalog::Suchfeld;
 use ecu_werkbank::db::paket::{PaketAnpassung, PaketCodierung, PaketDid, PaketFehler, PaketFehlerart, PaketSteuergeraet, FEHLERART_PROTOKOLLE};
 
-type Vorschau = Vec<(PathBuf, Result<db::import::Vorschau, String>)>;
+type Vorschau = db::import::Stapel;
 
 /// Laufende Prüfung oder Übernahme von Dateien (eigener Thread, eigene
 /// Verbindung — die gemeinsame Verbindung der Oberfläche bleibt frei).
@@ -17,7 +17,7 @@ pub(super) struct DbAuftrag {
     /// Arbeitsstand: „Datei 1 von 2 (klartext.toml): Datei lesen“
     stand: std::sync::Arc<std::sync::Mutex<String>>,
     start: std::time::Instant,
-    rx: mpsc::Receiver<Box<dyn FnOnce(&mut App) + Send>>,
+    pub(super) rx: mpsc::Receiver<Box<dyn FnOnce(&mut App) + Send>>,
 }
 
 impl DbAuftrag {
@@ -74,9 +74,9 @@ pub(super) struct DatenbankSeite {
     blockmap: Option<PathBuf>,
     adresse: String,
     gelernt: Option<ecu_werkbank::wertetexte::Gelernt>,
-    meldungen: Vec<String>,
+    pub(super) meldungen: Vec<String>,
     /// Vorschau vor dem Übernehmen
-    vorschau: Option<Vorschau>,
+    pub(super) vorschau: Option<Vorschau>,
     /// gewählte Quelle zum Ansehen/Bearbeiten und ihr Inhalt
     quelle: Option<i64>,
     inhalt: Option<Inhalt>,
@@ -162,24 +162,14 @@ impl App {
                 }
                 db::Db::nur_lesen(&p).or_else(|_| eigene_verbindung())
             };
-            let mut eigene: Option<anyhow::Result<db::Db>> = None;
-            let v: Vorschau = dateien
-                .into_iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let r = db::import::pruefen(&p, &h, &l, &|s| melden(stand_text(i + 1, n, &p, s))).and_then(|g| {
-                        melden(stand_text(i + 1, n, &p, db::import::Schritt::Abgleich));
-                        match eigene.get_or_insert_with(lesend) {
-                            Ok(d) => db::import::abgleichen(d, g),
-                            Err(e) => Err(anyhow::anyhow!("{e:#}")),
-                        }
-                    });
-                    (p, r.map_err(|e| format!("{e:#}")))
-                })
-                .collect();
-            Box::new(move |app: &mut App| {
-                app.status = tr!("Vorschau fertig — prüfen und „Übernehmen“ drücken.");
-                app.dbs.vorschau = Some(v);
+            // Prüfen, Abgleich und Vergleich je Steuergerät (in einer Kopie im Speicher)
+            let r = lesend().and_then(|basis| db::import::stapel_pruefen(&basis, dateien, &h, &l, &|i, p, s| melden(stand_text(i + 1, n, p, s))));
+            Box::new(move |app: &mut App| match r {
+                Ok(v) => {
+                    app.status = tr!("Vorschau fertig — prüfen und „Übernehmen“ drücken.");
+                    app.dbs.vorschau = Some(v);
+                }
+                Err(e) => app.status = tr!("Vorschau nicht möglich: {e}", e = format!("{e:#}")),
             })
         }));
     }
@@ -187,7 +177,8 @@ impl App {
     /// Dateien wirklich übernehmen (nach der Vorschau) — nur in der geprüften
     /// Fassung. Eigener Thread mit eigener Verbindung; jede Quelle wird in einer
     /// Transaktion ersetzt (ganz oder gar nicht).
-    fn db_dateien_uebernehmen(&mut self, dateien: Vec<(PathBuf, u64)>) {
+    pub(super) fn db_dateien_uebernehmen(&mut self, stapel: Vorschau) {
+        let dateien = stapel.gut();
         if dateien.is_empty() {
             return;
         }
@@ -199,7 +190,19 @@ impl App {
         self.status = tr!("Dateien in die Datenbank übernehmen …");
         self.dbs.auftrag = Some(DbAuftrag::starten(tr!("Dateien in die Datenbank übernehmen"), move |melden| {
             let n = dateien.len();
-            let zeilen: Vec<String> = match eigene_verbindung() {
+            let d = eigene_verbindung();
+            // betroffener Datenbestand seit der Vorschau geändert: erst neu vergleichen
+            if let Ok(d) = &d {
+                melden(tr!("Datenbestand seit der Vorschau prüfen"));
+                if !db::import::stand_unveraendert(d, &stapel).unwrap_or(false) {
+                    let alle: Vec<PathBuf> = stapel.dateien.iter().map(|(p, _)| p.clone()).collect();
+                    return Box::new(move |app: &mut App| {
+                        app.dbs.meldungen = vec![tr!("⚠ Die Datenbank hat sich seit der Vorschau geändert — nichts übernommen, die Vorschau wird neu erstellt.")];
+                        app.db_dateien_importieren(alle);
+                    });
+                }
+            }
+            let zeilen: Vec<String> = match d {
                 Err(e) => vec![tr!("✗ Datenbank öffnen: {e}", e = format!("{e:#}"))],
                 Ok(d) => dateien
                     .iter()
@@ -595,6 +598,73 @@ fn ui_diagnosereferenz(ui: &mut egui::Ui, s: &PaketSteuergeraet) {
     }
 }
 
+/// Höchstens so viele Detailzeilen je Steuergerät zeichnen (große Pakete bleiben bedienbar).
+const DETAILS_MAX: usize = 400;
+
+/// Vergleich je Steuergerät: Zählungen je Kategorie, aufklappbar die Schlüssel mit
+/// bisherigem, vorgeschlagenem und danach sichtbarem Namen.
+fn vergleich_baum(ui: &mut egui::Ui, v: &db::importvergleich::Vergleich, schluessel: &str) {
+    use db::importvergleich::{paketzeile_text, rohlabel_text, sichtzeile_text, Kategorie};
+    egui::CollapsingHeader::new(v.kurz()).id_source((schluessel, "kopf")).default_open(true).show(ui, |ui| {
+        for h in &v.hinweise {
+            ui.weak(h);
+        }
+        if v.geraete.is_empty() {
+            ui.label(tr!("Keine Namen ändern sich."));
+        }
+        ui.weak(tr!("„Paket“: Änderung in der Datei gegenüber der ersetzten Quelle. „Sichtbar“: was danach tatsächlich angezeigt wird (eigene Labels, bevorzugte und neueste Quelle, Rohlabels) — eigene Texte eines Fahrzeugs gehen in der Anzeige weiter vor."));
+        for (i, g) in v.geraete.iter().enumerate() {
+            let mut kurz = Vec::new();
+            for k in Kategorie::ALLE {
+                let [n, ge, w] = g.zaehlung(k);
+                let [sn, sg, sw] = g.sicht_zaehlung(k);
+                if n + ge + w + sn + sg + sw > 0 {
+                    kurz.push(format!("{} +{n} ~{ge} −{w} / {} +{sn} ~{sg} −{sw}", k.text(), tr!("sichtbar")));
+                }
+            }
+            egui::CollapsingHeader::new(format!("{}   {}", g.kopf(), kurz.join(" · "))).id_source((schluessel, "sg", i)).show(ui, |ui| {
+                if let Some(q) = &g.ersetzt {
+                    ui.weak(tr!("Bisher in „{a}“, neu aus „{b}“.", a = q, b = &g.quelle));
+                } else {
+                    ui.weak(tr!("Neu aus „{a}“.", a = &g.quelle));
+                }
+                for z in g.zaehlzeilen() {
+                    ui.label(z);
+                }
+                for h in &g.hinweise {
+                    ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {h}"));
+                }
+                let n = g.paket.len() + g.sichtbar.iter().map(|s| s.zeilen.len()).sum::<usize>();
+                egui::CollapsingHeader::new(tr!("Details ({a} Zeilen)", a = n)).id_source((schluessel, "det", i)).show(ui, |ui| {
+                    let mut gezeigt = 0;
+                    for p in &g.paket {
+                        if gezeigt == DETAILS_MAX {
+                            break;
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(paketzeile_text(p, &g.quelle)).monospace()).wrap());
+                        gezeigt += 1;
+                    }
+                    for s in &g.sichtbar {
+                        for z in &s.zeilen {
+                            if gezeigt == DETAILS_MAX {
+                                break;
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new(sichtzeile_text(z, s.adresse)).monospace()).wrap());
+                            gezeigt += 1;
+                        }
+                        if let Some((vo, na)) = &s.rohlabel {
+                            ui.weak(rohlabel_text(vo.as_deref(), na.as_deref()));
+                        }
+                    }
+                    if gezeigt < n {
+                        ui.weak(tr!("… {a} weitere Zeilen (alle: ecu-werkbank db import --vorschau --datei …)", a = n - gezeigt));
+                    }
+                });
+            });
+        }
+    });
+}
+
 /// Inhalt einer Quelle als Baum anzeigen (nur lesen) — für die Vorschau.
 fn inhalt_baum(ui: &mut egui::Ui, i: &Inhalt, schluessel: &str) {
     let lokal = !i.quelle.ist_teilbar();
@@ -828,19 +898,34 @@ impl App {
         let Some(v) = &self.dbs.vorschau else { return };
         ui.strong(tr!("Vorschau — so würden die Daten eingetragen. Noch ist nichts übernommen."));
         ui.weak(tr!("Bitte prüfen: Hersteller, Adresse und Name der Steuergeräte, Zuordnung der Fehler und Kennungen."));
-        let mut gut = Vec::new();
-        egui::ScrollArea::vertical().id_source("db_vorschau").max_height(420.0).show(ui, |ui| {
-            for (n, (p, r)) in v.iter().enumerate() {
+        let gut = v.gut();
+        if v.dateien.len() > 1 {
+            ui.weak(tr!("Mehrere Dateien: Übernommen wird in dieser Reihenfolge; jede Datei ist mit dem Stand nach den Dateien davor verglichen."));
+        }
+        egui::ScrollArea::vertical().id_source("db_vorschau").max_height(520.0).show(ui, |ui| {
+            for (n, (p, r)) in v.dateien.iter().enumerate() {
                 ui.add_space(4.0);
                 let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
                 match r {
                     Ok(v) => {
-                        ui.strong(format!("📄 {name} — {}: {}", v.art.text(), v.text));
+                        let nr = if gut.len() > 1 { format!("{}. ", n + 1) } else { String::new() };
+                        ui.strong(format!("📄 {nr}{name} — {}: {}", v.art.text(), v.text));
                         if let Some(t) = v.ersetzt_text() {
                             ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {t}"));
                         }
-                        inhalt_baum(ui, &v.inhalt, &format!("v{n}"));
-                        gut.push((p.clone(), v.fingerabdruck));
+                        for h in &v.hinweise {
+                            ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {h}"));
+                        }
+                        match &v.vergleich {
+                            Some(Ok(vg)) => vergleich_baum(ui, vg, &format!("vg{n}")),
+                            Some(Err(e)) => {
+                                ui.colored_label(stufe_color(Stufe::Warnung), tr!("Vergleich je Steuergerät nicht möglich: {e}", e = e));
+                            }
+                            None => {}
+                        }
+                        egui::CollapsingHeader::new(tr!("Inhalt der Datei (Katalogvorschau, Zählungen)")).id_source(("inhalt", n)).default_open(v.vergleich.is_none()).show(ui, |ui| {
+                            inhalt_baum(ui, &v.inhalt, &format!("v{n}"));
+                        });
                     }
                     Err(e) => {
                         ui.colored_label(stufe_color(Stufe::Warnung), format!("✗ {name}: {e}"));
@@ -851,8 +936,9 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.add_enabled(!gut.is_empty(), egui::Button::new(tr!("✅ Übernehmen ({a} Datei(en))", a = gut.len()))).clicked() {
-                self.dbs.vorschau = None;
-                self.db_dateien_uebernehmen(gut.clone());
+                if let Some(v) = self.dbs.vorschau.take() {
+                    self.db_dateien_uebernehmen(v);
+                }
             }
             if ui.button(tr!("✖ Verwerfen")).clicked() {
                 self.dbs.vorschau = None;
@@ -1438,15 +1524,17 @@ mod tests {
             .unwrap();
             e(&mut app);
             let v = app.dbs.vorschau.take().unwrap();
-            assert_eq!(v.len(), 2);
-            for (_, r) in &v {
+            assert_eq!(v.dateien.len(), 2);
+            for (_, r) in &v.dateien {
                 let r = r.as_ref().unwrap();
                 assert_eq!(r.ersetzt.is_some(), runde == 1, "zweite Runde ersetzt die Quelle");
             }
-            let gut: Vec<(PathBuf, u64)> = v.into_iter().map(|(p, r)| (p, r.unwrap().fingerabdruck)).collect();
+            // Vergleich je Steuergerät: erste Runde neu, zweite unverändert
+            let vg = v.dateien[0].1.as_ref().unwrap().vergleich.clone().unwrap().unwrap();
+            assert_eq!((vg.geraete.len(), vg.unveraendert), if runde == 0 { (1, 0) } else { (0, 1) }, "{vg:#?}");
             // Übernahme, ebenfalls bei gesperrter gemeinsamer Verbindung
             let e = mit_db(|_| {
-                app.db_dateien_uebernehmen(gut.clone());
+                app.db_dateien_uebernehmen(v.clone());
                 Ok(auftrag_abwarten(&mut app))
             })
             .unwrap();
@@ -1462,10 +1550,10 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| app.ui_datenbank(ui));
         });
         auftrag_abwarten(&mut app)(&mut app);
-        let fp = app.dbs.vorschau.take().unwrap().remove(0).1.unwrap().fingerabdruck;
+        let v = app.dbs.vorschau.take().unwrap();
         // nach der Vorschau geändert: nichts übernommen, alter Stand bleibt
         std::fs::write(&katalog, "[quelle]\nname = \"Syn Katalog\"\n[code_drv]\n\"00000004\" = \"geändert\"\n").unwrap();
-        app.db_dateien_uebernehmen(vec![(katalog.clone(), fp)]);
+        app.db_dateien_uebernehmen(v);
         auftrag_abwarten(&mut app)(&mut app);
         assert!(app.dbs.meldungen[0].starts_with('✗') && app.dbs.meldungen[0].contains("seit der Vorschau geändert"), "{:?}", app.dbs.meldungen);
         let (treffer, _) = mit_db(|d| d.katalog_suchen("4", db::textkatalog::Suchfeld::Kennung, 10)).unwrap();
@@ -1492,9 +1580,10 @@ mod tests {
             app.db_dateien_importieren(dateien.clone());
             let (n, max, ges) = bilder_bis(&mut app, &ctx, |a| a.dbs.vorschau.is_some());
             eprintln!("Runde {runde} Vorschau:   {n:>4} Bilder, längstes {:>6.0} ms, gesamt {:>6.0} ms", max.as_secs_f64() * 1e3, ges.as_secs_f64() * 1e3);
-            let gut: Vec<(PathBuf, u64)> = app.dbs.vorschau.take().unwrap().into_iter().map(|(p, r)| (p, r.expect("Vorschau ok").fingerabdruck)).collect();
+            let v = app.dbs.vorschau.take().unwrap();
+            assert!(v.dateien.iter().all(|(_, r)| r.is_ok()), "Vorschau ok");
             app.dbs.meldungen.clear();
-            app.db_dateien_uebernehmen(gut);
+            app.db_dateien_uebernehmen(v);
             let (n, max, ges) = bilder_bis(&mut app, &ctx, |a| !a.dbs.meldungen.is_empty());
             eprintln!("Runde {runde} Übernahme:  {n:>4} Bilder, längstes {:>6.0} ms, gesamt {:>6.0} ms  {:?}", max.as_secs_f64() * 1e3, ges.as_secs_f64() * 1e3, app.dbs.meldungen);
         }

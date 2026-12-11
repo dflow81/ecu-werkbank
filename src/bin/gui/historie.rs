@@ -60,6 +60,96 @@ impl App {
         }
     }
 
+    /// Vorschlag für einen Labelauftrag zum Scan Nummer `b` (aus seiner Datenabdeckung);
+    /// vorausgewählt sind alle passenden Geräte.
+    pub(super) fn hist_labelauftrag_vorbereiten(&mut self, b: usize) {
+        self.hist_datenabdeckung_fuer(b);
+        let Some((pfad, r)) = self.hist_scans.get(b) else { return };
+        let v = match &self.hist_datenabdeckung {
+            Some((_, Ok(a))) => ecu_werkbank::db::eigen::mit_db(|d| d.labelauftrag_vorschlag(r, a)).map_err(|e| format!("{e:#}")),
+            Some((_, Err(e))) => Err(e.clone()),
+            None => return,
+        };
+        let auswahl = match &v {
+            Ok(v) => v.kandidaten.iter().map(|k| k.passend()).collect(),
+            Err(_) => Vec::new(),
+        };
+        self.hist_labelauftrag = Some((pfad.clone(), v, auswahl));
+    }
+
+    /// Gewählte Geräte als Labelauftrag speichern; Anzahl der Geräte.
+    pub(super) fn hist_labelauftrag_speichern(&self, ziel: &std::path::Path) -> anyhow::Result<usize> {
+        let Some((_, Ok(v), auswahl)) = &self.hist_labelauftrag else { anyhow::bail!(tr!("Kein Labelauftrag vorbereitet.")) };
+        let gewaehlt: Vec<usize> = auswahl.iter().enumerate().filter(|(_, a)| **a).map(|(i, _)| i).collect();
+        let a = v.auftrag(&gewaehlt);
+        if a.steuergeraet.is_empty() {
+            anyhow::bail!(tr!("Kein passendes Gerät ausgewählt — kein Auftrag gespeichert."));
+        }
+        std::fs::write(ziel, a.text()?).map_err(|e| anyhow::anyhow!(tr!("{a} schreiben: {e}", a = ziel.display(), e = e)))?;
+        Ok(a.steuergeraet.len())
+    }
+
+    /// Auswahl und Speichern des Labelauftrags (unter der Datenabdeckung).
+    fn ui_labelauftrag(&mut self, ui: &mut egui::Ui) {
+        let mut schliessen = false;
+        let mut speichern = false;
+        let Some((_, v, auswahl)) = &mut self.hist_labelauftrag else { return };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong(tr!("Labelauftrag für den Konverter"));
+            match v {
+                Err(e) => {
+                    ui.colored_label(stufe_color(Stufe::Hinweis), e.as_str());
+                }
+                Ok(v) => {
+                    ui.weak(tr!("Enthält nur Hersteller, Teilenummer, Diagnoseadresse, einen relativen Katalogpfad und die fehlenden Kategorien — keine Fahrgestellnummer, kein Kennzeichen, keine Notizen. Der Konverter sucht die Namen im dort gewählten Klartext-Katalog; sein Datenpaket kommt über die normale Importvorschau."));
+                    ui.label(match &v.hersteller {
+                        Some(h) => tr!("Hersteller: {h}", h = h),
+                        None => tr!("Hersteller: nicht eindeutig — der Konverter nimmt seine eigene Auswahl."),
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(tr!("Alle passenden")).clicked() {
+                            for (a, k) in auswahl.iter_mut().zip(&v.kandidaten) {
+                                *a = k.passend();
+                            }
+                        }
+                        if ui.button(tr!("Keine")).clicked() {
+                            auswahl.iter_mut().for_each(|a| *a = false);
+                        }
+                    });
+                    egui::ScrollArea::vertical().id_source("hist_labelauftrag").max_height(320.0).show(ui, |ui| {
+                        for (k, a) in v.kandidaten.iter().zip(auswahl.iter_mut()) {
+                            let z = k.zeilen();
+                            ui.add_enabled(k.passend(), egui::Checkbox::new(a, &z[0]));
+                            for zeile in &z[1..] {
+                                ui.add(egui::Label::new(egui::RichText::new(zeile).monospace().weak()).wrap());
+                            }
+                        }
+                    });
+                    let n = auswahl.iter().filter(|a| **a).count();
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(n > 0, egui::Button::new(tr!("💾 Speichern … ({a} Geräte)", a = n))).clicked() {
+                            speichern = true;
+                        }
+                        if ui.button(tr!("Schließen")).clicked() {
+                            schliessen = true;
+                        }
+                    });
+                }
+            }
+        });
+        if speichern {
+            if let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).set_file_name("labelauftrag.toml").save_file() {
+                self.status = match self.hist_labelauftrag_speichern(&p) {
+                    Ok(n) => tr!("Labelauftrag mit {n} Steuergerät(en) gespeichert: {a}", n = n, a = p.display()),
+                    Err(e) => format!("{e:#}"),
+                };
+            }
+        }
+        if schliessen {
+            self.hist_labelauftrag = None;
+        }
+    }
+
     pub(super) fn ui_historie(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::history;
         self.ui_anonym(&ui.ctx().clone());
@@ -242,10 +332,21 @@ impl App {
                         }
                         None => {}
                     }
+                    if matches!(&self.hist_datenabdeckung, Some((_, Ok(_)))) {
+                        let fuer_diesen = self.hist_labelauftrag.as_ref().is_some_and(|(p, _, _)| Some(p) == self.hist_scans.get(b).map(|(p, _)| p));
+                        if !fuer_diesen {
+                            self.hist_labelauftrag = None;
+                            if ui.button(tr!("📤 Labelauftrag exportieren …")).on_hover_text(tr!("Fehlende Namen eindeutig identifizierter Steuergeräte als Auftrag für den Konverter speichern.")).clicked() {
+                                self.hist_labelauftrag_vorbereiten(b);
+                            }
+                        }
+                        self.ui_labelauftrag(ui);
+                    }
                 });
             if offen.fully_closed() {
                 // beim nächsten Öffnen neu bestimmen (Datenbank kann sich geändert haben)
                 self.hist_datenabdeckung = None;
+                self.hist_labelauftrag = None;
             }
         }
         let (Some(a), Some(b)) = (self.hist_a, self.hist_b) else { return };
@@ -424,6 +525,161 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.ui_historie(ui));
         });
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Attrappe des Konverters (der echte liegt in einem eigenen Projekt): liest den
+    /// Auftrag, sucht die Labeldatei im synthetischen Klartext-Katalog (vollständiger
+    /// Pfad, sonst eindeutiger Dateiname nach Teilenummer), wertet die Zeilen mit
+    /// demselben Parser aus und schreibt ein gewöhnliches lokales Datenpaket nur mit
+    /// den gewünschten Kategorien.
+    fn konverter_attrappe(auftrag: &str, katalog: &[(&str, &[&str])]) -> String {
+        use ecu_werkbank::db::labelauftrag::{Fehlend, Labelauftrag};
+        let a = Labelauftrag::lesen(auftrag).unwrap();
+        let mut t = format!("[quelle]\nname = \"Labelnachtrag (Konverter)\"\nnur_lokal = true\n[[hersteller]]\nname = \"{}\"\n", a.hersteller.as_deref().unwrap_or("Volkswagen"));
+        for g in &a.steuergeraet {
+            let datei = match &g.labeldatei {
+                Some(l) => katalog.iter().find(|(p, _)| p.ends_with(l.as_str())),
+                None => {
+                    let muster = format!("{}-{}-{}.clb", &g.teilenummer[..3], &g.teilenummer[3..6], &g.teilenummer[6..9]);
+                    let v: Vec<_> = katalog.iter().filter(|(p, _)| p.ends_with(&muster)).collect();
+                    (v.len() == 1).then(|| v[0])
+                }
+            };
+            let Some((pfad, zeilen)) = datei else { continue };
+            let n = ecu_werkbank::db::rohlabels::auswerten(&zeilen.iter().map(|z| z.to_string()).collect::<Vec<_>>());
+            t += &format!("[[hersteller.steuergeraet]]\nadresse = {}\nname = \"{}\"\nteilenummer = \"{}\"\n", g.adresse, g.teilenummer, g.teilenummer);
+            if g.fehlend.contains(&Fehlend::Anpassung) {
+                t += &format!("anpassung = [{}]\n", n.kanaele.iter().map(|(k, v)| format!("{{ kanal = {k}, name = \"{v}\" }}")).collect::<Vec<_>>().join(", "));
+            }
+            if g.fehlend.contains(&Fehlend::Codierung) {
+                t += &format!(
+                    "codierung = [{}]\n",
+                    n.codierung.iter().map(|((b, x), v)| match x { Some(x) => format!("{{ byte = {b}, bit = {x}, name = \"{v}\" }}"), None => format!("{{ byte = {b}, name = \"{v}\" }}") }).collect::<Vec<_>>().join(", ")
+                );
+            }
+            if g.fehlend.contains(&Fehlend::Messwertfelder) {
+                t += &format!(
+                    "[hersteller.steuergeraet.diagnosereferenz]\nmesswertfelder = [{}]\n",
+                    n.felder.iter().map(|((b, f), v)| format!("{{ block = {b}, feld = {f}, name = \"{v}\", labeldatei = \"{pfad}\" }}")).collect::<Vec<_>>().join(", ")
+                );
+            }
+        }
+        t
+    }
+
+    /// Ganzer Ablauf mit synthetischen Dateien: Datenabdeckung öffnen, Labelauftrag
+    /// erzeugen, Katalog im Konverter (Attrappe) auswerten, erzeugte TOML in der
+    /// Vorschau prüfen, nach einer Änderung der Datenbank neu vergleichen,
+    /// übernehmen und die aktualisierte Datenabdeckung kontrollieren.
+    #[test]
+    fn labelauftrag_ganzer_ablauf() {
+        use ecu_werkbank::db::datenabdeckung::Stand;
+        use ecu_werkbank::db::importvergleich::Kategorie;
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-labelauftrag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let paket = ecu_werkbank::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\nwmi = [\"WVW\"]\n[[hersteller.steuergeraet]]\nadresse = 0x19\nname = \"Gateway\"\nteilenummer = \"9Z9907530AA\"\nprotokoll = \"TP20\"\nanpassung = [{ kanal = 3, name = \"Kanal Syn\" }]\n",
+            false,
+        )
+        .unwrap();
+        mit_db(|d| d.paket_importieren(&paket, ecu_werkbank::db::QuellArt::User).map(|_| ())).unwrap();
+        let v = ecu_werkbank::vehicle::create("T-LA 1", "", "Demo").unwrap();
+        let m = |p: &str, adr: u16, name: &str, ident: &[&str]| ModuleReport { protocol: p.into(), address: Some(adr), name: name.into(), can: String::new(), ident: ident.iter().map(|s| s.to_string()).collect(), vin: None, dtcs: Some(Vec::new()) };
+        let mut r = ScanReport {
+            created: "11.12.2026 09:00".into(),
+            timestamp: 1,
+            vin: Some("WVWZZZ1KZ9W000042".into()),
+            note: "Notiz bleibt privat".into(),
+            modules: vec![
+                m("Import", 0x19, "Gateway", &["9Z9907530AA", "Labeldatei DRV\\9Z9-907-530-V2.clb"]),
+                m("UDS", 0x46, "Komfort", &["9Z9959433  0010"]),
+                m("UDS", 0x47, "Komfort 2", &["9Z9959433  0010"]),
+                m("UDS", 0x44, "Lenkhilfe", &["Lenkung"]),
+            ],
+            ..Default::default()
+        };
+        r.vehicle = v.key.clone();
+        ecu_werkbank::history::save(&r).unwrap();
+        let mut app = App::new();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.hist_refresh();
+        let b = app.hist_b.expect("ein Scan");
+
+        // 1. Datenabdeckung öffnen, Auftrag vorbereiten: drei passende, Lenkhilfe übersprungen
+        app.hist_labelauftrag_vorbereiten(b);
+        let (_, vorschlag, auswahl) = app.hist_labelauftrag.as_ref().unwrap();
+        let vorschlag = vorschlag.as_ref().unwrap().clone();
+        assert_eq!(auswahl, &vec![true, true, true, false]);
+        assert!(vorschlag.kandidaten[3].ausschluss.is_some());
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_labelauftrag(ui));
+        });
+        // nur ein Gerät gewählt: nur das im Auftrag; dann alle passenden
+        app.hist_labelauftrag.as_mut().unwrap().2 = vec![false, false, true, false];
+        let auftrag_datei = wurzel.join("auftrag.toml");
+        assert_eq!(app.hist_labelauftrag_speichern(&auftrag_datei).unwrap(), 1);
+        assert!(std::fs::read_to_string(&auftrag_datei).unwrap().contains("adresse = 71"));
+        app.hist_labelauftrag.as_mut().unwrap().2 = vec![true, true, true, false];
+        assert_eq!(app.hist_labelauftrag_speichern(&auftrag_datei).unwrap(), 3);
+        let auftrag = std::fs::read_to_string(&auftrag_datei).unwrap();
+        for privat in ["WVWZZZ", "T-LA", "Notiz", "Gateway", wurzel.to_str().unwrap()] {
+            assert!(!auftrag.contains(privat), "{privat} im Auftrag:\n{auftrag}");
+        }
+        assert!(auftrag.contains("labeldatei = \"DRV/9Z9-907-530-V2.clb\""), "{auftrag}");
+
+        // 2. Konverter (Attrappe) mit synthetischem Klartext-Katalog
+        let katalog: &[(&str, &[&str])] = &[
+            ("Labels/DRV/9Z9-907-530-V2.clb", &["001,1,Syn Drehzahl", "LC,00,1,Syn Bit", "A005,0,Nicht verlangt"]),
+            ("Labels/DRV/9Z9-959-433.clb", &["A003,0,Syn Kanal", "LC,01,0,Syn Byte Bit"]),
+        ];
+        let nachtrag = wurzel.join("nachtrag.toml");
+        std::fs::write(&nachtrag, konverter_attrappe(&auftrag, katalog)).unwrap();
+
+        // 3. Vorschau des erzeugten Pakets: neue Namen je Steuergerät
+        app.db_dateien_importieren(vec![nachtrag.clone()]);
+        app.dbs.auftrag.take().unwrap().rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()(&mut app);
+        let s = app.dbs.vorschau.clone().expect("Vorschau");
+        let vg = s.dateien[0].1.as_ref().unwrap().vergleich.clone().unwrap().unwrap();
+        assert_eq!(vg.geraete.len(), 3, "{vg:#?}");
+        let gw = vg.geraete.iter().find(|g| g.identitaet.adresse == Some(0x19)).unwrap();
+        assert_eq!((gw.zaehlung(Kategorie::Messwertfeld), gw.zaehlung(Kategorie::Codierung), gw.zaehlung(Kategorie::Anpassung)), ([1, 0, 0], [1, 0, 0], [0, 0, 0]));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_datenbank(ui));
+        });
+
+        // 4. Datenbank nach der Vorschau geändert: nichts übernommen, Vorschau neu
+        let eigen = ecu_werkbank::labels::LabelFile::parse("[ecu]\naddress = 0x46\nname = \"Komfort\"\npart = \"9Z9959433\"\n[[adaptation]]\nchannel = 3\nname = \"Eigener Kanal\"\n").unwrap();
+        mit_db(|d| d.label_speichern(None, &eigen).map(|_| ())).unwrap();
+        let s = app.dbs.vorschau.take().unwrap();
+        app.db_dateien_uebernehmen(s);
+        app.dbs.auftrag.take().unwrap().rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()(&mut app);
+        assert!(app.dbs.meldungen[0].contains("seit der Vorschau geändert"), "{:?}", app.dbs.meldungen);
+        app.dbs.auftrag.take().expect("neue Vorschau läuft").rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()(&mut app);
+        let s = app.dbs.vorschau.take().expect("neue Vorschau");
+        let vg = s.dateien[0].1.as_ref().unwrap().vergleich.clone().unwrap().unwrap();
+        let k46 = vg.geraete.iter().find(|g| g.identitaet.adresse == Some(0x46)).unwrap();
+        assert_eq!(k46.sicht_zaehlung(Kategorie::Anpassung), [0, 0, 0], "eigener Kanal geht vor: {k46:#?}");
+
+        // 5. übernehmen, Datenabdeckung neu: nichts fehlt mehr
+        app.db_dateien_uebernehmen(s);
+        app.dbs.auftrag.take().unwrap().rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()(&mut app);
+        assert!(app.dbs.meldungen.iter().all(|m| m.starts_with('✓')), "{:?}", app.dbs.meldungen);
+        app.hist_datenabdeckung = None;
+        app.hist_datenabdeckung_fuer(b);
+        let a = match &app.hist_datenabdeckung {
+            Some((_, Ok(a))) => a.clone(),
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(a.geraete[0].stand, Stand::Vorhanden, "{:?}", a.geraete[0]);
+        app.hist_labelauftrag_vorbereiten(b);
+        let v = app.hist_labelauftrag.as_ref().unwrap().1.as_ref().unwrap();
+        assert!(v.passende().is_empty(), "{:#?}", v.kandidaten);
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }

@@ -194,6 +194,9 @@ enum DbAktion {
         hersteller: String,
         #[arg(long, default_value = "")]
         lizenz: String,
+        /// Nur prüfen und je Steuergerät vergleichen (Paket und sichtbare Namen) — nichts übernehmen
+        #[arg(long)]
+        vorschau: bool,
     },
     /// Datenpaket (TOML oder JSON) übernehmen; gleiche Quelle wird ersetzt
     Paket {
@@ -848,7 +851,14 @@ enum Command {
     },
     /// Datenabdeckung: welche Messwertfelder, Anpassungskanäle und Codierbeschreibungen die
     /// Datenbank für die Steuergeräte des letzten gespeicherten Scans kennt (mit Quelle) — braucht --fahrzeug
-    Datenabdeckung,
+    Datenabdeckung {
+        /// Labelauftrag für den Konverter speichern (TOML): eindeutig identifizierte Geräte mit fehlenden Namen
+        #[arg(long)]
+        labelauftrag: Option<PathBuf>,
+        /// Nur diese Diagnoseadressen in den Auftrag (hex, z. B. 19; mehrfach möglich) — Standard: alle passenden
+        #[arg(long = "adresse", value_parser = parse_can_id)]
+        adressen: Vec<u16>,
+    },
     /// Fehlerspeicher-Protokoll aller Steuergeräte als PDF (oder .txt)
     Report {
         /// Ausgabedatei; Endung .pdf → PDF, sonst Text (Standard: Fahrzeugordner/berichte)
@@ -1884,13 +1894,37 @@ fn main() -> Result<()> {
             report(&be, out.as_deref(), &note, &db, !no_tp20, !no_history, voll, cli.fahrzeug.as_deref())
         }
         Command::History => history(cli.fahrzeug.as_deref()),
-        Command::Datenabdeckung => {
+        Command::Datenabdeckung { labelauftrag, adressen } => {
             let key = active_vehicle(cli.fahrzeug.as_deref())?.ok_or_else(|| anyhow::anyhow!(tr!("Bitte das Fahrzeug mit --fahrzeug angeben.")))?;
             let (_, r) = ecu_werkbank::history::letzter(&key).ok_or_else(|| anyhow::anyhow!(tr!("Noch kein Scan für {a} gespeichert.", a = key)))?;
-            for z in ecu_werkbank::db::eigen::mit_db(|d| d.datenabdeckung(&r))?.zeilen() {
+            let a = ecu_werkbank::db::eigen::mit_db(|d| d.datenabdeckung(&r))?;
+            for z in a.zeilen() {
                 println!("{z}");
             }
             println!("{}", tr!("Scan-Abdeckung (geantwortet/offen): {a}", a = r.abdeckung_kurz()));
+            if let Some(out) = labelauftrag {
+                let v = ecu_werkbank::db::eigen::mit_db(|d| d.labelauftrag_vorschlag(&r, &a))?;
+                println!();
+                for z in v.zeilen() {
+                    println!("{z}");
+                }
+                let auswahl: Vec<usize> = if adressen.is_empty() {
+                    v.passende()
+                } else {
+                    for x in &adressen {
+                        if !v.kandidaten.iter().any(|k| k.passend() && k.adresse == Some(*x)) {
+                            eprintln!("{}", tr!("Adresse {a}: kein passendes Gerät im Scan — übergangen.", a = format!("{x:02X}")));
+                        }
+                    }
+                    v.passende().into_iter().filter(|i| v.kandidaten[*i].adresse.is_some_and(|x| adressen.contains(&x))).collect()
+                };
+                let auftrag = v.auftrag(&auswahl);
+                if auftrag.steuergeraet.is_empty() {
+                    anyhow::bail!(tr!("Kein passendes Gerät ausgewählt — kein Auftrag gespeichert."));
+                }
+                std::fs::write(&out, auftrag.text()?).with_context(|| tr!("{a} schreiben", a = out.display()))?;
+                println!("{}", tr!("Labelauftrag mit {n} Steuergerät(en) gespeichert: {a}", n = auftrag.steuergeraet.len(), a = out.display()));
+            }
             Ok(())
         }
         Command::Fahrzeuge => fahrzeuge(),
