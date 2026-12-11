@@ -173,6 +173,16 @@ impl App {
         self.umbenennung_uebernehmen();
         self.active_vehicle = key;
         self.code_bk = None; // Codier-Helfer lädt die Sicherung des neuen Fahrzeugs
+        // gewähltes Steuergerät und Codierung gehören zum alten Auto
+        self.code_tp20 = None;
+        self.code_name.clear();
+        self.code_bytes.clear();
+        self.code_quelle = None;
+        self.code_read = None;
+        self.code_confirm = false;
+        self.code_kurz = None;
+        self.code_undo.clear();
+        self.code_edit = None;
         let f = ecu_werkbank::history::data_dir().join("aktives-fahrzeug");
         let _ = ecu_werkbank::ablage::schreiben(f, self.active_vehicle.clone().unwrap_or_default());
         // Labeldateien passen zu den Steuergeräten des Fahrzeugs

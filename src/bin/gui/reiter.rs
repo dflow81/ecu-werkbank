@@ -170,12 +170,16 @@ impl App {
                 self.run_clear();
             }
             if ui.button(tr!("🔧 Codierung")).clicked() {
+                match (parse_hex(&self.dtc_tx), parse_hex(&self.dtc_rx)) {
+                    (Some(tx), Some(rx)) => self.code_geraet_waehlen(None, tx, rx, ""),
+                    _ => {
+                        self.code_tx = self.dtc_tx.clone();
+                        self.code_rx = self.dtc_rx.clone();
+                        self.code_tp20 = None;
+                        self.code_name.clear();
+                    }
+                }
                 self.code_ecu = Some(addr);
-                self.code_tx = self.dtc_tx.clone();
-                self.code_rx = self.dtc_rx.clone();
-                self.code_tp20 = None;
-                self.code_quelle = None;
-                self.code_read = None;
                 self.tab = Tab::Codierung;
             }
             if ui.button(tr!("🚗 TP 2.0 (ältere Fahrzeuge)")).clicked() {
@@ -208,6 +212,77 @@ impl App {
     }
 
     /// Schlüssel der eigenen Codiertexte: TP 2.0 = 0x200 + Adresse, sonst TX.
+    /// Neueste Codier-Sicherung des gewählten Fahrzeugs laden (einmal, dann
+    /// zwischengespeichert; ↻ oder Fahrzeugwechsel leeren). Behalten werden
+    /// Einträge mit Codierung und alle TP-2.0-Geräte (Kurzcodierung: lesen).
+    pub(super) fn code_bk_laden(&mut self) {
+        if self.code_bk.is_some() {
+            return;
+        }
+        let dir = self.active_vehicle.as_deref().map(ecu_werkbank::backup::backup_dir);
+        self.code_bk = Some(
+            ecu_werkbank::backup::list_all()
+                .into_iter()
+                .find(|(p, _)| dir.as_ref().is_some_and(|d| p.starts_with(d)))
+                .map(|(_, b)| (backup_label(&b), b.created.clone(), b.entries.into_iter().filter(|e| e.hat_codierung() || (e.protocol == "TP 2.0" && e.address.is_some())).collect()))
+                .unwrap_or_default(),
+        );
+    }
+
+    /// Steuergerät für die Codierung wählen (Liste links, Fahrzeug-Seite,
+    /// Fehlerspeicher): Adresse bzw. CAN-IDs und Namen übernehmen. Hat die
+    /// neueste Codier-Sicherung eine Codierung dafür, wird sie der Ausgangsstand;
+    /// sonst bleibt das Feld leer, bis „Vom Steuergerät lesen“.
+    pub(super) fn code_geraet_waehlen(&mut self, tp20: Option<u8>, tx: u16, rx: u16, name: &str) {
+        self.code_bk_laden();
+        let eintrag = self.code_bk.as_ref().and_then(|(_, created, es)| {
+            es.iter()
+                .find(|e| match tp20 {
+                    Some(a) => e.protocol == "TP 2.0" && e.address == Some(u16::from(a)),
+                    None => e.protocol != "TP 2.0" && e.tx == tx,
+                })
+                .map(|e| (created.clone(), e.clone()))
+        });
+        self.code_tp20 = tp20;
+        self.code_tx = format!("{tx:#05x}");
+        self.code_rx = format!("{rx:#05x}");
+        self.code_ecu = match tp20 {
+            Some(a) => Some(u16::from(a)),
+            None => self.db.ecus_with_can().into_iter().find(|x| x.1 == tx).map(|x| x.0),
+        };
+        let geraet = tp20.map(u16::from).unwrap_or(tx);
+        let sw = self.active_vehicle.as_deref().and_then(|v| ecu_werkbank::swinfo::modul_fuer(v, geraet));
+        self.code_name = [name.to_string(), eintrag.as_ref().map(|(_, e)| e.name.clone()).unwrap_or_default(), sw.map(|m| m.name).unwrap_or_default()]
+            .into_iter()
+            .find(|n| !n.trim().is_empty())
+            .unwrap_or_default();
+        match eintrag.filter(|(_, e)| e.hat_codierung()) {
+            Some((created, e)) => {
+                let b = e.bytes();
+                self.code_bytes = b.iter().map(|x| format!("{x:02X}")).collect();
+                self.code_quelle = Some((tr!("Sicherung vom {a}", a = created), b));
+            }
+            None => {
+                self.code_bytes.clear();
+                self.code_quelle = None;
+            }
+        }
+        self.code_undo.clear();
+        self.code_kurz = None;
+        self.code_read = None;
+        self.code_confirm = false;
+        self.code_edit = None;
+    }
+
+    /// Ist dieses Gerät gerade auf der Codierseite gewählt?
+    pub(super) fn code_gewaehlt(&self, tp20: Option<u8>, tx: u16) -> bool {
+        match (tp20, self.code_tp20) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => parse_hex(&self.code_tx) == Some(tx),
+            _ => false,
+        }
+    }
+
     pub(super) fn code_text_key(&self) -> Option<u16> {
         match self.code_tp20 {
             Some(a) => Some(ecu_werkbank::codiertexte::tp20_key(a)),
@@ -264,58 +339,30 @@ impl App {
         ui.label(tr!("Codierung lesen, Bits ändern und selbst benennen. Deine Texte gelten für das Steuergerät (CAN-ID) und bleiben gespeichert."));
         ui.add_space(4.0);
 
-        // Steuergeräte aus der neuesten Codier-Sicherung (nur UDS mit Codierung)
-        if self.code_bk.is_none() {
-            // nur Sicherungen des gewählten Fahrzeugs
-            let dir = self.active_vehicle.as_deref().map(ecu_werkbank::backup::backup_dir);
-            self.code_bk = Some(
-                ecu_werkbank::backup::list_all()
-                    .into_iter()
-                    .find(|(p, _)| dir.as_ref().is_some_and(|d| p.starts_with(d)))
-                    .map(|(_, b)| (backup_label(&b), b.created.clone(), b.entries.into_iter().filter(|e| e.hat_codierung()).collect()))
-                    .unwrap_or_default(),
-            );
-        }
-        let mut laden: Option<ecu_werkbank::backup::CodingEntry> = None;
+        // Gewähltes Steuergerät (Auswahl in der Liste links)
+        self.code_bk_laden();
         let mut neu_laden = false;
-        if let Some((info, created, entries)) = &self.code_bk {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr!("Aus der Sicherung:"));
-                if entries.is_empty() {
-                    ui.weak(tr!("keine (Reiter „Codier-Sicherung“ legt eine an)"));
-                } else {
-                    let sel = self.code_text_key();
-                    let akt = entries.iter().find(|e| Some(e.text_key()) == sel).map(|e| e.title()).unwrap_or_else(|| tr!("— Steuergerät wählen —"));
-                    platz(ui, 300.0);
-                    egui::ComboBox::from_id_source("code_bk").selected_text(akt).width(280.0).show_ui(ui, |ui| {
-                        for e in entries {
-                            let n = self.code_texte.anzahl(e.text_key());
-                            let txt = if n > 0 { tr!("{a}  ({n} Texte)", a = e.title(), n = n) } else { e.title() };
-                            if ui.selectable_label(Some(e.text_key()) == sel, txt).clicked() {
-                                laden = Some(e.clone());
-                            }
-                        }
-                    });
-                    ui.weak(info.as_str()).on_hover_text(tr!("Neueste Sicherung vom {a}", a = created));
-                }
-                if ui.small_button("↻").on_hover_text(tr!("Sicherungen neu laden")).clicked() {
-                    neu_laden = true;
-                }
-            });
-            if let Some(e) = &laden {
-                let b = e.bytes();
-                self.code_tp20 = if e.protocol == "TP 2.0" { e.address.map(|a| a as u8) } else { None };
-                self.code_kurz = None;
-                self.code_tx = format!("{:#05x}", e.tx);
-                self.code_rx = format!("{:#05x}", e.rx);
-                self.code_ecu = e.address.or_else(|| self.db.ecus_with_can().into_iter().find(|x| x.1 == e.tx).map(|x| x.0));
-                self.code_bytes = b.iter().map(|x| format!("{x:02X}")).collect();
-                self.code_quelle = Some((tr!("Sicherung vom {a}", a = created), b));
-                self.code_read = None;
-                self.code_confirm = false;
-                self.code_edit = None;
+        ui.horizontal_wrapped(|ui| {
+            let wer = match self.code_tp20 {
+                Some(a) => format!("TP 2.0 {a:#04x}"),
+                None => format!("UDS {}", self.code_tx),
+            };
+            if self.code_name.is_empty() {
+                ui.strong(wer);
+            } else {
+                ui.strong(format!("{wer}  {}", self.code_name));
             }
-        }
+            if let Some((info, created, entries)) = &self.code_bk {
+                if entries.is_empty() {
+                    ui.weak(tr!("· keine Codier-Sicherung (Reiter „Codier-Sicherung“ legt eine an)"));
+                } else {
+                    ui.weak(format!("· {info}")).on_hover_text(tr!("Neueste Sicherung vom {a}", a = created));
+                }
+            }
+            if ui.small_button("↻").on_hover_text(tr!("Sicherungen neu laden")).clicked() {
+                neu_laden = true;
+            }
+        });
         if neu_laden {
             self.code_bk = None;
         }
@@ -356,6 +403,7 @@ impl App {
                 }
                 if ui.small_button(tr!("UDS-Steuergerät eingeben")).clicked() {
                     self.code_tp20 = None;
+                    self.code_name.clear();
                     self.code_quelle = None;
                     self.code_read = None;
                 }
@@ -886,16 +934,26 @@ impl App {
     /// keine eigenen Labels da sind —, Anzeigenamen nur bei genau passender
     /// Teilenummer und Adresse) zurück. Je Gerät (Teilenummer@Adresse) einmal.
     pub(super) fn code_bits_aus_datenbank(&mut self) -> (Vec<ecu_werkbank::labels::Coding>, ecu_werkbank::db::anzeigenamen::Anzeigenamen) {
-        use ecu_werkbank::db::anzeigenamen::{falls_vorhanden_mit, Geraeteadresse};
+        use ecu_werkbank::db::anzeigenamen::{diagnoseadresse_falls_vorhanden, falls_vorhanden_mit, Geraeteadresse};
         let uds_tx = if self.code_tp20.is_none() { u16::from_str_radix(self.code_tx.trim().trim_start_matches("0x"), 16).ok() } else { None };
-        let (teil, adresse, geraet) = match self.code_tp20 {
-            Some(a) => (self.tp_teilenummer(a), Some(u16::from(a)), Some(Geraeteadresse::Tp20(a))),
-            None => {
-                let adresse = uds_tx.and_then(|tx| self.db.adresse_zu_tx(tx));
-                (self.active_vehicle.as_deref().zip(uds_tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)), adresse, adresse.map(Geraeteadresse::Diagnose))
-            }
+        let teil = match self.code_tp20 {
+            Some(a) => self.tp_teilenummer(a),
+            None => self.active_vehicle.as_deref().zip(uds_tx).and_then(|(v, tx)| ecu_werkbank::swinfo::teilenummer_fuer(v, tx)),
         };
         let Some(teil) = teil else { return Default::default() };
+        // Diagnoseadresse: Verbauliste bzw. belegte TP-2.0-Umsetzung, eigene Labels
+        // (CAN-ID), sonst die Adresse, an der die Teilenummer in der Datenbank
+        // steht (bei mehreren entscheidet der Gerätename).
+        let verbau = self.verbau_paare();
+        let geraet = match self.code_tp20 {
+            Some(a) if verbau.iter().chain(ecu_werkbank::db::anzeigenamen::TP20_BELEGT).any(|(t, _)| *t == a) => Some(Geraeteadresse::Tp20(a)),
+            Some(a) => Some(diagnoseadresse_falls_vorhanden(&teil, &self.code_name, Some(u16::from(a))).map(Geraeteadresse::Diagnose).unwrap_or(Geraeteadresse::Tp20(a))),
+            None => uds_tx.and_then(|tx| self.db.adresse_zu_tx(tx)).or_else(|| diagnoseadresse_falls_vorhanden(&teil, &self.code_name, None)).map(Geraeteadresse::Diagnose),
+        };
+        let adresse = geraet.and_then(|g| match g.diagnoseadressen(&verbau).as_slice() {
+            [x] => Some(*x),
+            _ => None,
+        });
         // Schlüssel mit Adresse: gleiche Teilenummer an zwei Adressen (Kombi/Wegfahrsperre).
         // Bei UDS dazu die Zahl der Scans: ein neuer Scan kann eine andere Motorkennung
         // melden (Rohlabels). Fahrzeugwechsel und Datenbank-Änderungen leeren den Speicher.
@@ -912,9 +970,126 @@ impl App {
                 .unwrap_or_default();
             // Motorkennung, die dieses Steuergerät im letzten Scan gemeldet hat (nur für die Rohlabels)
             let motor = self.active_vehicle.as_deref().zip(uds_tx).and_then(|(v, tx)| ecu_werkbank::swinfo::motorkennung_fuer(v, tx));
-            let namen = geraet.map(|g| falls_vorhanden_mit(&teil, g, &self.verbau_paare(), motor.as_deref())).unwrap_or_default();
+            let namen = geraet.map(|g| falls_vorhanden_mit(&teil, g, &verbau, motor.as_deref())).unwrap_or_default();
             self.code_wissen = Some((teil_schluessel, bits, namen));
         }
         self.code_wissen.as_ref().map(|(_, b, n)| (b.clone(), n.clone())).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hintergrund::tests::testumgebung;
+    use ecu_werkbank::backup::{CodingBackup, CodingEntry};
+    use ecu_werkbank::db::{eigen::mit_db, paket::Datenpaket, QuellArt};
+
+    fn paket(quelle: &str, adresse: u16, teil: &str, sg: &str) -> Datenpaket {
+        Datenpaket::aus_text(
+            &format!(
+                "[quelle]\nname = \"{quelle}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = {adresse}\nname = \"{sg}\"\nteilenummer = \"{teil}\"\n\
+                 codierung = [{{ byte = 0, bit = 1, name = \"Bit {sg}\" }}]\n"
+            ),
+            false,
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eintrag(protocol: &str, address: Option<u16>, name: &str, tx: u16, rx: u16, part: &str, data_hex: &str, did: Option<u16>) -> CodingEntry {
+        CodingEntry { protocol: protocol.into(), address, name: name.into(), tx, rx, did, part: part.into(), data_hex: data_hex.into(), note: String::new() }
+    }
+
+    fn modul(protocol: &str, adresse: &str, name: &str, teil: &str) -> ecu_werkbank::swinfo::ModulSw {
+        ecu_werkbank::swinfo::ModulSw { protocol: protocol.into(), adresse: adresse.into(), name: name.into(), teilenummer: teil.into(), ..Default::default() }
+    }
+
+    /// Golf 6 ohne Verbauliste und ohne passende Label-Dateien: Ein Klick auf ein
+    /// Steuergerät der Sicherung übernimmt Codierung und Namen, und die Klartexte
+    /// kommen über die Teilenummer aus der Datenbank — auch bei UDS (nur CAN-ID),
+    /// gleicher Teilenummer an zwei Adressen (Kombi/Wegfahrsperre) und bei
+    /// TP-2.0-Kanälen, deren Diagnoseadresse anders ist (Einparkhilfe 1D → 10).
+    #[test]
+    fn steuergeraet_waehlen_uebernimmt_codierung_und_klartexte() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        mit_db(|d| {
+            d.paket_importieren(&paket("A", 0x17, "5K0920860F", "Schalttafeleinsatz"), QuellArt::User)?;
+            d.paket_importieren(&paket("B", 0x25, "5K0920860F", "Wegfahrsperre"), QuellArt::User)?;
+            d.paket_importieren(&paket("C", 0x08, "5K0907044BD", "Klima"), QuellArt::User)?;
+            d.paket_importieren(&paket("D", 0x10, "1K9919475", "Einparkhilfe 2"), QuellArt::User)?;
+            // eigene Labels, früher unter der TP-2.0-Kanaladresse angelegt
+            d.paket_importieren(&paket("E", 0x1D, "1K9919475  0001", "Einparkhilfe"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        let mut app = App::new();
+        let v = ecu_werkbank::vehicle::create("T-COD 1", "", "Golf").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        let stand = ecu_werkbank::swinfo::Stand {
+            created: "11.12.2026 16:24".into(),
+            timestamp: 1,
+            vin: None,
+            module: vec![
+                modul("UDS", "ID 0x711", "Wegfahrsperre", "5K0920860F"),
+                modul("UDS", "ID 0x714", "Kombiinstrument", "5K0920860F"),
+                modul("UDS", "ID 0x746", "Klimaanlage", "5K0907044BD"),
+                modul("TP 2.0", "0x1d", "Einparkhilfe", "1K9919475"),
+            ],
+        };
+        ecu_werkbank::swinfo::save(&v.key, &stand).unwrap();
+        ecu_werkbank::backup::save(&CodingBackup {
+            created: "11.12.2026 16:24".into(),
+            timestamp: 2,
+            vin: None,
+            transport: String::new(),
+            vehicle: v.key.clone(),
+            entries: vec![
+                eintrag("UDS", None, "", 0x714, 0x77E, "5K0920860F", "17 0F 00", Some(0x0600)),
+                eintrag("UDS", None, "", 0x746, 0x7B0, "5K0907044BD", "00 02", Some(0x0600)),
+                eintrag("TP 2.0", Some(0x1D), "Einparkhilfe", 0x7BA, 0x300, "1K9919475  0001", "11 00 02", Some(0x0600)),
+                eintrag("TP 2.0", Some(0x22), "Tür Fahrer", 0x310, 0x300, "1K0959701AE", "31 4B", None),
+                eintrag("UDS", None, "", 0x715, 0x77F, "5K0959655", "", Some(0x0600)),
+            ],
+        })
+        .unwrap();
+
+        // Liste: Geräte mit Codierung und alle TP-2.0-Geräte, nicht das unlesbare
+        app.code_bk_laden();
+        let liste: Vec<String> = app.code_bk.as_ref().unwrap().2.iter().map(|e| e.title()).collect();
+        assert_eq!(liste.len(), 4, "{liste:?}");
+
+        // UDS-Kombi: Codierung aus der Sicherung, Name aus dem Softwarestand, Klartext von 0x17
+        app.code_geraet_waehlen(None, 0x714, 0x77E, "");
+        assert_eq!((app.code_bytes.as_str(), app.code_tx.as_str(), app.code_tp20, app.code_name.as_str()), ("170F00", "0x714", None, "Kombiinstrument"));
+        assert!(app.code_quelle.as_ref().is_some_and(|(q, b)| q.contains("11.12.2026") && b == &[0x17, 0x0F, 0x00]));
+        let (_, n) = app.code_bits_aus_datenbank();
+        assert_eq!((n.adresse, n.codierung.get(&(0, Some(1))).map(|e| e.name.as_str())), (Some(0x17), Some("Bit Schalttafeleinsatz")));
+        assert!(app.code_gewaehlt(None, 0x714) && !app.code_gewaehlt(None, 0x746));
+
+        // UDS-Klima: einzige Adresse der Teilenummer
+        app.code_geraet_waehlen(None, 0x746, 0x7B0, "");
+        assert_eq!(app.code_bits_aus_datenbank().1.codierung.get(&(0, Some(1))).map(|e| e.name.clone()), Some("Bit Klima".into()));
+
+        // TP 2.0 Einparkhilfe: Kanal 1D, Diagnoseadresse 10
+        app.code_geraet_waehlen(Some(0x1D), 0x7BA, 0x300, "Einparkhilfe");
+        assert_eq!((app.code_bytes.as_str(), app.code_tp20), ("110002", Some(0x1D)));
+        let (_, n) = app.code_bits_aus_datenbank();
+        assert_eq!((n.adresse, n.codierung.get(&(0, Some(1))).map(|e| e.name.as_str())), (Some(0x10), Some("Bit Einparkhilfe 2")));
+        assert!(app.code_gewaehlt(Some(0x1D), 0));
+
+        // TP 2.0 ohne lange Codierung in der Sicherung: gewählt, Feld leer (lesen)
+        app.code_bytes = "FF".into();
+        app.code_geraet_waehlen(Some(0x22), 0x310, 0x300, "");
+        assert_eq!((app.code_bytes.as_str(), app.code_tp20, app.code_name.as_str()), ("", Some(0x22), "Tür Fahrer"));
+        assert!(app.code_quelle.is_none() && app.code_undo.is_empty());
+
+        // Fahrzeugwechsel: Auswahl gehört zum alten Auto
+        app.set_active_vehicle(None);
+        assert!(app.code_bytes.is_empty() && app.code_tp20.is_none() && app.code_name.is_empty() && app.code_bk.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 }

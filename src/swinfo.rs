@@ -250,9 +250,15 @@ pub fn save(vehicle: &str, s: &Stand) -> Result<std::path::PathBuf> {
 /// Teilenummer eines Steuergeräts aus der neuesten Software-Sicherung.
 /// `geraet` = TP-2.0-Adresse (< 0x100) oder UDS-Anfrage-ID.
 pub fn teilenummer_fuer(vehicle: &str, geraet: u16) -> Option<String> {
+    modul_fuer(vehicle, geraet).map(|m| m.teilenummer).filter(|t| !t.is_empty())
+}
+
+/// Eintrag des Steuergeräts (TP-2.0-Adresse unter 0x100, sonst UDS-Anfrage-ID)
+/// im neuesten Softwarestand des Fahrzeugs.
+pub fn modul_fuer(vehicle: &str, geraet: u16) -> Option<ModulSw> {
     let st = list(vehicle).pop()?;
     let gesucht = if geraet < 0x100 { format!("{geraet:#04x}") } else { format!("ID {geraet:#05x}") };
-    st.module.into_iter().find(|m| m.adresse == gesucht).map(|m| m.teilenummer).filter(|t| !t.is_empty())
+    st.module.into_iter().find(|m| m.adresse == gesucht)
 }
 
 /// Motorkennung („CGPA“) des Steuergeräts mit Anfrage-ID `tx` aus dem letzten

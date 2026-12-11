@@ -585,7 +585,9 @@ kasten("Die Teilenummer ist der Schlüssel",
        "Steuergeräts (z. B. 5K0937086) — die steht in jeder Kennung. Darum beim Eintragen die Teilenummer nicht "
        "vergessen. Mit <b>🔎 Teilenummer</b> siehst du, was die Datenbank zu einem Steuergerät weiß. Steckt dieselbe "
        "Teilenummer an zwei Adressen (z. B. Kombi und Wegfahrsperre in einem Gerät), hält ECUWerkbank die Angaben "
-       "je Adresse getrennt. Mit Adresse zeigt die Ansicht auch die <b>Labelzuordnung</b>: welche Labeldatei "
+       "je Adresse getrennt. Kennt das Programm die Diagnoseadresse nicht (UDS-Gerät nur mit CAN-ID, "
+       "TP-2.0-Gerät ohne gelesene Verbauliste), nimmt die Codierung die Adresse, an der die Teilenummer in der "
+       "Datenbank steht; bei zwei Adressen die, deren Name zum Gerät passt. Mit Adresse zeigt die Ansicht auch die <b>Labelzuordnung</b>: welche Labeldatei "
        "aus welcher Quelle verwendet wird oder warum keine. Einen Kandidaten kannst du ausdrücklich "
        "<b>bestätigen</b>; ändert sich die Datei oder verschwindet sie, wird die Wahl nicht mehr verwendet, bis du "
        "sie neu bestätigst.")

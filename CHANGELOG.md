@@ -2,6 +2,21 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Behoben
+- **Codierung: Steuergeräte-Liste übernimmt das Gerät.** Die Liste links zeigt jetzt die Steuergeräte des
+  Autos: aus der neuesten Codier-Sicherung, dazu in dieser Sitzung gefundene TP-2.0- und UDS-Geräte. Ein Klick
+  übernimmt Adresse bzw. CAN-IDs, Namen und die Codierung aus der Sicherung. Bisher standen dort nur Einträge
+  aus eigenen Labels, und ein Klick wählte nur die Labels; auf der Codierseite kam nichts an. Die Knöpfe
+  „Codierung“ der Fahrzeug- und Fehlerseite laden die Sicherung jetzt genauso. Ein Fahrzeugwechsel leert
+  die Auswahl.
+- **Codierung: Klartexte aus der Fahrzeug-Datenbank.** UDS-Geräte, die nur mit CAN-ID bekannt sind (Golf 6:
+  Kombi, Klima, Radio), bekamen keine Namen, weil die Diagnoseadresse nur über Label-Dateien gesucht wurde.
+  TP-2.0-Geräte ohne gelesene Verbauliste (Einparkhilfe 1D → 10, Anhänger 43 → 69) wurden unter der
+  Kanaladresse gesucht. Jetzt gilt die Adresse, an der die Teilenummer in der Datenbank steht. Bei zwei
+  Adressen (Kombi/Wegfahrsperre) entscheidet der Gerätename, sonst wird nicht geraten.
+
 ## 1.9.1 — 11.12.2026
 
 ### Behoben

@@ -502,6 +502,9 @@ struct App {
     code_kurz: Option<u32>,
     code_kurz_neu: String,
     code_kurz_ok: bool,
+    /// Name des gewählten Steuergeräts (Sicherung, Softwarestand, Suchlauf) —
+    /// entscheidet bei gleicher Teilenummer an zwei Adressen (Kombi/Wegfahrsperre)
+    code_name: String,
 
     // Softwarestände
     /// Angezeigter Softwarestand: (Fahrzeug-Schlüssel, Stand) — immer der des gewählten Fahrzeugs
@@ -1369,54 +1372,71 @@ impl eframe::App for App {
         // Verbindung oder Fahrzeug umgestellt: laufende Abfragen gehören zum alten Stand
         self.verbindung_nr();
 
-        // (b) Modul-Seitenleiste — nur dort, wo Steuergeräte gewählt werden
+        // (b) Steuergeräte-Liste der Codierung: die Geräte des Autos (neueste
+        // Codier-Sicherung, Suchlauf, Scan) — ein Klick übernimmt das Gerät
         if matches!(self.tab, Tab::Codierung) {
-        egui::SidePanel::left("module").resizable(true).default_width(200.0).show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.strong(tr!("Steuergeräte"));
-            ui.separator();
-            let ecus = self.db.ecus();
-            if ecus.is_empty() {
-                ui.weak(tr!("Keine eigenen Label-Dateien geladen.")).on_hover_text(tr!("Diese Liste zeigt nur Steuergeräte aus eigenen Label-Dateien. Namen aus der Fahrzeug-Datenbank (über die Teilenummer) erscheinen trotzdem in der Codieransicht."));
-            }
-            let mut clear = false;
-            for (addr, name) in &ecus {
-                let sel = self.selected_ecu == Some(*addr);
-                let label = format!("{addr:#04x}  {name}");
-                if ui.selectable_label(sel, label).clicked() {
-                    self.selected_ecu = if sel { None } else { Some(*addr) };
-                    clear = true;
-                }
-            }
-            if clear {
-                self.code_ecu = self.selected_ecu;
-            }
-            ui.add_space(10.0);
-            ui.separator();
-            ui.weak(tr!("Scan-Treffer (Hardware):"));
-            if self.scan_results.is_empty() {
-                ui.weak("—");
-            }
-            for (tx, rx) in &self.scan_results {
-                ui.monospace(tr!("● tx={tx} rx={rx}", tx = format!("{:#05x}", tx), rx = format!("{:#05x}", rx)));
-            }
-            if !self.tp_found.is_empty() {
+            self.code_bk_laden();
+            egui::SidePanel::left("module").resizable(true).default_width(220.0).show(ctx, |ui| {
                 ui.add_space(6.0);
-                ui.weak(tr!("TP 2.0 (ältere):"));
-                let mut pick = None;
-                for f in &self.tp_found {
-                    let text = format!("● {:#04x} {}", f.address, if f.name.is_empty() { f.ident.first().map(String::as_str).unwrap_or("") } else { &f.name });
-                    if ui.selectable_label(false, egui::RichText::new(text).monospace()).clicked() {
-                        pick = Some(f.address);
+                ui.strong(tr!("Steuergeräte"));
+                ui.separator();
+                // (TP-2.0-Adresse, Anfrage-ID, Antwort-ID, Name)
+                let mut wahl: Option<(Option<u8>, u16, u16, String)> = None;
+                egui::ScrollArea::vertical().id_source("code_geraete").show(ui, |ui| {
+                    let mut gezeigt_tp: Vec<u8> = Vec::new();
+                    let mut gezeigt_uds: Vec<u16> = Vec::new();
+                    if let Some((_, created, entries)) = &self.code_bk {
+                        if !entries.is_empty() {
+                            ui.weak(tr!("Aus der Sicherung vom {a}:", a = created));
+                        }
+                        for e in entries {
+                            let tp = if e.protocol == "TP 2.0" { e.address.map(|a| a as u8) } else { None };
+                            let (adr, name) = match tp {
+                                Some(a) => (format!("{a:02X}"), e.name.clone()),
+                                None => (format!("{:03X}", e.tx), self.active_vehicle.as_deref().and_then(|v| ecu_werkbank::swinfo::modul_fuer(v, e.tx)).map(|m| m.name).unwrap_or_default()),
+                            };
+                            let name = if name.is_empty() { e.part.clone() } else { name };
+                            let n = self.code_texte.anzahl(e.text_key());
+                            let mut text = format!("{adr}  {name}");
+                            if n > 0 {
+                                text += &format!("  ({n})");
+                            }
+                            let r = ui.selectable_label(self.code_gewaehlt(tp, e.tx), text);
+                            let r = if e.hat_codierung() { r.on_hover_text(e.data_hex.as_str()) } else { r.on_hover_text(tr!("Keine lange Codierung in der Sicherung — „Vom Steuergerät lesen“ (auch Kurzcodierung).")) };
+                            if r.clicked() {
+                                wahl = Some((tp, e.tx, e.rx, name.clone()));
+                            }
+                            match tp {
+                                Some(a) => gezeigt_tp.push(a),
+                                None => gezeigt_uds.push(e.tx),
+                            }
+                        }
                     }
+                    let tp_neu: Vec<_> = self.tp_found.iter().filter(|f| !gezeigt_tp.contains(&f.address)).collect();
+                    let uds_neu: Vec<_> = self.scan_results.iter().filter(|(tx, _)| !gezeigt_uds.contains(tx)).collect();
+                    if !tp_neu.is_empty() || !uds_neu.is_empty() {
+                        ui.add_space(6.0);
+                        ui.weak(tr!("Gefunden (diese Sitzung):"));
+                    }
+                    for f in tp_neu {
+                        let name = if f.name.is_empty() { f.ident.first().cloned().unwrap_or_default() } else { f.name.clone() };
+                        if ui.selectable_label(self.code_gewaehlt(Some(f.address), 0), format!("{:02X}  {name}", f.address)).clicked() {
+                            wahl = Some((Some(f.address), f.tx, f.rx, name));
+                        }
+                    }
+                    for (tx, rx) in uds_neu {
+                        if ui.selectable_label(self.code_gewaehlt(None, *tx), format!("{tx:03X}  UDS")).clicked() {
+                            wahl = Some((None, *tx, *rx, String::new()));
+                        }
+                    }
+                    if self.code_bk.as_ref().is_none_or(|(_, _, e)| e.is_empty()) && self.tp_found.is_empty() && self.scan_results.is_empty() {
+                        ui.weak(tr!("Noch keine Steuergeräte bekannt. Der Reiter „Codier-Sicherung“ liest alle Codierungen des Autos ein; danach stehen sie hier."));
+                    }
+                });
+                if let Some((tp, tx, rx, name)) = wahl {
+                    self.code_geraet_waehlen(tp, tx, rx, &name);
                 }
-                if let Some(a) = pick {
-                    self.tp_addr = format!("{a:#04x}");
-                    self.tab = Tab::Tp20;
-                }
-            }
-        });
-
+            });
         }
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {

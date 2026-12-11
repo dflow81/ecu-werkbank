@@ -585,6 +585,67 @@ impl Db {
     }
 }
 
+impl Db {
+    /// Diagnoseadresse eines Geräts, dessen Adresse das Programm nicht kennt
+    /// (UDS nur mit CAN-ID, TP-2.0-Kanal ohne gelesene Verbauliste): die Adresse,
+    /// an der genau diese Teilenummer in der Datenbank steht. Steht sie an
+    /// mehreren (Kombi 17 und Wegfahrsperre 25), entscheidet der Name des Geräts
+    /// (Datenbankname oder genormte Adressbezeichnung). Sonst `None` — nie raten.
+    /// `kanal`: TP-2.0-Kanaladresse des Geräts. Steht die Teilenummer auch unter
+    /// einer anderen Adresse, ist der Kanal selbst nicht gemeint (eigene Labels,
+    /// die unter dem Kanal angelegt wurden).
+    pub fn diagnoseadresse_zur_teilenummer(&self, teilenummer: &str, name: &str, kanal: Option<u16>) -> Result<Option<u16>> {
+        let gesucht = norm(teilenummer);
+        if gesucht.len() < 9 {
+            return Ok(None);
+        }
+        let mut st = self.con.prepare("SELECT software_number, diagnostic_address, ecu_name FROM ecu WHERE software_number <> '' AND diagnostic_address IS NOT NULL")?;
+        let treffer: Vec<(u16, String)> = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u16>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default())))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(t, ..)| norm(t) == gesucht)
+            .map(|(_, a, n)| (a, n))
+            .collect();
+        let mut adressen: Vec<u16> = treffer.iter().map(|(a, _)| *a).collect();
+        adressen.sort_unstable();
+        adressen.dedup();
+        if let Some(k) = kanal.filter(|_| adressen.len() > 1) {
+            adressen.retain(|a| *a != k);
+        }
+        if let [a] = adressen.as_slice() {
+            return Ok(Some(*a));
+        }
+        let passend: Vec<u16> = adressen
+            .into_iter()
+            .filter(|a| name_passt(name, crate::systems::name(*a)) || treffer.iter().any(|(x, n)| x == a && name_passt(name, n)))
+            .collect();
+        Ok(match passend.as_slice() {
+            [a] => Some(*a),
+            _ => None,
+        })
+    }
+}
+
+/// Beschreiben zwei Gerätenamen dasselbe Gerät? Ein bedeutungstragendes Wort
+/// (ab 5 Buchstaben, nicht „Steuergerät“) des einen steckt im anderen.
+fn name_passt(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let woerter = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 5 && !matches!(*w, "steuergerät" | "steuergeraet" | "elektronik")).map(str::to_string).collect()
+    };
+    woerter(&a).iter().any(|w| b.contains(w.as_str())) || woerter(&b).iter().any(|w| a.contains(w.as_str()))
+}
+
+/// [`Db::diagnoseadresse_zur_teilenummer`] in der Nutzer-Datenbank (nur lesen).
+pub fn diagnoseadresse_falls_vorhanden(teilenummer: &str, name: &str, kanal: Option<u16>) -> Option<u16> {
+    let p = super::standard_pfad();
+    if !p.exists() {
+        return None;
+    }
+    Db::nur_lesen(&p).and_then(|d| d.diagnoseadresse_zur_teilenummer(teilenummer, name, kanal)).ok().flatten()
+}
+
 /// Anzeigenamen aus der Nutzer-Datenbank (nur lesen, eigene Verbindung — darf
 /// auch aus Hintergrund-Arbeiten aufgerufen werden). Leer ohne Datenbank.
 pub fn falls_vorhanden(teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)]) -> Anzeigenamen {
@@ -680,6 +741,52 @@ mod tests {
         let u = db.anzeigenamen("5K0920860F", Geraeteadresse::Tp20(0x07), &[(0x07, 0x17), (0x07, 0x25)]).unwrap();
         assert!(u.ist_leer() && u.adresse.is_none());
         assert!(u.hinweise.iter().all(|h| h.grund == Grund::Uneindeutig) && u.hinweise.len() == 2, "{:?}", u.hinweise);
+    }
+
+    /// Paket mit einem benannten Steuergerät und einem Codier-Bit.
+    fn paket_sg(quelle: &str, adresse: u16, teil: &str, sg: &str) -> Datenpaket {
+        Datenpaket::aus_text(
+            &format!(
+                "[quelle]\nname = \"{quelle}\"\nnur_lokal = true\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = {adresse}\nname = \"{sg}\"\nteilenummer = \"{teil}\"\n\
+                 codierung = [{{ byte = 0, bit = 1, name = \"Bit {sg}\" }}]\n"
+            ),
+            false,
+        )
+        .unwrap()
+    }
+
+    /// Adresse unbekannt (UDS nur mit CAN-ID, TP-2.0-Kanal ohne Verbauliste):
+    /// die Adresse, an der die Teilenummer steht; bei mehreren entscheidet der Name.
+    #[test]
+    fn diagnoseadresse_aus_teilenummer_und_name() {
+        let db = Db::im_speicher().unwrap();
+        db.paket_importieren(&paket_sg("A", 0x08, "5K0907044BD", "Klima-/Heizungsel."), QuellArt::User).unwrap();
+        db.paket_importieren(&paket_sg("B", 0x17, "5K0920860F", "Schalttafeleinsatz"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket_sg("C", 0x25, "5K0920860F", "Wegfahrsperre"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket_sg("D", 0x10, "1K9919475", "Einparkhilfe 2"), QuellArt::User).unwrap();
+        // eindeutig: Teilenummer steht nur an einer Adresse (Index und Schreibweise egal)
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0 907 044 BD 0608", "Klimaanlage", None).unwrap(), Some(0x08));
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("1K9919475  0001", "Einparkhilfe", None).unwrap(), Some(0x10));
+        // zwei Adressen: der Name entscheidet (Datenbankname oder genormte Adressbezeichnung)
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0920860F", "Wegfahrsperre", None).unwrap(), Some(0x25));
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0920860F", "Kombiinstrument", None).unwrap(), Some(0x17));
+        // ohne passenden Namen: nicht raten
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0920860F", "", None).unwrap(), None);
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0920860F", "Steuergerät", None).unwrap(), None);
+        // unbekannte oder nur ähnliche Teilenummer: nichts
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("5K0907044BE", "Klimaanlage", None).unwrap(), None);
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("", "Klimaanlage", None).unwrap(), None);
+        // TP 2.0: eigene Labels unter der Kanaladresse (0x1D) neben der Diagnoseadresse 0x10 —
+        // die Kanaladresse selbst ist dann nicht gemeint
+        db.paket_importieren(&paket_sg("E", 0x1D, "1K9919475  0001", "Einparkhilfe"), QuellArt::User).unwrap();
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("1K9919475", "Einparkhilfe", Some(0x1D)).unwrap(), Some(0x10));
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("1K9919475", "Einparkhilfe", None).unwrap(), None, "ohne Kanal: zwei passende Adressen");
+        // steht sie nur unter der Kanaladresse, bleibt es diese
+        db.paket_importieren(&paket_sg("F", 0x01, "03C906016", "Motorsteuergerät"), QuellArt::User).unwrap();
+        assert_eq!(db.diagnoseadresse_zur_teilenummer("03C906016", "Motor", Some(0x01)).unwrap(), Some(0x01));
+        // die gefundene Adresse liefert dann die Namen
+        let a = db.anzeigenamen("1K9919475", Geraeteadresse::Diagnose(0x10), &[]).unwrap();
+        assert_eq!(a.codierung[&(0, Some(1))].name, "Bit Einparkhilfe 2");
     }
 
     #[test]

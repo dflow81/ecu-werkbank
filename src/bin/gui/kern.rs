@@ -137,6 +137,7 @@ impl App {
             code_kurz: None,
             code_kurz_neu: String::new(),
             code_kurz_ok: false,
+            code_name: String::new(),
             sw_last: None,
             sw_fahrzeug: None,
             sw_diff: Vec::new(),
@@ -767,11 +768,7 @@ impl App {
                             self.tab = Tab::Tp20;
                         }
                         if ui.button(tr!("🔢 Codierung")).clicked() {
-                            self.code_kurz = None;
-                            self.code_tp20 = Some(a);
-                            self.code_quelle = None;
-                            self.code_read = None;
-                            self.code_confirm = false;
+                            self.code_geraet_waehlen(Some(a), 0, 0, &m.name);
                             self.tab = Tab::Codierung;
                         }
                         if ui.button(tr!("🔧 Anpassung")).clicked() {
@@ -792,12 +789,7 @@ impl App {
                     }
                 } else if let Some((tx, rx)) = ecu_werkbank::profil::parse_can(&m.can) {
                     if ui.button(tr!("🔢 Codierung")).clicked() {
-                        self.code_tp20 = None;
-                        self.code_tx = format!("{tx:#05x}");
-                        self.code_rx = format!("{rx:#05x}");
-                        self.code_quelle = None;
-                        self.code_read = None;
-                        self.code_confirm = false;
+                        self.code_geraet_waehlen(None, tx, rx, &m.name);
                         self.tab = Tab::Codierung;
                     }
                     if ui.button(tr!("🆔 Erweiterte Identifikation")).clicked() {
