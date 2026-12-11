@@ -55,7 +55,7 @@ impl App {
             ecu_werkbank::bussperre::belegen(&be, &super::hintergrund::erkennung_name())
         };
         let Ok(sperre) = sperre else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre;
             use ecu_werkbank::autoerkennung as a;
             use ecu_werkbank::erkennung as e;
@@ -327,7 +327,7 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _ = tx.send(ecu_werkbank::datensicherung::quelle_zurueckspielen(&zip, id, ersetzen).map_err(|e| format!("{e:#}")));
         });
         self.ds_quelle_job = Some(rx);
@@ -340,7 +340,7 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let r = ecu_werkbank::datensicherung::inhalt(&zip).map(|i| (zip, i)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
         });
@@ -466,7 +466,7 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _ = tx.send(ecu_werkbank::datensicherung::sichern(&ziel, behalten).map_err(|e| format!("{e:#}")));
         });
         self.ds_job = Some(rx);
@@ -1019,7 +1019,7 @@ impl App {
                 let be = self.backend();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Kilometerstand lesen")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let _ = tx.send(ecu_werkbank::km::ermitteln(&be, tacho, |_, _| {}).map_err(|e| format!("{e:#}")));
                 });

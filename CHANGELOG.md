@@ -2,6 +2,26 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Behoben
+- **Wertetexte nur vom richtigen Steuergerät:** Hatten zwei Steuergeräte dieselbe DID ohne Umrechnung,
+  aber verschiedene Wertetexte, konnte bei einem Gerät der Text des anderen erscheinen. Ein Text wird
+  jetzt nur angezeigt, wenn der Eintrag zu diesem Gerät gehört oder alle Geräte dieselben Texte haben;
+  sonst bleibt es bei der Zahl.
+- **ODX: Umrechnung nur für ein ganzes Feld:** Liefert eine Kennung mehrere Felder oder ein Feld aus
+  Teil-Bytes, wurden Texttabelle bzw. Umrechnung des ersten Feldes auf die ganze Antwort angewendet.
+  Solche Kennungen werden jetzt als Rohwert übernommen, mit Hinweis.
+- **ODX: Teilenummer und Adresse nachtragen:** ODX nennt beides nicht; ohne sie zeigt die Diagnose
+  die übernommenen Codierbits und Wertetexte nicht an. Der Import sagt das jetzt je Steuergerät.
+- **ODX: nicht übernommene Codierfelder** werden mit Namen und Grund genannt (auch ohne Byteposition,
+  breiter als ein Byte oder versetzt), Texttabellen mit leerem Bereich erzeugen keinen falschen Text.
+- **Wertetexte:** Ein Rohwert außerhalb des Bereichs der Datenbank wird beim Import abgelehnt statt
+  gekappt; negative Werte aus einer von Hand geänderten Datenbank werden übersprungen.
+- **Import-Vorschau:** Lässt sich der Datenbestand vor dem Übernehmen nicht prüfen (z. B. gesperrt),
+  wird dieser Fehler gemeldet statt „Datenbank hat sich geändert“.
+- **Oberfläche:** Alle Arbeits-Threads haben 8 MB Stack (bisher 2 MB), wie die Programme selbst.
+
 ## 1.9.0 — 11.12.2026
 
 ### Neu

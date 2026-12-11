@@ -614,7 +614,9 @@ impl Db {
         let mut st = self.con.prepare("SELECT ecu_id, did, raw, text FROM did_value_text ORDER BY ecu_id, did, raw")?;
         for z in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u16>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
             let (e, d, roh, t) = z?;
-            texte.entry((e, d)).or_default().push((u64::try_from(roh).unwrap_or(0), t));
+            if let Ok(roh) = u64::try_from(roh) {
+                texte.entry((e, d)).or_default().push((roh, t));
+            }
         }
         let v = zeilen
             .into_iter()

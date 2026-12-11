@@ -85,7 +85,7 @@ impl App {
                                 let stop = Arc::new(AtomicBool::new(false));
                                 let count = Arc::new(AtomicUsize::new(0));
                                 let (s2, c2, p2) = (stop.clone(), count.clone(), path.clone());
-                                std::thread::spawn(move || {
+                                crate::hintergrund::faden(move || {
                                     use ecu_werkbank::can::{CanSocket, EmbeddedFrame, Id, Socket};
                                     use std::io::Write;
                                     let Ok(sock) = CanSocket::open(&iface) else { return };

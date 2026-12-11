@@ -11,7 +11,7 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Codierungen sichern")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::backup::backup(&be, &db, true, |p| {
@@ -97,7 +97,7 @@ impl App {
                 let aktiv = self.active_vehicle.clone();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Notfall-Sicherung")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let vin = ecu_werkbank::profil::quick_vin(&be);

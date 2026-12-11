@@ -240,7 +240,7 @@ impl App {
         let be = self.backend();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(text.clone()) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             f(be, tx)
         });
@@ -484,7 +484,7 @@ impl App {
                     let be = self.backend();
                     let (tx, rx) = mpsc::channel();
                     let Some(sperre) = self.bus_belegen(tr!("Ereignis-Rekorder")) else { return };
-                    std::thread::spawn(move || {
+                    crate::hintergrund::faden(move || {
                         let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                         let t2 = tx.clone();
                         let r = rekorder::laufen(&be, &bloecke, &g, vor, nach, &ordner, &stop, &merken, |m| {
@@ -594,7 +594,7 @@ impl App {
                 let aktiv = self.active_vehicle.clone();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Anpassungen sichern")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = ecu_werkbank::labels::LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     // Fahrzeug: gewähltes, sonst über die VIN
@@ -812,7 +812,7 @@ impl App {
                     return;
                 }
             };
-            std::thread::spawn(move || {
+            crate::hintergrund::faden(move || {
                 let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                 let t2 = tx.clone();
                 let r = anpassung::fahrzeug_pruefen(&be, &s)
@@ -871,7 +871,7 @@ impl App {
                     return;
                 }
             };
-            std::thread::spawn(move || {
+            crate::hintergrund::faden(move || {
                 let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                 let r = anpassung::zurueckschreiben(&be, &s, &g, &dids, ohne).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(AnpMsg::Geschrieben(r));

@@ -23,7 +23,7 @@ impl App {
         let active = self.active_vehicle.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Schnell-Check")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::check::run(&be, &db, active.as_deref(), |p| {
@@ -168,7 +168,7 @@ impl App {
         let secs = f64::from(self.bat_seconds);
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Batterietest")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let tx2 = tx.clone();
             let res = ecu_werkbank::battery::measure(&be, secs, move |t, v| {

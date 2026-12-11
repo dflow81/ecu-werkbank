@@ -1251,9 +1251,12 @@ measured values with value texts, coding bits, adaptations) is
 texts and measured values mixed; header lines (`code;text`, `did;name;…`) switch, without a
 header every line is detected individually — see [beispiele/gemischt.csv](beispiele/gemischt.csv).
 **ODX/PDX** provides control units, fault texts, measured values (linear conversion, text
-tables as value texts) and coding bits (1-bit fields and whole bytes under identifier 0x0600
-or the only write service with bit fields). Whatever cannot be represented — such as
-piecewise different conversions or fields with 2 to 7 bits — is named individually on import.
+tables as value texts, each only for identifiers with one whole data field) and coding bits
+(1-bit fields and whole bytes under identifier 0x0600 or the only write service with bit
+fields). Whatever cannot be represented — such as piecewise different conversions or fields
+with 2 to 7 bits — is named individually on import. Part number and diagnostic address are not
+in the ODX: only once you add them in the database editor does diagnosis show the coding bits
+and value texts.
 
 **Fault location and fault type:** A fault consists of the component (e.g. “01627 parking aid
 sensor”) and the fault type (e.g. “14 defective”). With TP 2.0 the fault type is a number

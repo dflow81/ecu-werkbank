@@ -70,6 +70,7 @@ impl<T: 'static> BusArbeiter<T> {
             let (etx, erx) = mpsc::channel::<Ergebnis<T>>();
             std::thread::Builder::new()
                 .name("bus-arbeiter".into())
+                .stack_size(STAPEL)
                 .spawn(move || {
                     for arbeit in arx {
                         // Ein Fehler (panic) in einem Auftrag darf den Arbeiter nicht beenden,
@@ -481,8 +482,37 @@ impl App {
     }
 }
 
+/// Stack der Arbeits-Threads: 8 MB wie der Hauptthread unter Linux (Rust-Standard
+/// für eigene Threads sind 2 MB; Import mit Kopie und Vergleich braucht mehr).
+pub(crate) const STAPEL: usize = 8 << 20;
+
+/// Arbeits-Thread starten — für alle Threads der Oberfläche statt `std::thread::spawn`.
+pub(crate) fn faden<F, T>(f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new().stack_size(STAPEL).spawn(f).expect("Thread starten")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    /// Ein Thread der Oberfläche hat mehr als den Rust-Standard von 2 MB Stack.
+    #[test]
+    fn arbeits_thread_hat_grossen_stack() {
+        fn tief(n: u32) -> u64 {
+            let a = std::hint::black_box([n as u8; 64 * 1024]);
+            if n == 0 {
+                0
+            } else {
+                tief(n - 1) + u64::from(a[7])
+            }
+        }
+        // 40 Stufen à 64–128 KB (Debug-Build): über 2 MB, unter 8 MB
+        assert!(super::faden(|| tief(40)).join().unwrap() > 0);
+        assert_eq!(super::STAPEL, 8 << 20);
+    }
+
     use super::*;
 
     fn fehler(g: String) -> Ergebnis<String> {
@@ -931,7 +961,7 @@ pub(crate) mod tests {
         let (be2, st2) = (be.clone(), stand.clone());
         let lief = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = lief.clone();
-        let t = std::thread::spawn(move || {
+        let t = faden(move || {
             matches!(
                 bewacht(&be2, Belegung::Adapter, "Codierung schreiben", 1, &st2, || {
                     l2.store(true, AtomicOrdering::SeqCst);

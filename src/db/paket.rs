@@ -91,9 +91,12 @@ pub(crate) fn zusatz_eintragen(con: &rusqlite::Connection, ecu: i64, s: &PaketSt
     // Wertetexte: bei gleichem Rohwert gilt der spätere Eintrag
     for d in &s.dids {
         for w in d.texte.iter().filter(|w| !w.text.trim().is_empty()) {
+            let Ok(roh) = i64::try_from(w.wert) else {
+                bail!(crate::tr!("{s}, Kennung {d}: Rohwert {w} ist zu groß für einen Wertetext", s = &s.name, d = format!("{:04X}", d.did), w = w.wert));
+            };
             con.execute(
                 "INSERT OR REPLACE INTO did_value_text (ecu_id, did, raw, text, source_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![ecu, d.did, i64::try_from(w.wert).unwrap_or(i64::MAX), w.text.trim(), quelle],
+                params![ecu, d.did, roh, w.text.trim(), quelle],
             )?;
         }
     }
@@ -106,7 +109,10 @@ pub(crate) fn werttexte_laden(con: &rusqlite::Connection, ecu: i64) -> Result<Ha
     let mut out: HashMap<u16, Vec<PaketWerttext>> = HashMap::new();
     for z in st.query_map(params![ecu], |r| Ok((r.get::<_, u16>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
         let (did, roh, text) = z?;
-        out.entry(did).or_default().push(PaketWerttext { wert: u64::try_from(roh).unwrap_or(0), text });
+        // negativ kann nur eine von Hand geänderte Datenbank sein: überspringen
+        if let Ok(wert) = u64::try_from(roh) {
+            out.entry(did).or_default().push(PaketWerttext { wert, text });
+        }
     }
     Ok(out)
 }
@@ -701,6 +707,32 @@ dids = [
         assert_eq!(n, 0);
         // unbekanntes Feld im Wertetext: abgelehnt
         assert!(Datenpaket::aus_text(&text.replace("text = \"aus\"", "text = \"aus\", farbe = 1"), false).is_err());
+    }
+
+    /// Rohwerte außerhalb des Bereichs der Datenbank: beim Import abgelehnt (nicht gekappt),
+    /// beim Laden übersprungen (nicht zu 0 gemacht).
+    #[test]
+    fn wertetexte_ausserhalb_des_bereichs() {
+        let paket = |wert: &str| {
+            Datenpaket::aus_text(
+                &format!("[quelle]\nname = \"W\"\n[[hersteller]]\nname = \"VW\"\n[[hersteller.steuergeraet]]\nadresse = 9\nname = \"B\"\ndids = [{{ did = 1, name = \"S\", texte = [{{ wert = {wert}, text = \"x\" }}] }}]\n"),
+                false,
+            )
+            .unwrap()
+        };
+        let db = Db::im_speicher().unwrap();
+        // TOML kennt keine Zahlen über i64; aus JSON kann so ein Wert kommen
+        let mut gross = paket("0");
+        gross.hersteller[0].steuergeraete[0].dids[0].texte[0].wert = u64::MAX;
+        let e = db.paket_importieren(&gross, QuellArt::User);
+        assert!(e.is_err(), "zu großer Rohwert");
+        assert!(format!("{:#}", e.unwrap_err()).contains("18446744073709551615"));
+        db.paket_importieren(&paket("0"), QuellArt::User).unwrap();
+        db.con.execute("UPDATE did_value_text SET raw = -1", []).unwrap();
+        let d = db.alle_dids().unwrap();
+        assert!(d[0].texte.is_empty(), "negativer Rohwert wird nicht zu 0: {:?}", d[0].texte);
+        let ecu: i64 = db.con.query_row("SELECT id FROM ecu", [], |r| r.get(0)).unwrap();
+        assert!(werttexte_laden(&db.con, ecu).unwrap().is_empty());
     }
 
     #[test]

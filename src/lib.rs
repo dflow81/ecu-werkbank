@@ -156,7 +156,7 @@ pub fn raw_to_f64(data: &[u8]) -> f64 {
 /// sonst ASCII-Text oder Hex. Wird von CLI (`decode`/`rdid`) und GUI genutzt.
 pub fn format_value(db: &LabelDb, did: u16, data: &[u8]) -> String {
     if let Some(m) = db.measuring_any(did) {
-        if let Some(t) = m.werttext(data) {
+        if let Some(t) = db.werttext_fuer(None, None, did, data) {
             return format!("{} (DID {did:#06x}): {t}", m.name);
         }
         let scaled = raw_to_f64(data) * m.factor + m.offset;

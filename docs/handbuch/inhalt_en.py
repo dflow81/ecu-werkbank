@@ -557,7 +557,9 @@ p("For data packages the preview also compares <b>per control unit</b> (part num
   "<font face='DV-M'>db import --vorschau --datei …</font> shows the comparison and takes over nothing.")
 p("Measured values can have <b>value texts</b>: if the raw value read matches, a text is shown instead of the "
   "number (“0 = off”). From ODX/PDX they come from text tables, together with conversions and coding bits. "
-  "Whatever cannot be represented, such as piecewise different conversions, is named individually by the import.")
+  "Whatever cannot be represented, such as piecewise different conversions, is named individually by the import. "
+  "Part number and diagnostic address are not in the ODX: add them in the editor, then coding bits and value "
+  "texts appear.")
 h2("Viewing and editing content")
 p("Choose a source, click an entry on the left, change it on the right: name, address, part number, CAN identifiers, "
   "coding identifier, fault texts, measured values, coding bits (also “needs” and “not with”), adaptation channels and "

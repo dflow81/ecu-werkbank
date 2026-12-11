@@ -715,7 +715,7 @@ fn snapshot_values(raw: &[u8], db: &LabelDb) -> Vec<(String, String)> {
                 0xF405 => ("Kühlmitteltemperatur".into(), format!("{:.0} °C", v - 40.0)),
                 0xF40D => ("Geschwindigkeit".into(), format!("{v:.0} km/h")),
                 _ => match db.measuring_any(did) {
-                    Some(m) => match m.werttext(&data) {
+                    Some(m) => match db.werttext_fuer(None, None, did, &data) {
                         Some(t) => (m.name.clone(), t.to_string()),
                         None => (m.name.clone(), format!("{:.2} {}", v * m.factor + m.offset, m.unit).trim().to_string()),
                     },

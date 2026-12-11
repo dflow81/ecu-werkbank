@@ -28,6 +28,7 @@ impl DbAuftrag {
         let s2 = stand.clone();
         std::thread::Builder::new()
             .name("datenbank-import".into())
+            .stack_size(crate::hintergrund::STAPEL)
             .spawn(move || {
                 let melden = move |t: String| *s2.lock().unwrap_or_else(|e| e.into_inner()) = t;
                 let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arbeit(&melden))).unwrap_or_else(|_| {
@@ -41,6 +42,25 @@ impl DbAuftrag {
 }
 
 /// Stand einer Datei im Auftrag: „Datei 1 von 2 (a.toml): Datei lesen“.
+/// Was nach der Prüfung „Datenbestand seit der Vorschau unverändert?“ geschieht.
+#[derive(Debug, PartialEq)]
+enum Standpruefung {
+    /// unverändert: übernehmen
+    Weiter,
+    /// geändert: nichts übernehmen, Vorschau neu erstellen
+    NeuVergleichen,
+    /// Prüfung gescheitert: nichts übernehmen, Fehler melden
+    Fehler(String),
+}
+
+fn nach_standpruefung(r: anyhow::Result<bool>) -> Standpruefung {
+    match r {
+        Ok(true) => Standpruefung::Weiter,
+        Ok(false) => Standpruefung::NeuVergleichen,
+        Err(e) => Standpruefung::Fehler(tr!("✗ Datenbestand nicht prüfbar — nichts übernommen: {e}", e = format!("{e:#}"))),
+    }
+}
+
 fn stand_text(nr: usize, von: usize, p: &std::path::Path, schritt: db::import::Schritt) -> String {
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     tr!("Datei {n} von {m} ({d}): {s}", n = nr, m = von, d = name, s = schritt.text())
@@ -194,12 +214,16 @@ impl App {
             // betroffener Datenbestand seit der Vorschau geändert: erst neu vergleichen
             if let Ok(d) = &d {
                 melden(tr!("Datenbestand seit der Vorschau prüfen"));
-                if !db::import::stand_unveraendert(d, &stapel).unwrap_or(false) {
-                    let alle: Vec<PathBuf> = stapel.dateien.iter().map(|(p, _)| p.clone()).collect();
-                    return Box::new(move |app: &mut App| {
-                        app.dbs.meldungen = vec![tr!("⚠ Die Datenbank hat sich seit der Vorschau geändert — nichts übernommen, die Vorschau wird neu erstellt.")];
-                        app.db_dateien_importieren(alle);
-                    });
+                match nach_standpruefung(db::import::stand_unveraendert(d, &stapel)) {
+                    Standpruefung::Weiter => {}
+                    Standpruefung::NeuVergleichen => {
+                        let alle: Vec<PathBuf> = stapel.dateien.iter().map(|(p, _)| p.clone()).collect();
+                        return Box::new(move |app: &mut App| {
+                            app.dbs.meldungen = vec![tr!("⚠ Die Datenbank hat sich seit der Vorschau geändert — nichts übernommen, die Vorschau wird neu erstellt.")];
+                            app.db_dateien_importieren(alle);
+                        });
+                    }
+                    Standpruefung::Fehler(t) => return Box::new(move |app: &mut App| app.dbs.meldungen = vec![t]),
                 }
             }
             let zeilen: Vec<String> = match d {
@@ -1427,6 +1451,18 @@ mod tests {
     use super::*;
     use crate::hintergrund::tests::testumgebung;
     use std::time::{Duration, Instant};
+
+    /// Scheitert die Prüfung selbst (z. B. Datenbank gesperrt), ist das ein Fehler —
+    /// nicht „die Datenbank hat sich geändert“.
+    #[test]
+    fn standpruefung_fehler_wird_als_fehler_gemeldet() {
+        assert_eq!(nach_standpruefung(Ok(true)), Standpruefung::Weiter);
+        assert_eq!(nach_standpruefung(Ok(false)), Standpruefung::NeuVergleichen);
+        match nach_standpruefung(Err(anyhow::anyhow!("database is locked"))) {
+            Standpruefung::Fehler(t) => assert!(t.contains("database is locked") && !t.contains("geändert"), "{t}"),
+            x => panic!("{x:?}"),
+        }
+    }
 
     /// Labelzuordnung in der Datenbank-Ansicht: Grund ohne Treffer, Kandidat
     /// bestätigen (wird verwendet, auch im Bild), aufheben.

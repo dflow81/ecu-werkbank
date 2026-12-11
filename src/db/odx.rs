@@ -92,7 +92,7 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<OdxInhalt> {
             }
         }
         // Schreibdienste (0x2E) mit Bitfeldern: Kandidaten für die Codierung
-        let mut codier_kandidaten: Vec<(u16, Vec<PaketCodierung>, usize)> = Vec::new();
+        let mut codier_kandidaten: Vec<(u16, Vec<PaketCodierung>, Vec<String>)> = Vec::new();
         for dienst in schicht.descendants().filter(|n| n.has_tag_name("DIAG-SERVICE")) {
             let Some(r) = dienst.children().find(|c| c.has_tag_name("REQUEST-REF")).and_then(|r| r.attribute("ID-REF")) else { continue };
             let Some(&(sid, did, anfrage)) = anfragen.get(r) else { continue };
@@ -117,7 +117,7 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<OdxInhalt> {
                 }
                 0x2E => {
                     let (bits, ausgelassen) = skalierung.codierfelder(anfrage);
-                    if !bits.is_empty() || ausgelassen > 0 {
+                    if !bits.is_empty() || !ausgelassen.is_empty() {
                         codier_kandidaten.push((did, bits, ausgelassen));
                     }
                 }
@@ -138,11 +138,20 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<OdxInhalt> {
         };
         if let Some(i) = gewaehlt {
             let (did, bits, ausgelassen) = codier_kandidaten.swap_remove(i);
-            if ausgelassen > 0 {
-                inhalt.hinweise.push(crate::tr!("{s}: {n} Codierfelder mit 2 bis 7 Bit lassen sich nicht als Bit oder Byte eintragen; nicht übernommen.", s = &sg.name, n = ausgelassen));
+            if !ausgelassen.is_empty() {
+                inhalt.hinweise.push(crate::tr!("{s}: Codierfelder nicht übernommen: {l}", s = &sg.name, l = ausgelassen.join("; ")));
             }
             sg.codier_kennung = Some(did);
             sg.codierung = bits;
+        }
+        // ODX nennt weder Teilenummer noch Adresse: ohne sie zeigt die Diagnose die
+        // Codierbits nicht an und Wertetexte nur, wenn alle Geräte dieselben haben
+        let hat_texte = sg.dids.iter().any(|d| !d.texte.is_empty());
+        if (sg.teilenummer.is_empty() || sg.adresse.is_none()) && (!sg.codierung.is_empty() || hat_texte) {
+            inhalt.hinweise.push(crate::tr!(
+                "{s}: Teilenummer und Diagnoseadresse stehen nicht im ODX — bitte im Datenbank-Editor nachtragen, sonst zeigt die Diagnose Codierbits und Wertetexte dieses Geräts nicht an.",
+                s = &sg.name
+            ));
         }
         inhalt.steuergeraete.push(sg);
     }
@@ -165,8 +174,8 @@ const TEXTE_HOECHSTENS: u64 = 1024;
 
 /// Umrechnungen aus ODX: Antwort → Datenobjekt (DOP) → COMPU-METHOD und Einheit.
 struct Skalierung<'a, 'i> {
-    /// Antwort-ID → DOP-ID (erster Parameter mit DOP-REF)
-    antwort_dop: HashMap<&'a str, &'a str>,
+    /// Antwort-ID → Datenfelder (DOP-ID, Bitposition): Parameter mit DOP-REF
+    antwort_dop: HashMap<&'a str, Vec<(&'a str, u32)>>,
     /// DOP-ID → (Umrechnung, Einheiten-ID, Bitlänge)
     dop: HashMap<&'a str, (Umrechnung, Option<&'a str>, Option<u32>)>,
     /// STRUCTURE-ID → Knoten (Parameter mit eigenen Bytepositionen)
@@ -185,13 +194,16 @@ impl<'a, 'i> Skalierung<'a, 'i> {
         }
         for a in doc.descendants().filter(|n| n.has_tag_name("POS-RESPONSE")) {
             let Some(id) = a.attribute("ID") else { continue };
-            let dop = a
-                .descendants()
-                .filter(|p| p.has_tag_name("PARAM") && p.attribute("SEMANTIC").is_none_or(|x| x == "DATA"))
-                .find_map(|p| p.children().find(|c| c.has_tag_name("DOP-REF")).and_then(|r| r.attribute("ID-REF")));
-            if let Some(d) = dop {
-                s.antwort_dop.insert(id, d);
-            }
+            let felder: Vec<(&str, u32)> = a
+                .children()
+                .filter(|c| c.has_tag_name("PARAMS"))
+                .flat_map(|ps| ps.children().filter(|p| p.has_tag_name("PARAM") && p.attribute("SEMANTIC").is_none_or(|x| x == "DATA")))
+                .filter_map(|p| {
+                    let d = p.children().find(|c| c.has_tag_name("DOP-REF")).and_then(|r| r.attribute("ID-REF"))?;
+                    Some((d, kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0)))
+                })
+                .collect();
+            s.antwort_dop.insert(id, felder);
         }
         for d in doc.descendants().filter(|n| n.has_tag_name("DATA-OBJECT-PROP")) {
             let Some(id) = d.attribute("ID") else { continue };
@@ -208,9 +220,23 @@ impl<'a, 'i> Skalierung<'a, 'i> {
         s
     }
 
+    /// Umrechnung und Einheit der Antwort. Die Anzeige wertet die ganze Antwort aus;
+    /// darum nur bei genau einem Datenfeld aus ganzen Bytes — sonst ein Grund.
     fn fuer_antwort(&self, antwort: &str) -> Option<(Umrechnung, String)> {
-        let dop = self.antwort_dop.get(antwort)?;
-        let (u, e, _) = self.dop.get(dop)?;
+        let nicht = |g: String| Some((Umrechnung::Nicht(g), String::new()));
+        let felder = self.antwort_dop.get(antwort)?;
+        let &(dop, bitpos) = match felder.as_slice() {
+            [f] => f,
+            [] => return nicht(crate::tr!("Antwort ohne Datenfeld")),
+            v => return nicht(crate::tr!("Antwort mit {n} Feldern (die Anzeige liest die ganze Antwort)", n = v.len())),
+        };
+        if self.struktur.contains_key(dop) {
+            return nicht(crate::tr!("Antwort ist eine Struktur aus mehreren Feldern"));
+        }
+        let (u, e, bits) = self.dop.get(dop)?;
+        if bitpos != 0 || bits.is_some_and(|b| b % 8 != 0) {
+            return nicht(crate::tr!("Feld mit {b} Bit ab Bit {p} (keine ganzen Bytes)", b = bits.map(|b| b.to_string()).unwrap_or_else(|| "?".into()), p = bitpos));
+        }
         let einheit = match u {
             Umrechnung::Texte(_) => String::new(),
             _ => e.and_then(|e| self.einheit.get(e)).cloned().unwrap_or_default(),
@@ -221,43 +247,53 @@ impl<'a, 'i> Skalierung<'a, 'i> {
     /// Bitfelder einer Schreib-Anfrage (0x2E) als Codiereinträge. Bytepositionen
     /// zählen in ODX ab der Dienstkennung; die Codierung beginnt nach SID und
     /// 2 Byte Kennung. Felder in einer STRUCTURE liegen relativ zu deren Parameter.
-    /// Liefert (Einträge, Anzahl Felder mit 2 bis 7 Bit, die sich nicht abbilden lassen).
-    fn codierfelder(&self, anfrage: roxmltree::Node) -> (Vec<PaketCodierung>, usize) {
+    /// Liefert (Einträge, nicht übernommene Felder als „Name (Grund)“).
+    fn codierfelder(&self, anfrage: roxmltree::Node) -> (Vec<PaketCodierung>, Vec<String>) {
         let mut out = Vec::new();
-        let mut ausgelassen = 0;
+        let mut ausgelassen = Vec::new();
         if let Some(params) = anfrage.children().find(|c| c.has_tag_name("PARAMS")) {
             self.felder(params, 0, 0, &mut out, &mut ausgelassen);
         }
         (out, ausgelassen)
     }
 
-    fn felder(&self, params: roxmltree::Node, basis: u32, tiefe: u8, out: &mut Vec<PaketCodierung>, ausgelassen: &mut usize) {
+    fn felder(&self, params: roxmltree::Node, basis: u32, tiefe: u8, out: &mut Vec<PaketCodierung>, ausgelassen: &mut Vec<String>) {
         for p in params.children().filter(|c| c.has_tag_name("PARAM")) {
             if p.attribute("SEMANTIC").is_some_and(|s| s != "DATA") || p.children().any(|c| c.has_tag_name("CODED-VALUE")) {
                 continue; // Dienstkennung, Kennung, feste Werte
             }
-            let Some(byte) = kind_text(p, "BYTE-POSITION").and_then(zahl).map(|b| basis + b) else { continue };
-            let bit = kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0);
             let Some(dop) = p.children().find(|c| c.has_tag_name("DOP-REF")).and_then(|r| r.attribute("ID-REF")) else { continue };
+            let n = name(p);
+            let mut weg = |grund: String| ausgelassen.push(format!("{} ({grund})", if n.is_empty() { "?" } else { &n }));
+            let Some(byte) = kind_text(p, "BYTE-POSITION").and_then(zahl).map(|b| basis + b) else {
+                weg(crate::tr!("ohne Byteposition"));
+                continue;
+            };
+            let bit = kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0);
             if let Some(st) = self.struktur.get(dop) {
                 if let (Some(innen), true) = (st.children().find(|c| c.has_tag_name("PARAMS")), tiefe < 4) {
                     self.felder(innen, byte, tiefe + 1, out, ausgelassen);
                 }
                 continue;
             }
-            let Some(&(_, _, laenge)) = self.dop.get(dop) else { continue };
+            let Some(&(_, _, laenge)) = self.dop.get(dop) else {
+                weg(crate::tr!("Datenobjekt {d} fehlt", d = dop));
+                continue;
+            };
             // Bytes vor der Codierung: SID + 2 Byte Kennung (`byte` ist schon absolut)
-            let Some(cbyte) = byte.checked_sub(3) else { continue };
-            let Ok(cbyte) = u16::try_from(cbyte) else { continue };
-            let n = name(p);
+            let Some(cbyte) = byte.checked_sub(3).and_then(|b| u16::try_from(b).ok()) else {
+                weg(crate::tr!("liegt vor der Codierung"));
+                continue;
+            };
             if n.is_empty() {
+                weg(crate::tr!("ohne Namen"));
                 continue;
             }
             match (laenge, bit) {
                 (Some(1), b) if b < 8 => out.push(PaketCodierung { byte: cbyte, bit: Some(b as u8), name: n, benoetigt: Vec::new(), schliesst_aus: Vec::new() }),
                 (Some(8), 0) => out.push(PaketCodierung { byte: cbyte, bit: None, name: n, benoetigt: Vec::new(), schliesst_aus: Vec::new() }),
-                (Some(2..=7), _) => *ausgelassen += 1,
-                _ => {}
+                (Some(l), b) => weg(crate::tr!("{l} Bit ab Bit {b} — nur 1 Bit oder ein ganzes Byte lässt sich eintragen", l = l, b = b)),
+                (None, _) => weg(crate::tr!("Bitlänge unbekannt")),
             }
         }
     }
@@ -307,20 +343,32 @@ fn linear(skala: roxmltree::Node) -> Option<(f64, f64)> {
     (nenner != 0.0).then(|| (v1 / nenner, v0 / nenner))
 }
 
-/// Grenze einer Skala als ganze Zahl; „OPEN“ schließt den Wert aus (`schritt` ±1),
-/// „INFINITE“ oder Nicht-Ganzzahlen ergeben None.
-fn grenze(skala: roxmltree::Node, tag: &str, schritt: i64) -> Option<Option<u64>> {
-    let Some(n) = skala.children().find(|c| c.has_tag_name(tag)) else { return Some(None) };
+/// Grenze einer Texttabellen-Skala.
+#[derive(Debug, PartialEq)]
+enum Grenze {
+    /// nicht angegeben
+    Fehlt,
+    /// ganzzahliger Rohwert (eingeschlossen)
+    Wert(u64),
+    /// offene Grenze unter 0: der Bereich ist leer
+    Leer,
+    /// unendlich, keine ganze Zahl, negativ oder zu groß
+    Ungueltig,
+}
+
+/// Größter Rohwert, den eine Texttabelle nennen darf (exakt als f64 darstellbar).
+const GRENZE_HOECHSTENS: f64 = 9_007_199_254_740_992.0; // 2^53
+
+/// Grenze einer Skala; „OPEN“ schließt den Wert aus (`schritt` +1 unten, −1 oben).
+fn grenze(skala: roxmltree::Node, tag: &str, schritt: i64) -> Grenze {
+    let Some(n) = skala.children().find(|c| c.has_tag_name(tag)) else { return Grenze::Fehlt };
     let art = n.attribute("INTERVAL-TYPE").unwrap_or("CLOSED");
-    if art == "INFINITE" {
-        return None;
-    }
-    let w: f64 = n.text()?.trim().parse().ok()?;
-    if w.fract() != 0.0 || w < 0.0 {
-        return None;
+    let Some(w) = n.text().and_then(|t| t.trim().parse::<f64>().ok()) else { return Grenze::Ungueltig };
+    if art == "INFINITE" || w.fract() != 0.0 || !(0.0..GRENZE_HOECHSTENS).contains(&w) {
+        return Grenze::Ungueltig;
     }
     let w = w as i64 + if art == "OPEN" { schritt } else { 0 };
-    Some(u64::try_from(w).ok())
+    u64::try_from(w).map(Grenze::Wert).unwrap_or(Grenze::Leer)
 }
 
 /// Texttabelle: je Skala ein Rohwert oder ein kleiner Bereich mit Text (COMPU-CONST/VT).
@@ -328,10 +376,14 @@ fn texttabelle(skalen: &[roxmltree::Node]) -> Umrechnung {
     let mut out: Vec<(u64, String)> = Vec::new();
     for s in skalen {
         let Some(text) = s.descendants().find(|c| c.has_tag_name("COMPU-CONST")).and_then(|c| kind_text(c, "VT")) else { continue };
-        let (Some(Some(von)), Some(bis)) = (grenze(*s, "LOWER-LIMIT", 1), grenze(*s, "UPPER-LIMIT", -1)) else {
-            return Umrechnung::Nicht(crate::tr!("Texttabelle mit offenem oder nicht ganzzahligem Bereich"));
+        let ungueltig = || Umrechnung::Nicht(crate::tr!("Texttabelle mit offenem oder nicht ganzzahligem Bereich"));
+        let Grenze::Wert(von) = grenze(*s, "LOWER-LIMIT", 1) else { return ungueltig() };
+        let bis = match grenze(*s, "UPPER-LIMIT", -1) {
+            Grenze::Fehlt => von,
+            Grenze::Wert(b) => b,
+            Grenze::Leer => continue,
+            Grenze::Ungueltig => return ungueltig(),
         };
-        let bis = bis.unwrap_or(von);
         if bis < von {
             continue;
         }
@@ -632,11 +684,84 @@ mod tests {
         assert_eq!(s.codier_kennung, Some(0x0600));
         let c: Vec<(u16, Option<u8>, &str)> = s.codierung.iter().map(|c| (c.byte, c.bit, c.name.as_str())).collect();
         assert_eq!(c, [(0, Some(1), "Tagfahrlicht"), (1, None, "Länderausführung"), (3, Some(4), "Nebelscheinwerfer"), (4, None, "Helligkeit")]);
-        assert!(i.hinweise.iter().any(|h| h.contains("2 bis 7 Bit")), "3-Bit-Feld gemeldet: {:?}", i.hinweise);
+        assert!(i.hinweise.iter().any(|h| h.contains("Var (3 Bit")), "3-Bit-Feld gemeldet: {:?}", i.hinweise);
         // ohne 0x0600 und mit zwei Schreibdiensten: unklar → keine Codierung, Hinweis
         let i = steuergeraete_aus_odx(&probe_odx(false)).unwrap();
         assert!(i.steuergeraete[0].codierung.is_empty() && i.steuergeraete[0].codier_kennung.is_none());
         assert!(i.hinweise.iter().any(|h| h.contains("0700, 0701")), "{:?}", i.hinweise);
+    }
+
+    /// Texte und Umrechnung gehören zu einem Feld der Antwort; die Anzeige wertet aber die
+    /// ganze Antwort aus. Darum nur bei genau einem Datenfeld aus ganzen Bytes.
+    #[test]
+    fn umrechnung_nur_bei_einem_ganzen_datenfeld() {
+        let tt = methode("TEXTTABLE", &[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "", &vt("aus")), skala("<LOWER-LIMIT>1</LOWER-LIMIT>", "", &vt("ein"))]);
+        let dops = [dop("DOP_TT", 8, &tt), dop("DOP_Lin", 8, &methode("LINEAR", &[skala("", "", &koeff(0.0, 1.0, 10.0))])), dop("DOP_Halb", 4, &tt)].join("");
+        let (d1, a1, _) = lese_dienst(0x2001, "Zwei Felder", "DOP_TT");
+        let (d2, a2, r2) = lese_dienst(0x2002, "Halbes Byte", "DOP_Halb");
+        let (d3, a3, r3) = lese_dienst(0x2003, "Ein Feld", "DOP_Lin");
+        let r1 = r#"<POS-RESPONSE ID="PR_8193"><SHORT-NAME>PR</SHORT-NAME><PARAMS>
+            <PARAM SEMANTIC="SERVICE-ID"><SHORT-NAME>SID</SHORT-NAME><CODED-VALUE>98</CODED-VALUE></PARAM>
+            <PARAM SEMANTIC="DATA"><SHORT-NAME>A</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="DOP_TT"/></PARAM>
+            <PARAM SEMANTIC="DATA"><SHORT-NAME>B</SHORT-NAME><BYTE-POSITION>4</BYTE-POSITION><DOP-REF ID-REF="DOP_Lin"/></PARAM>
+        </PARAMS></POS-RESPONSE>"#;
+        let x = odx(&dops, &format!("{d1}{d2}{d3}"), &format!("{a1}{a2}{a3}"), &format!("{r1}{r2}{r3}"));
+        let i = steuergeraete_aus_odx(&x).unwrap();
+        let s = &i.steuergeraete[0];
+        let did = |n: u16| s.dids.iter().find(|d| d.did == n).unwrap();
+        assert!(did(0x2001).texte.is_empty(), "zwei Felder: keine Texte für die ganze Antwort");
+        assert!(did(0x2002).texte.is_empty(), "Feld kürzer als ein Byte");
+        assert_eq!((did(0x2003).faktor, did(0x2003).einheit.as_str()), (0.1, "V"), "ein ganzes Feld: wie bisher");
+        assert!(i.hinweise.iter().any(|h| h.contains("2001") && h.contains("Felder")), "{:?}", i.hinweise);
+        assert!(i.hinweise.iter().any(|h| h.contains("2002") && h.contains("Bit")), "{:?}", i.hinweise);
+    }
+
+    /// ODX nennt weder Teilenummer noch Diagnoseadresse; ohne sie zeigt die Diagnose die
+    /// Codierbits nicht an und Wertetexte nur ohne Gerätebezug. Der Import sagt das.
+    #[test]
+    fn hinweis_teilenummer_und_adresse_nachtragen() {
+        let i = steuergeraete_aus_odx(&probe_odx(true)).unwrap();
+        let h: Vec<&String> = i.hinweise.iter().filter(|h| h.contains("Probegerät") && h.contains("Teilenummer") && h.contains("Datenbank-Editor")).collect();
+        assert_eq!(h.len(), 1, "genau ein Hinweis je Gerät: {:?}", i.hinweise);
+        // nur Fehlertexte und lineare Messwerte: kein Hinweis nötig
+        let i = steuergeraete_aus_odx(BEISPIEL).unwrap();
+        assert!(i.hinweise.is_empty(), "{:?}", i.hinweise);
+    }
+
+    /// Nicht übernommene Codierfelder werden mit Namen und Grund genannt, nicht still verworfen.
+    #[test]
+    fn nicht_uebernommene_codierfelder_einzeln_genannt() {
+        let dops = [dop("DOP_Bit", 1, "<CATEGORY>IDENTICAL</CATEGORY>"), dop("DOP_Byte", 8, "<CATEGORY>IDENTICAL</CATEGORY>"), dop("DOP_Drei", 3, "<CATEGORY>IDENTICAL</CATEGORY>"), dop("DOP_Wort", 16, "<CATEGORY>IDENTICAL</CATEGORY>")].join("");
+        let feld = |name: &str, pos: &str, dop: &str| format!(r#"<PARAM SEMANTIC="DATA"><SHORT-NAME>{name}</SHORT-NAME>{pos}<DOP-REF ID-REF="{dop}"/></PARAM>"#);
+        let felder = [
+            feld("Gut", "<BYTE-POSITION>3</BYTE-POSITION><BIT-POSITION>0</BIT-POSITION>", "DOP_Bit"),
+            feld("Dreibit", "<BYTE-POSITION>4</BYTE-POSITION>", "DOP_Drei"),
+            feld("Ohneposition", "", "DOP_Bit"),
+            feld("Breit", "<BYTE-POSITION>5</BYTE-POSITION>", "DOP_Wort"),
+            feld("Versetzt", "<BYTE-POSITION>7</BYTE-POSITION><BIT-POSITION>2</BIT-POSITION>", "DOP_Byte"),
+        ]
+        .join("");
+        let (d, a) = schreib_dienst(0x0600, &felder);
+        let i = steuergeraete_aus_odx(&odx(&dops, &d, &a, "")).unwrap();
+        assert_eq!(i.steuergeraete[0].codierung.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Gut"]);
+        for n in ["Dreibit", "Ohneposition", "Breit", "Versetzt"] {
+            assert!(i.hinweise.iter().any(|h| h.contains(n)), "{n} fehlt in {:?}", i.hinweise);
+        }
+    }
+
+    #[test]
+    fn texttabelle_leerer_bereich_und_ueberlauf() {
+        let lesen = |skalen: &[String]| {
+            let x = format!("<COMPU-METHOD>{}</COMPU-METHOD>", methode("TEXTTABLE", skalen));
+            let d = roxmltree::Document::parse(&x).unwrap();
+            umrechnung(d.root_element())
+        };
+        // 0 ≤ x < 0 ist leer: kein Text für 0
+        let u = lesen(&[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", r#"<UPPER-LIMIT INTERVAL-TYPE="OPEN">0</UPPER-LIMIT>"#, &vt("nie")), skala("<LOWER-LIMIT>1</LOWER-LIMIT>", "", &vt("eins"))]);
+        assert_eq!(u, Umrechnung::Texte(vec![(1, "eins".into())]));
+        // riesige Grenze: kein Überlauf, nicht abbildbar
+        let u = lesen(&[skala(r#"<LOWER-LIMIT INTERVAL-TYPE="OPEN">9223372036854775807</LOWER-LIMIT>"#, "", &vt("x"))]);
+        assert!(matches!(u, Umrechnung::Nicht(_)), "{u:?}");
     }
 
     #[test]

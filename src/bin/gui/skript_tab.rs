@@ -203,7 +203,7 @@ impl App {
         }
         let (be, s2, dir) = (self.backend(), stopp.clone(), self.labels_dir.clone());
         let Some(sperre) = self.bus_belegen(tr!("Plugin-Funktion")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = Arc::new(LabelDb::load_dir(&dir).unwrap_or_default());
             let r = ecu_werkbank::plugins::ausfuehren(&p, &funktion, be, db, move |s| {
@@ -235,7 +235,7 @@ impl App {
         }
         let (be, code, s2, dir) = (self.backend(), self.sk.code.clone(), stopp.clone(), self.labels_dir.clone());
         let Some(sperre) = self.bus_belegen(tr!("Skript")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = Arc::new(LabelDb::load_dir(&dir).unwrap_or_default());
             let r = ecu_werkbank::skript::ausfuehren(be, db, &code, move |s| {

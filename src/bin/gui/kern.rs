@@ -1064,7 +1064,7 @@ impl App {
                 let (tx, rx) = mpsc::channel();
                 let be = self.backend();
                 let Some(sperre) = self.bus_belegen(tr!("Gateway-Verbauliste lesen")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let _ = tx.send(ecu_werkbank::kwp::gateway_verbauliste(&be).map_err(|e| format!("{e:#}")));
                 });

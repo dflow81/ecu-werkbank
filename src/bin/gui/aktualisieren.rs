@@ -113,7 +113,7 @@ impl App {
         if von_hand {
             self.status = tr!("Suche nach Updates …");
         }
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _ = tx.send(UpdMsg::Geprueft(update::pruefen().map_err(|e| format!("{e:#}"))));
         });
     }
@@ -126,7 +126,7 @@ impl App {
         self.upd.fehler = None;
         let (tx, rx) = mpsc::channel();
         self.upd.job = Some(rx);
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let t2 = tx.clone();
             let r = update::installieren(&r, move |m| {
                 let _ = t2.send(UpdMsg::Fortschritt(m));

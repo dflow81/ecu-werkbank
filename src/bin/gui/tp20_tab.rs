@@ -63,7 +63,7 @@ impl App {
         let be = self.backend();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("TP-2.0-Suchlauf")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let found = kwp::sweep(&be, |a| {
                 let _ = tx.send(SweepMsg::Progress(a));
@@ -300,7 +300,7 @@ impl App {
         let be = self.backend();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Messwertblöcke")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let r = kwp::blockscan(&be, addr, 1, 255, |b| {
                 let _ = tx.send(ScanMsg::Block(b));
@@ -498,7 +498,7 @@ impl App {
                     let (msg_tx, msg_rx) = mpsc::channel();
                     let be = self.backend();
                     let Some(sperre) = self.bus_belegen(tr!("Stellglieddiagnose")) else { return };
-                    std::thread::spawn(move || {
+                    crate::hintergrund::faden(move || {
                         let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                         let r = kwp::stellglieddiagnose(&be, addr, |s| {
                             if let Some(s) = s {
@@ -855,7 +855,7 @@ impl App {
         let be = self.backend();
         let s2 = stop.clone();
         let Some(sperre) = self.bus_belegen(tr!("Grundeinstellung")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let tx2 = tx.clone();
             if let Err(e) = ecu_werkbank::kwp_grund::ausfuehren(&be, &a, gruppe, &s2, |m| {

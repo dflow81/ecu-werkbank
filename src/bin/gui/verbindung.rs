@@ -56,7 +56,7 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Kaufcheck")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let res = ecu_werkbank::usedcar::run(&be, &db, |p| {
@@ -155,7 +155,7 @@ impl App {
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Andere Marken: Steuergeräte suchen")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let res = ecu_werkbank::fremd::scan(&be, &db, |p| {
@@ -345,7 +345,7 @@ impl App {
             self.rp_fall_fuer = self.active_vehicle.clone();
         }
         self.rp_nr = self.verbindung_nr();
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let r = ecu_werkbank::report::scan(&be, &db, true, |_| {}).map(|r| {

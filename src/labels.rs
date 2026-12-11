@@ -548,21 +548,43 @@ impl LabelDb {
     /// dieses Gerät → Datenbank-Einträge dieses Geräts (neueste Quelle) →
     /// sonst nur, wenn alle bekannten Einträge gleich umrechnen.
     pub fn measuring_fuer(&self, ecu: Option<u16>, tx: Option<u16>, id: u16) -> Option<&Measuring> {
+        self.messwert_suchen(ecu, tx, id).map(|(m, _)| m)
+    }
+
+    /// Wie [`Self::measuring_fuer`]; dazu, ob der Eintrag zu diesem Gerät gehört (true)
+    /// oder nur gilt, weil alle bekannten Einträge gleich umrechnen (false).
+    fn messwert_suchen(&self, ecu: Option<u16>, tx: Option<u16>, id: u16) -> Option<(&Measuring, bool)> {
         let ecu = ecu.or_else(|| tx.and_then(|t| self.adresse_zu_tx(t)));
         if let Some(m) = ecu.and_then(|e| self.measuring.get(&(e, id))) {
-            return Some(m);
+            return Some((m, true));
         }
         let db = self.db_dids.get(&id).map(Vec::as_slice).unwrap_or(&[]);
         let passend = |(a, t, _): &&(Option<u16>, Option<u16>, Measuring)| (ecu.is_some() && *a == ecu) || (tx.is_some() && *t == tx);
         if ecu.is_some() || tx.is_some() {
             if let Some((_, _, m)) = db.iter().rev().find(passend) {
-                return Some(m);
+                return Some((m, true));
             }
         }
-        let mut alle = self.measuring.iter().filter(|((_, i), _)| *i == id).map(|(_, m)| m).chain(db.iter().map(|(_, _, m)| m));
-        let erste = alle.next()?;
+        let alle = || self.measuring.iter().filter(|((_, i), _)| *i == id).map(|(_, m)| m).chain(db.iter().map(|(_, _, m)| m));
+        let erste = alle().next()?;
         let gleich = |m: &Measuring| m.factor == erste.factor && m.offset == erste.offset && m.unit == erste.unit;
-        alle.all(gleich).then_some(erste)
+        alle().all(gleich).then_some((erste, false))
+    }
+
+    /// Wertetext zu den Rohbytes einer DID an einem Steuergerät (soweit bekannt).
+    /// Ein Text ist eine Deutung: Er gilt nur vom Eintrag dieses Geräts, oder ohne
+    /// Gerätebezug nur, wenn alle bekannten Einträge der DID dieselben Texte haben —
+    /// sonst nie der Text eines fremden Geräts (dann bleibt es bei der Zahl).
+    pub fn werttext_fuer(&self, ecu: Option<u16>, tx: Option<u16>, id: u16, data: &[u8]) -> Option<&str> {
+        let (m, geraet) = self.messwert_suchen(ecu, tx, id)?;
+        if !geraet {
+            let db = self.db_dids.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            let mut alle = self.measuring.iter().filter(|((_, i), _)| *i == id).map(|(_, m)| m).chain(db.iter().map(|(_, _, m)| m));
+            if !alle.all(|x| x.texte == m.texte) {
+                return None;
+            }
+        }
+        m.werttext(data)
     }
 
     #[allow(dead_code)] // wird beim Anpassungs-Befehl genutzt
@@ -716,6 +738,34 @@ mod tests {
         assert_eq!(db.measuring_fuer(None, Some(0x746), 0x2000).unwrap().name, "eigen");
         assert_eq!(db.bekannte_dids(0x746), [(0x2000, "eigen".to_string(), "°C".to_string()), (0x2001, "Gleich".to_string(), "°C".to_string())]);
         assert_eq!(db.bekannte_dids(0x7E0).iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["Temp Motor"]);
+    }
+
+    /// Zwei Geräte, dieselbe DID ohne Umrechnung, verschiedene Wertetexte: ohne Gerätebezug
+    /// darf kein Text eines fremden Geräts erscheinen — nur die Zahl.
+    #[test]
+    fn wertetext_nur_vom_eigenen_geraet_oder_wenn_ueberall_gleich() {
+        let d = |adresse, tx, texte: &[(u64, &str)]| crate::db::DbDid {
+            did: 0x3000,
+            name: "Schalter".into(),
+            einheit: String::new(),
+            faktor: 1.0,
+            offset: 0.0,
+            adresse,
+            tx,
+            texte: texte.iter().map(|(w, t)| (*w, t.to_string())).collect(),
+        };
+        let mut db = LabelDb::default();
+        db.db_dids_setzen(vec![d(Some(0x09), None, &[(1, "ein")]), d(Some(0x46), Some(0x74A), &[(1, "verriegelt")])]);
+        assert_eq!(crate::format_value(&db, 0x3000, &[0x01]), "Schalter (DID 0x3000): 1.00", "Texte widersprechen sich: nur die Zahl");
+        assert_eq!(db.werttext_fuer(Some(0x09), None, 0x3000, &[0x01]), Some("ein"), "eigenes Gerät über die Adresse");
+        assert_eq!(db.werttext_fuer(None, Some(0x74A), 0x3000, &[0x01]), Some("verriegelt"), "eigenes Gerät über die Anfrage-ID");
+        assert_eq!(db.werttext_fuer(Some(0x17), None, 0x3000, &[0x01]), None, "fremdes Gerät");
+        // überall dieselben Texte: auch ohne Gerätebezug eindeutig
+        db.db_dids_setzen(vec![d(Some(0x09), None, &[(1, "ein")]), d(Some(0x46), None, &[(1, "ein")])]);
+        assert_eq!(crate::format_value(&db, 0x3000, &[0x01]), "Schalter (DID 0x3000): ein");
+        // ein Gerät mit, eines ohne Texte: nicht eindeutig
+        db.db_dids_setzen(vec![d(Some(0x09), None, &[(1, "ein")]), d(Some(0x46), None, &[])]);
+        assert_eq!(crate::format_value(&db, 0x3000, &[0x01]), "Schalter (DID 0x3000): 1.00");
     }
 
     const BEISPIEL: &str = r#"# Eigene Label-Datei — Vorlage. Alle Texte hier sind selbst formuliert.

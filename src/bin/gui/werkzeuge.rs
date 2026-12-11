@@ -225,7 +225,7 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Nachrüstung: Stand aufnehmen")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let _ = tx.send(ecu_werkbank::retrofit::aufnehmen(&be, &db, |_| {}).map_err(|e| format!("{e:#}")));
@@ -390,7 +390,7 @@ impl App {
         let cfg = ecu_werkbank::service::config_fuer(&be, veh.as_ref());
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Steuergeräte-Stand merken")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let mut alle = ecu_werkbank::service::Schnappschuss::new();
             for (a, b) in ecu_werkbank::service::bereiche(&be) {
@@ -943,7 +943,7 @@ impl App {
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Fehlercodes lesen")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let r = ecu_werkbank::fehlergeruest::lesen(&be, &db, |p| {
@@ -1175,7 +1175,7 @@ impl App {
         let abbruch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let ab = abbruch.clone();
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let mut b = PaketBegleiter { tx: tx.clone(), abbruch: ab.clone() };
@@ -1242,7 +1242,7 @@ impl App {
                 let labels_dir = self.labels_dir.clone();
                 let (tx, rx) = mpsc::channel();
                 let Some(sperre) = self.bus_belegen(tr!("Testlauf")) else { return };
-                std::thread::spawn(move || {
+                crate::hintergrund::faden(move || {
                     let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
                     let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
                     let s = ecu_werkbank::autotest::run(&be, &db, km, |p| {
@@ -1319,7 +1319,7 @@ impl App {
         let labels_dir = self.labels_dir.clone();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Steuergeräte-Info")) else { return };
-        std::thread::spawn(move || {
+        crate::hintergrund::faden(move || {
             let _sperre = sperre; // Adapter bis zum Ende dieses Threads belegt
             let db = LabelDb::load_dir(&labels_dir).unwrap_or_default();
             let _ = tx.send(ecu_werkbank::report::scan(&be, &db, true, |_| {}).map_err(|e| format!("{e:#}")));
