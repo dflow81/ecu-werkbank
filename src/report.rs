@@ -382,7 +382,7 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
     let ident: Vec<String> = ascii(&part).split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let name = uds_name(db, addr, tx, &ident);
     // Texte der Fahrzeug-Datenbank zu genau diesem Steuergerät (nur bei Fehlern gefragt)
-    let wissen = dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, addr));
+    let wissen = dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, addr.or_else(|| crate::db::anzeigenamen::diagnoseadresse_falls_vorhanden(t, &name, None))));
     let dtcs = dtcs.map(|list| {
         list.iter()
             .enumerate()
@@ -413,7 +413,7 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
 /// Ergebnis der TP-2.0-Suche als Steuergerät des Berichts.
 fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
     let umgebung = f.umgebung;
-    let wissen = f.dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| f.ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, Some(u16::from(f.address))));
+    let wissen = f.dtcs.as_ref().filter(|l| !l.is_empty()).and_then(|_| f.ident.first()).and_then(|t| crate::db::teile::wissen_falls_vorhanden(t, crate::db::anzeigenamen::tp20_diagnoseadresse(t, f.address, &[]).or(Some(u16::from(f.address)))));
     let dtcs = f.dtcs.map(|list| {
         list.iter()
             .map(|d| {

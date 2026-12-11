@@ -16,6 +16,13 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   TP-2.0-Geräte ohne gelesene Verbauliste (Einparkhilfe 1D → 10, Anhänger 43 → 69) wurden unter der
   Kanaladresse gesucht. Jetzt gilt die Adresse, an der die Teilenummer in der Datenbank steht. Bei zwei
   Adressen (Kombi/Wegfahrsperre) entscheidet der Gerätename, sonst wird nicht geraten.
+- **TP 2.0: Klartexte aus der Datenbank überall.** Messwerte, Live-Grafik, Anpassung, Sollwerte,
+  Fehlertexte im Bericht, Identifikation und Codierung im Terminal suchten bei TP-2.0-Geräten unter der
+  Kanaladresse. Ohne gelesene Verbauliste fehlten so die Namen bei allen Geräten, deren Kanal nicht die
+  Diagnoseadresse ist: am Golf 6 Servolenkung (09 → 44), Einparkhilfe, alle vier Türen (22 → 42 …),
+  Lenksäule und Anhänger, am Polo Klima (2C → 08), Radio (52 → 56) und Telefon (5A → 77). Jetzt gilt
+  dort die Adresse, an der die Teilenummer in der Datenbank eindeutig steht. Eine gelesene Verbauliste geht
+  weiter vor. `decode-coding` findet die Adresse von UDS-Geräten ebenso über die Teilenummer.
 
 ## 1.9.1 — 11.12.2026
 

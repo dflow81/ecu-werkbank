@@ -282,10 +282,27 @@ impl Db {
     /// Wie [`Db::anzeigenamen`], dazu die vom Steuergerät gelesene Motorkennung
     /// (nur für die Wahl der Rohlabels, z. B. „…-CAX.clb“).
     pub fn anzeigenamen_mit(&self, teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)], motor: Option<&str>) -> Result<Anzeigenamen> {
-        let adressen = adresse.diagnoseadressen(verbau);
+        let adressen = self.diagnoseadressen_fuer(teilenummer, adresse, verbau)?;
         let mut a = self.anzeigenamen_an(teilenummer, &adressen)?;
         self.rohlabels_ergaenzen(&mut a, &adressen, motor)?;
         Ok(a)
+    }
+
+    /// Diagnoseadressen eines Geräts. Ein TP-2.0-Kanal, den weder die Verbauliste
+    /// noch [`TP20_BELEGT`] umsetzt, ist meist nicht die Diagnoseadresse (Tür
+    /// Fahrer: Kanal 22, Adresse 42): dann gilt die Adresse, an der die
+    /// Teilenummer in der Datenbank steht, falls eindeutig
+    /// ([`Db::diagnoseadresse_zur_teilenummer`]); sonst der Kanal selbst.
+    pub fn diagnoseadressen_fuer(&self, teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)]) -> Result<Vec<u16>> {
+        if let Geraeteadresse::Tp20(k) = adresse {
+            let umgesetzt = verbau.iter().chain(TP20_BELEGT).any(|(t, _)| *t == k);
+            if !umgesetzt {
+                if let Some(a) = self.diagnoseadresse_zur_teilenummer(teilenummer, "", Some(u16::from(k)))? {
+                    return Ok(vec![a]);
+                }
+            }
+        }
+        Ok(adresse.diagnoseadressen(verbau))
     }
 
     /// Fehlende Namen aus den Rohlabels ergänzen (nie vorhandene ersetzen).
@@ -637,6 +654,22 @@ fn name_passt(a: &str, b: &str) -> bool {
     woerter(&a).iter().any(|w| b.contains(w.as_str())) || woerter(&b).iter().any(|w| a.contains(w.as_str()))
 }
 
+/// Diagnoseadresse des TP-2.0-Kanals `kanal` für Abfragen, die eine Adresse
+/// brauchen (Sollwerte, Fehlertexte, Regeln): wie bei den Anzeigenamen
+/// ([`Db::diagnoseadressen_fuer`]); `None`, wenn sie nicht eindeutig ist.
+pub fn tp20_diagnoseadresse(teilenummer: &str, kanal: u8, verbau: &[(u8, u8)]) -> Option<u16> {
+    let p = super::standard_pfad();
+    let v = if p.exists() {
+        Db::nur_lesen(&p).and_then(|d| d.diagnoseadressen_fuer(teilenummer, Geraeteadresse::Tp20(kanal), verbau)).unwrap_or_default()
+    } else {
+        Geraeteadresse::Tp20(kanal).diagnoseadressen(verbau)
+    };
+    match v.as_slice() {
+        [a] => Some(*a),
+        _ => None,
+    }
+}
+
 /// [`Db::diagnoseadresse_zur_teilenummer`] in der Nutzer-Datenbank (nur lesen).
 pub fn diagnoseadresse_falls_vorhanden(teilenummer: &str, name: &str, kanal: Option<u16>) -> Option<u16> {
     let p = super::standard_pfad();
@@ -787,6 +820,27 @@ mod tests {
         // die gefundene Adresse liefert dann die Namen
         let a = db.anzeigenamen("1K9919475", Geraeteadresse::Diagnose(0x10), &[]).unwrap();
         assert_eq!(a.codierung[&(0, Some(1))].name, "Bit Einparkhilfe 2");
+    }
+
+    /// TP-2.0-Kanal ohne Verbauliste und ohne belegte Umsetzung: Namen von der
+    /// Adresse, an der die Teilenummer steht (Tür Fahrer: Kanal 22, Adresse 42) —
+    /// auch wenn eigene Labels schon unter dem Kanal stehen. Mehrdeutig: nichts.
+    #[test]
+    fn tp20_kanal_ueber_teilenummer() {
+        let db = Db::im_speicher().unwrap();
+        db.paket_importieren(&paket("Tuer", 0x42, "1K0959701AE", "Tür"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket_sg("Eigen", 0x22, "1K0959701AE  1519", "Tür Fahrer"), QuellArt::User).unwrap();
+        let a = db.anzeigenamen("1K0959701AE", Geraeteadresse::Tp20(0x22), &[]).unwrap();
+        assert_eq!((a.adresse, feld(&a), a.kanal(23)), (Some(0x42), Some("Feld Tür"), Some("Kanal Tür")));
+        // die Verbauliste des Autos geht weiter vor
+        assert!(db.anzeigenamen("1K0959701AE", Geraeteadresse::Tp20(0x22), &[(0x22, 0x52)]).unwrap().ist_leer());
+        // nur unter dem Kanal bekannt (Motor 01 = 01): bleibt so
+        db.paket_importieren(&paket("Motor", 0x01, "03C906016", "Motor"), QuellArt::User).unwrap();
+        assert_eq!(feld(&db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap()), Some("Feld Motor"));
+        // an zwei anderen Adressen: nicht raten
+        db.paket_importieren(&paket("K", 0x17, "5K0920860F", "Kombi"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket("W", 0x25, "5K0920860F", "WFS"), QuellArt::User).unwrap();
+        assert!(db.anzeigenamen("5K0920860F", Geraeteadresse::Tp20(0x07), &[]).unwrap().ist_leer());
     }
 
     #[test]

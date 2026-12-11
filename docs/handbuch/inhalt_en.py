@@ -578,7 +578,7 @@ kasten("The part number is the key",
        "entering data. With <b>🔎 Part number</b> you see what the database knows about a control unit. If the same part "
        "number sits at two addresses (e.g. instrument cluster and immobiliser in one unit), ECUWerkbank keeps the "
        "data separate per address. If the program does not know the diagnostic address (UDS unit with CAN ID only, "
-       "TP 2.0 unit without a read installation list), coding uses the address at which the part number is in the "
+       "TP 2.0 unit without a read installation list), ECUWerkbank uses the address at which the part number is in the "
        "database; with two addresses the one whose name fits the unit. With an address the view also shows the <b>label assignment</b>: which "
        "label file from which source is used, or why none is. You can explicitly <b>confirm</b> a candidate; if the "
        "file changes or disappears, the choice is no longer used until you confirm it again.")

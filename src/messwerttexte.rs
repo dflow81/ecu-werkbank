@@ -238,7 +238,8 @@ impl Texte {
     pub fn teilenummer_setzen(&mut self, adresse: u8, teilenummer: &str) {
         use crate::db::anzeigenamen::{falls_vorhanden, Geraeteadresse};
         let namen = falls_vorhanden(teilenummer, Geraeteadresse::Tp20(adresse), &self.verbau);
-        let soll = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(u16::from(adresse)));
+        let diag = namen.adresse.or_else(|| crate::db::anzeigenamen::tp20_diagnoseadresse(teilenummer, adresse, &self.verbau)).unwrap_or(u16::from(adresse));
+        let soll = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(diag));
         self.namen_setzen(adresse, &namen, soll.as_ref());
     }
 
@@ -502,9 +503,14 @@ mod tests {
         assert_eq!(e.name, "Motordrehzahl (synthetisch)");
         assert_eq!(e.herkunft_text(), "aus Syn Labels (syn.lbl)");
         assert_eq!(e.andere_text(), ["anders in Syn Logsammlung: Alter Testname"]);
-        // andere Adresse (z. B. 0x46): keine automatischen Namen
+        // Kanal 0x46 ohne Umsetzung: die Teilenummer steht nur an 0x01 → deren Namen
+        t.teilenummer_setzen(0x46, "03C906016");
+        assert_eq!(t.db_name(0x46, 2, 1), Some("Motordrehzahl (synthetisch)"));
+        // sagt die Verbauliste, Kanal 0x46 ist Adresse 0x46: keine automatischen Namen
+        t.verbau_setzen(vec![(0x46, 0x46)]);
         t.teilenummer_setzen(0x46, "03C906016");
         assert_eq!(t.db_name(0x46, 2, 1), None);
+        t.verbau_setzen(Vec::new());
         // eigener Text zuerst
         setzen(0x01, 2, Some(1), "Mein Name").unwrap();
         let mut t = Texte::laden();

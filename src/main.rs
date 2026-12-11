@@ -2762,7 +2762,10 @@ fn main() -> Result<()> {
             let fahrzeug = active_vehicle(cli.fahrzeug.as_deref()).ok().flatten();
             let teil = tx.zip(fahrzeug.as_deref()).and_then(|(t, key)| ecu_werkbank::swinfo::teilenummer_fuer(key, t));
             let motor = tx.zip(fahrzeug.as_deref()).and_then(|(t, key)| ecu_werkbank::swinfo::motorkennung_fuer(key, t));
-            let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t)));
+            // Adresse: angegeben, über eigene Labels (CAN-ID), sonst dort, wo die Teilenummer
+            // in der Datenbank steht (bei zwei Adressen nach dem Gerätenamen)
+            let name = tx.zip(fahrzeug.as_deref()).and_then(|(t, key)| ecu_werkbank::swinfo::modul_fuer(key, t)).map(|m| m.name).unwrap_or_default();
+            let adresse = ecu.or_else(|| tx.and_then(|t| db.adresse_zu_tx(t))).or_else(|| teil.as_deref().and_then(|t| ecu_werkbank::db::anzeigenamen::diagnoseadresse_falls_vorhanden(t, &name, None)));
             let geraet = teil.as_deref().zip(adresse).map(|(t, a)| (t, ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose(a)));
             print_coding(ecu, tx, &raw, &db, geraet, motor.as_deref());
             Ok(())
@@ -3219,7 +3222,7 @@ fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, t
     // Regeln (benötigt/schließt aus) wie bisher: ohne eigene Labels die der Datenbank
     if labels.is_empty() {
         let fuer_lookup = match teil.map(|(_, g)| g) {
-            Some(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(k)) => Some(u16::from(k)),
+            Some(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20(k)) => teil.and_then(|(t, _)| ecu_werkbank::db::anzeigenamen::tp20_diagnoseadresse(t, k, &[])).or(Some(u16::from(k))),
             _ => adresse,
         };
         if let Some(w) = teil.and_then(|(t, _)| ecu_werkbank::db::teile::wissen_falls_vorhanden(t, fuer_lookup)).filter(|w| !w.codierung.is_empty()) {

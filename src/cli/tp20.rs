@@ -42,7 +42,9 @@ pub(super) fn kwp_ident(be: &Backend, address: u8) -> Result<()> {
     for s in &lines {
         println!("  {s}");
     }
-    for (a, b) in ecu_werkbank::swinfo::datenbank_zeilen(&ecu_werkbank::verbauliste::teilenummer(&lines), Some(u16::from(address))) {
+    let teil = ecu_werkbank::verbauliste::teilenummer(&lines);
+    let diag = ecu_werkbank::db::anzeigenamen::tp20_diagnoseadresse(&teil, address, &[]).or(Some(u16::from(address)));
+    for (a, b) in ecu_werkbank::swinfo::datenbank_zeilen(&teil, diag) {
         println!("  {a}: {b}");
     }
     if data.is_empty() {
