@@ -47,6 +47,15 @@ fn sammeln(dir: &Path, out: &mut Vec<String>) {
 fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=lang");
+    // Windows gibt dem Hauptthread nur 1 MB Stack (Linux 8 MB); die CLI lief damit
+    // bei `db import` über (Windows-Prüfung, 11.12.2026). Für die Programme 8 MB wie unter Linux.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608"),
+            _ => {}
+        }
+    }
     let mut v = Vec::new();
     sammeln(Path::new("src"), &mut v);
     v.sort();
