@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.9.0 — 11.12.2026
 
 ### Neu
 - **Import-Vorschau mit Vergleich je Steuergerät:** Die Vorschau vor dem Übernehmen zeigt jetzt je
@@ -32,6 +32,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   als Rohwert zu übernehmen.
 
 ### Behoben
+- **Windows:** Die Programme haben jetzt 8 MB Stack wie unter Linux; die Kommandozeile konnte
+  sonst bei `db import` mit einem Stack-Überlauf abbrechen.
 - **Live-Grafik und Armaturen mit Messwertblöcken (TP 2.0):** Nach einer Pause, etwa bei verdecktem Fenster oder
   während einer anderen Aufgabe am Adapter, konnte das Steuergerät den offen gehaltenen Kanal geschlossen haben;
   die Zeile zeigte dann für einen Takt ⚠. Jetzt wird in diesem Fall im selben Takt einmal ein frischer Kanal
