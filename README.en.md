@@ -1254,9 +1254,9 @@ header every line is detected individually — see [beispiele/gemischt.csv](beis
 tables as value texts, each only for identifiers with one whole data field) and coding bits
 (1-bit fields and whole bytes under identifier 0x0600 or the only write service with bit
 fields). Whatever cannot be represented — such as piecewise different conversions or fields
-with 2 to 7 bits — is named individually on import. Part number and diagnostic address are not
-in the ODX: only once you add them in the database editor does diagnosis show the coding bits
-and value texts.
+with 2 to 7 bits — is named individually on import. Part number, diagnostic address and CAN
+IDs are not in the ODX: add them in the database editor. Coding bits appear only with part
+number and address, the unit's value texts only with the request ID.
 
 **Fault location and fault type:** A fault consists of the component (e.g. “01627 parking aid
 sensor”) and the fault type (e.g. “14 defective”). With TP 2.0 the fault type is a number

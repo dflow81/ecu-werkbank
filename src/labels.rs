@@ -760,6 +760,9 @@ mod tests {
         assert_eq!(db.werttext_fuer(Some(0x09), None, 0x3000, &[0x01]), Some("ein"), "eigenes Gerät über die Adresse");
         assert_eq!(db.werttext_fuer(None, Some(0x74A), 0x3000, &[0x01]), Some("verriegelt"), "eigenes Gerät über die Anfrage-ID");
         assert_eq!(db.werttext_fuer(Some(0x17), None, 0x3000, &[0x01]), None, "fremdes Gerät");
+        // Anzeige mit bekanntem Gerät (rdid, Bericht): Text dieses Geräts
+        assert_eq!(crate::format_value_fuer(&db, Some(0x74A), 0x3000, &[0x01]), "Schalter (DID 0x3000): verriegelt");
+        assert_eq!(crate::format_value_fuer(&db, Some(0x7E0), 0x3000, &[0x01]), "Schalter (DID 0x3000): 1.00", "anderes Gerät");
         // überall dieselben Texte: auch ohne Gerätebezug eindeutig
         db.db_dids_setzen(vec![d(Some(0x09), None, &[(1, "ein")]), d(Some(0x46), None, &[(1, "ein")])]);
         assert_eq!(crate::format_value(&db, 0x3000, &[0x01]), "Schalter (DID 0x3000): ein");

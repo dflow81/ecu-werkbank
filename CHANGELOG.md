@@ -7,13 +7,15 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ### Behoben
 - **Wertetexte nur vom richtigen Steuergerät:** Hatten zwei Steuergeräte dieselbe DID ohne Umrechnung,
   aber verschiedene Wertetexte, konnte bei einem Gerät der Text des anderen erscheinen. Ein Text wird
-  jetzt nur angezeigt, wenn der Eintrag zu diesem Gerät gehört oder alle Geräte dieselben Texte haben;
-  sonst bleibt es bei der Zahl.
-- **ODX: Umrechnung nur für ein ganzes Feld:** Liefert eine Kennung mehrere Felder oder ein Feld aus
-  Teil-Bytes, wurden Texttabelle bzw. Umrechnung des ersten Feldes auf die ganze Antwort angewendet.
+  nur angezeigt, wenn der Eintrag zu diesem Gerät gehört oder alle Geräte dieselben Texte haben;
+  sonst bleibt es bei der Zahl. `rdid` und die Umgebungsdaten im Bericht nehmen dafür (und für die
+  Umrechnung) den Eintrag des abgefragten Geräts.
+- **ODX: Umrechnung nur für ein ganzes Feld:** Liefert eine Kennung mehrere Felder, ein Feld aus
+  Teil-Bytes oder eines, das nicht direkt nach der Kennung beginnt, wurden Texttabelle bzw. Umrechnung des ersten Feldes auf die ganze Antwort angewendet.
   Solche Kennungen werden jetzt als Rohwert übernommen, mit Hinweis.
-- **ODX: Teilenummer und Adresse nachtragen:** ODX nennt beides nicht; ohne sie zeigt die Diagnose
-  die übernommenen Codierbits und Wertetexte nicht an. Der Import sagt das jetzt je Steuergerät.
+- **ODX: Teilenummer, Adresse und Anfrage-ID nachtragen:** ODX nennt sie nicht. Codierbits zeigt
+  die Diagnose erst mit Teilenummer und Adresse, die Wertetexte des Geräts erst mit der CAN-Anfrage-ID.
+  Der Import sagt das jetzt je Steuergerät.
 - **ODX: nicht übernommene Codierfelder** werden mit Namen und Grund genannt (auch ohne Byteposition,
   breiter als ein Byte oder versetzt), Texttabellen mit leerem Bereich erzeugen keinen falschen Text.
 - **Wertetexte:** Ein Rohwert außerhalb des Bereichs der Datenbank wird beim Import abgelehnt statt

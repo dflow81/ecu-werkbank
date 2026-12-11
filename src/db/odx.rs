@@ -144,12 +144,14 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<OdxInhalt> {
             sg.codier_kennung = Some(did);
             sg.codierung = bits;
         }
-        // ODX nennt weder Teilenummer noch Adresse: ohne sie zeigt die Diagnose die
-        // Codierbits nicht an und Wertetexte nur, wenn alle Geräte dieselben haben
+        // ODX nennt weder Teilenummer, Adresse noch CAN-IDs: Codierbits zeigt die Diagnose
+        // erst mit Teilenummer und Adresse, Wertetexte dieses Geräts erst mit der Anfrage-ID
+        // (ohne sie nur, wenn alle Geräte dieselben Texte haben)
         let hat_texte = sg.dids.iter().any(|d| !d.texte.is_empty());
-        if (sg.teilenummer.is_empty() || sg.adresse.is_none()) && (!sg.codierung.is_empty() || hat_texte) {
+        let codier_fehlt = !sg.codierung.is_empty() && (sg.teilenummer.is_empty() || sg.adresse.is_none());
+        if codier_fehlt || (hat_texte && sg.tx.is_none()) {
             inhalt.hinweise.push(crate::tr!(
-                "{s}: Teilenummer und Diagnoseadresse stehen nicht im ODX — bitte im Datenbank-Editor nachtragen, sonst zeigt die Diagnose Codierbits und Wertetexte dieses Geräts nicht an.",
+                "{s}: Teilenummer, Diagnoseadresse und CAN-Anfrage-ID stehen nicht im ODX — bitte im Datenbank-Editor nachtragen. Codierbits zeigt die Diagnose erst mit Teilenummer und Adresse, die Wertetexte dieses Geräts erst mit der Anfrage-ID.",
                 s = &sg.name
             ));
         }
@@ -175,7 +177,8 @@ const TEXTE_HOECHSTENS: u64 = 1024;
 /// Umrechnungen aus ODX: Antwort → Datenobjekt (DOP) → COMPU-METHOD und Einheit.
 struct Skalierung<'a, 'i> {
     /// Antwort-ID → Datenfelder (DOP-ID, Bitposition): Parameter mit DOP-REF
-    antwort_dop: HashMap<&'a str, Vec<(&'a str, u32)>>,
+    /// je Antwort die Datenfelder: (Datenobjekt, Byteposition falls angegeben, Bitposition)
+    antwort_dop: HashMap<&'a str, Vec<(&'a str, Option<u32>, u32)>>,
     /// DOP-ID → (Umrechnung, Einheiten-ID, Bitlänge)
     dop: HashMap<&'a str, (Umrechnung, Option<&'a str>, Option<u32>)>,
     /// STRUCTURE-ID → Knoten (Parameter mit eigenen Bytepositionen)
@@ -194,13 +197,13 @@ impl<'a, 'i> Skalierung<'a, 'i> {
         }
         for a in doc.descendants().filter(|n| n.has_tag_name("POS-RESPONSE")) {
             let Some(id) = a.attribute("ID") else { continue };
-            let felder: Vec<(&str, u32)> = a
+            let felder: Vec<(&str, Option<u32>, u32)> = a
                 .children()
                 .filter(|c| c.has_tag_name("PARAMS"))
                 .flat_map(|ps| ps.children().filter(|p| p.has_tag_name("PARAM") && p.attribute("SEMANTIC").is_none_or(|x| x == "DATA")))
                 .filter_map(|p| {
                     let d = p.children().find(|c| c.has_tag_name("DOP-REF")).and_then(|r| r.attribute("ID-REF"))?;
-                    Some((d, kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0)))
+                    Some((d, kind_text(p, "BYTE-POSITION").and_then(zahl), kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0)))
                 })
                 .collect();
             s.antwort_dop.insert(id, felder);
@@ -225,13 +228,17 @@ impl<'a, 'i> Skalierung<'a, 'i> {
     fn fuer_antwort(&self, antwort: &str) -> Option<(Umrechnung, String)> {
         let nicht = |g: String| Some((Umrechnung::Nicht(g), String::new()));
         let felder = self.antwort_dop.get(antwort)?;
-        let &(dop, bitpos) = match felder.as_slice() {
+        let &(dop, bytepos, bitpos) = match felder.as_slice() {
             [f] => f,
             [] => return nicht(crate::tr!("Antwort ohne Datenfeld")),
             v => return nicht(crate::tr!("Antwort mit {n} Feldern (die Anzeige liest die ganze Antwort)", n = v.len())),
         };
         if self.struktur.contains_key(dop) {
             return nicht(crate::tr!("Antwort ist eine Struktur aus mehreren Feldern"));
+        }
+        // Byte 0 ist die Dienstkennung, 1–2 die DID: die Daten beginnen bei Byte 3
+        if let Some(b) = bytepos.filter(|&b| b != 3) {
+            return nicht(crate::tr!("Feld beginnt erst bei Byte {b} (die Anzeige liest ab Byte 3)", b = b));
         }
         let (u, e, bits) = self.dop.get(dop)?;
         if bitpos != 0 || bits.is_some_and(|b| b % 8 != 0) {
@@ -705,7 +712,10 @@ mod tests {
             <PARAM SEMANTIC="DATA"><SHORT-NAME>A</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="DOP_TT"/></PARAM>
             <PARAM SEMANTIC="DATA"><SHORT-NAME>B</SHORT-NAME><BYTE-POSITION>4</BYTE-POSITION><DOP-REF ID-REF="DOP_Lin"/></PARAM>
         </PARAMS></POS-RESPONSE>"#;
-        let x = odx(&dops, &format!("{d1}{d2}{d3}"), &format!("{a1}{a2}{a3}"), &format!("{r1}{r2}{r3}"));
+        // ein Feld, aber nicht direkt nach SID und DID (davor z. B. ein reserviertes Byte)
+        let (d4, a4, r4) = lese_dienst(0x2004, "Versetzt", "DOP_TT");
+        let r4 = r4.replace("<BYTE-POSITION>3<", "<BYTE-POSITION>5<");
+        let x = odx(&dops, &format!("{d1}{d2}{d3}{d4}"), &format!("{a1}{a2}{a3}{a4}"), &format!("{r1}{r2}{r3}{r4}"));
         let i = steuergeraete_aus_odx(&x).unwrap();
         let s = &i.steuergeraete[0];
         let did = |n: u16| s.dids.iter().find(|d| d.did == n).unwrap();
@@ -714,14 +724,16 @@ mod tests {
         assert_eq!((did(0x2003).faktor, did(0x2003).einheit.as_str()), (0.1, "V"), "ein ganzes Feld: wie bisher");
         assert!(i.hinweise.iter().any(|h| h.contains("2001") && h.contains("Felder")), "{:?}", i.hinweise);
         assert!(i.hinweise.iter().any(|h| h.contains("2002") && h.contains("Bit")), "{:?}", i.hinweise);
+        assert!(did(0x2004).texte.is_empty(), "Feld beginnt nicht am Anfang der Daten");
+        assert!(i.hinweise.iter().any(|h| h.contains("2004") && h.contains("Byte 5")), "{:?}", i.hinweise);
     }
 
-    /// ODX nennt weder Teilenummer noch Diagnoseadresse; ohne sie zeigt die Diagnose die
-    /// Codierbits nicht an und Wertetexte nur ohne Gerätebezug. Der Import sagt das.
+    /// ODX nennt weder Teilenummer, Diagnoseadresse noch Anfrage-ID; ohne sie zeigt die
+    /// Diagnose die Codierbits nicht an und Wertetexte nur ohne Gerätebezug. Der Import sagt das.
     #[test]
     fn hinweis_teilenummer_und_adresse_nachtragen() {
         let i = steuergeraete_aus_odx(&probe_odx(true)).unwrap();
-        let h: Vec<&String> = i.hinweise.iter().filter(|h| h.contains("Probegerät") && h.contains("Teilenummer") && h.contains("Datenbank-Editor")).collect();
+        let h: Vec<&String> = i.hinweise.iter().filter(|h| h.contains("Probegerät") && h.contains("Teilenummer") && h.contains("Anfrage-ID") && h.contains("Datenbank-Editor")).collect();
         assert_eq!(h.len(), 1, "genau ein Hinweis je Gerät: {:?}", i.hinweise);
         // nur Fehlertexte und lineare Messwerte: kein Hinweis nötig
         let i = steuergeraete_aus_odx(BEISPIEL).unwrap();

@@ -374,7 +374,7 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
             .iter()
             .flatten()
             .take(10)
-            .map(|d| uds.read_snapshot(d.raw).map(|raw| snapshot_values(&raw, db)).unwrap_or_default())
+            .map(|d| uds.read_snapshot(d.raw).map(|raw| snapshot_values(&raw, db, tx)).unwrap_or_default())
             .collect();
         Ok((part, v, dtcs, snaps))
     })();
@@ -703,8 +703,9 @@ pub fn kombi_km_aus(d: &[u8]) -> Option<u32> {
     }
 }
 
-/// Snapshot-Rohdaten → (Name, Wert) mit Labels bzw. bekannten Kennungen.
-fn snapshot_values(raw: &[u8], db: &LabelDb) -> Vec<(String, String)> {
+/// Snapshot-Rohdaten → (Name, Wert) mit Labels bzw. bekannten Kennungen
+/// des Steuergeräts mit Anfrage-ID `tx`.
+fn snapshot_values(raw: &[u8], db: &LabelDb, tx: u16) -> Vec<(String, String)> {
     crate::uds::split_snapshot(raw, crate::uds::snapshot_did_len)
         .into_iter()
         .map(|(did, data)| {
@@ -714,8 +715,8 @@ fn snapshot_values(raw: &[u8], db: &LabelDb) -> Vec<(String, String)> {
                 0xF40C => ("Drehzahl".into(), format!("{:.0} 1/min", v / 4.0)),
                 0xF405 => ("Kühlmitteltemperatur".into(), format!("{:.0} °C", v - 40.0)),
                 0xF40D => ("Geschwindigkeit".into(), format!("{v:.0} km/h")),
-                _ => match db.measuring_any(did) {
-                    Some(m) => match db.werttext_fuer(None, None, did, &data) {
+                _ => match db.measuring_fuer(None, Some(tx), did) {
+                    Some(m) => match db.werttext_fuer(None, Some(tx), did, &data) {
                         Some(t) => (m.name.clone(), t.to_string()),
                         None => (m.name.clone(), format!("{:.2} {}", v * m.factor + m.offset, m.unit).trim().to_string()),
                     },
@@ -1212,6 +1213,26 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+    /// Umgebungsdaten zeigen den Wertetext des abgefragten Geräts, nicht den eines anderen.
+    #[test]
+    fn umgebungsdaten_mit_wertetext_des_geraets() {
+        let d = |tx, text: &str| crate::db::DbDid {
+            did: 0x3000,
+            name: "Schalter".into(),
+            einheit: String::new(),
+            faktor: 1.0,
+            offset: 0.0,
+            adresse: None,
+            tx: Some(tx),
+            texte: vec![(1, text.to_string())],
+        };
+        let mut db = crate::labels::LabelDb::default();
+        db.db_dids_setzen(vec![d(0x714, "ein"), d(0x74A, "verriegelt")]);
+        let roh = [0x01, 0x01, 0x30, 0x00, 0x01];
+        assert_eq!(super::snapshot_values(&roh, &db, 0x74A), [("Schalter".to_string(), "verriegelt".to_string())]);
+        assert_eq!(super::snapshot_values(&roh, &db, 0x7E0), [("Schalter".to_string(), "1.00".to_string())]);
+    }
+
 
     #[test]
     fn motorkennbuchstabe_aus_f1ad() {

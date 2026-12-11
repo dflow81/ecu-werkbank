@@ -1281,8 +1281,9 @@ Anpassungen), ist [beispiele/datenpaket-alles.toml](beispiele/datenpaket-alles.t
 als Wertetexte, je nur für Kennungen mit einem ganzen Datenfeld) und Codierbits (1-Bit-Felder
 und ganze Bytes unter Kennung 0x0600 bzw. dem einzigen Schreibdienst mit Bitfeldern). Was sich
 nicht abbilden lässt — etwa abschnittsweise verschiedene Umrechnungen oder Felder mit 2 bis 7 Bit
-—, wird beim Import einzeln genannt. Teilenummer und Diagnoseadresse stehen nicht im ODX: Erst
-wenn du sie im Datenbank-Editor nachträgst, zeigt die Diagnose die Codierbits und Wertetexte an.
+—, wird beim Import einzeln genannt. Teilenummer, Diagnoseadresse und CAN-IDs stehen nicht im
+ODX: Trag sie im Datenbank-Editor nach. Codierbits erscheinen erst mit Teilenummer und Adresse,
+die Wertetexte des Geräts erst mit der Anfrage-ID.
 Eine CSV darf Fehlertexte und Messwerte gemischt enthalten; Kopfzeilen
 (`code;text`, `did;name;…`) schalten um, ohne Kopfzeile wird jede Zeile
 einzeln erkannt — siehe [beispiele/gemischt.csv](beispiele/gemischt.csv).

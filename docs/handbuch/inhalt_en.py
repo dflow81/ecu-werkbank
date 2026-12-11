@@ -558,8 +558,8 @@ p("For data packages the preview also compares <b>per control unit</b> (part num
 p("Measured values can have <b>value texts</b>: if the raw value read matches, a text is shown instead of the "
   "number (“0 = off”). From ODX/PDX they come from text tables, together with conversions and coding bits. "
   "Whatever cannot be represented, such as piecewise different conversions, is named individually by the import. "
-  "Part number and diagnostic address are not in the ODX: add them in the editor, then coding bits and value "
-  "texts appear.")
+  "Part number, diagnostic address and CAN IDs are not in the ODX: add them in the editor. Coding bits appear "
+  "only with part number and address, the unit's value texts only with the request ID.")
 h2("Viewing and editing content")
 p("Choose a source, click an entry on the left, change it on the right: name, address, part number, CAN identifiers, "
   "coding identifier, fault texts, measured values, coding bits (also “needs” and “not with”), adaptation channels and "

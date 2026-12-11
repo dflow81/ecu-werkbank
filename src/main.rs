@@ -11,7 +11,7 @@ use ecu_werkbank::labels::LabelDb;
 use ecu_werkbank::transport::Backend;
 use ecu_werkbank::uds::Uds;
 use ecu_werkbank::kwp::{self, Kwp};
-use ecu_werkbank::{format_value, service, tp20};
+use ecu_werkbank::{format_value, format_value_fuer, service, tp20};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -3559,7 +3559,7 @@ fn rdid(be: &Backend, tx: u16, rx: u16, did: u16, db: &LabelDb) -> Result<()> {
     let uds = Uds::new(&*tp);
     uds.diagnostic_session(0x01)?;
     let data = uds.read_data_by_id(did)?;
-    print_value(did, &data, db);
+    println!("{}", format_value_fuer(db, Some(tx), did, &data));
     Ok(())
 }
 

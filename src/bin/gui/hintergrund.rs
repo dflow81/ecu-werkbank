@@ -497,6 +497,21 @@ where
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// Kein Thread der Oberfläche startet mit dem Rust-Standard (2 MB): alle über [`super::faden`]
+    /// oder einen Builder mit [`super::STAPEL`].
+    #[test]
+    fn kein_thread_ohne_grossen_stack() {
+        let wurzel = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+        let mut dateien = vec![wurzel.join("gui.rs")];
+        dateien.extend(std::fs::read_dir(wurzel.join("gui")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "rs")));
+        let muster = ["thread::", "spawn("].concat();
+        let treffer: Vec<String> = dateien
+            .iter()
+            .flat_map(|d| std::fs::read_to_string(d).unwrap().lines().filter(|z| z.contains(&muster)).map(|z| format!("{}: {}", d.display(), z.trim())).collect::<Vec<_>>())
+            .collect();
+        assert!(treffer.is_empty(), "Threads ohne 8 MB Stack: {treffer:#?}");
+    }
+
     /// Ein Thread der Oberfläche hat mehr als den Rust-Standard von 2 MB Stack.
     #[test]
     fn arbeits_thread_hat_grossen_stack() {

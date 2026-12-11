@@ -41,7 +41,6 @@ impl DbAuftrag {
     }
 }
 
-/// Stand einer Datei im Auftrag: „Datei 1 von 2 (a.toml): Datei lesen“.
 /// Was nach der Prüfung „Datenbestand seit der Vorschau unverändert?“ geschieht.
 #[derive(Debug, PartialEq)]
 enum Standpruefung {
@@ -61,6 +60,7 @@ fn nach_standpruefung(r: anyhow::Result<bool>) -> Standpruefung {
     }
 }
 
+/// Stand einer Datei im Auftrag: „Datei 1 von 2 (a.toml): Datei lesen“.
 fn stand_text(nr: usize, von: usize, p: &std::path::Path, schritt: db::import::Schritt) -> String {
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     tr!("Datei {n} von {m} ({d}): {s}", n = nr, m = von, d = name, s = schritt.text())

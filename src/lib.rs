@@ -153,10 +153,16 @@ pub fn raw_to_f64(data: &[u8]) -> f64 {
 }
 
 /// Einen Messwert anhand der Labels formatieren: skaliert mit Name+Einheit,
-/// sonst ASCII-Text oder Hex. Wird von CLI (`decode`/`rdid`) und GUI genutzt.
+/// sonst ASCII-Text oder Hex. Ohne bekanntes Steuergerät (`decode`).
 pub fn format_value(db: &LabelDb, did: u16, data: &[u8]) -> String {
-    if let Some(m) = db.measuring_any(did) {
-        if let Some(t) = db.werttext_fuer(None, None, did, data) {
+    format_value_fuer(db, None, did, data)
+}
+
+/// Wie [`format_value`], am Steuergerät mit Anfrage-ID `tx` (`rdid`): Umrechnung
+/// und Wertetext aus dem Eintrag dieses Geräts, soweit bekannt.
+pub fn format_value_fuer(db: &LabelDb, tx: Option<u16>, did: u16, data: &[u8]) -> String {
+    if let Some(m) = db.measuring_fuer(None, tx, did) {
+        if let Some(t) = db.werttext_fuer(None, tx, did, data) {
             return format!("{} (DID {did:#06x}): {t}", m.name);
         }
         let scaled = raw_to_f64(data) * m.factor + m.offset;
