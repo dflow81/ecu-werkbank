@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.9.1 — 11.12.2026
 
 ### Behoben
 - **Wertetexte nur vom richtigen Steuergerät:** Hatten zwei Steuergeräte dieselbe DID ohne Umrechnung,
