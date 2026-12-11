@@ -41,5 +41,4 @@ Scan-*.txt
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-vcds-*.toml
 *-klartext.toml

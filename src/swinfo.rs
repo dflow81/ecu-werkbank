@@ -39,7 +39,7 @@ pub struct Stand {
 }
 
 /// Standard-Identifikations-Kennungen (UDS, ISO 14229 + VAG), mit Klartext-Namen.
-/// Reihenfolge wie in VCDS „Advanced ID". Nur lesen.
+/// Reihenfolge wie bei der erweiterten Identifikation üblich. Nur lesen.
 pub const STD_DIDS: &[(u16, &str)] = &[
     (0xF190, crate::trn!("Fahrgestellnummer (VIN)")),
     (0xF187, crate::trn!("VW-Teilenummer (Software)")),

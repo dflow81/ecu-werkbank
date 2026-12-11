@@ -201,7 +201,7 @@ pub fn uds_status_text(s: u8) -> String {
     if s & 0x01 != 0 {
         parts.push("aktuell");
         // Gerade erkannt, aber weder bestätigt noch vorgemerkt: das Steuergerät
-        // hat ihn (noch) nicht abgelegt — VCDS/ODIS zeigen solche Einträge nicht.
+        // hat ihn (noch) nicht abgelegt — Werkstattgeräte zeigen solche Einträge nicht.
         if s & 0x0C == 0 {
             parts.push("nicht gespeichert");
         }
@@ -335,7 +335,7 @@ fn uds_name(db: &LabelDb, addr: Option<u16>, tx: u16, ident: &[String]) -> Strin
     }
 }
 
-/// Vorsilbe der Labeldatei (aus einem VCDS-Protokoll) in [`ModuleReport::ident`]
+/// Vorsilbe der Labeldatei (aus einem Auto-Scan-Protokoll) in [`ModuleReport::ident`]
 /// (fest, nicht übersetzt).
 pub const LABELDATEI: &str = "Labeldatei ";
 
@@ -1358,7 +1358,7 @@ mod tests {
     fn status_bits() {
         assert_eq!(uds_status_text(0x09), "aktuell, gespeichert (0x09)");
         assert_eq!(uds_status_text(0x00), "0x00");
-        // Polo 6R, Wegfahrsperre B104B: VCDS zeigt ihn nicht
+        // Polo 6R, Wegfahrsperre B104B: das Werkstattgerät zeigt ihn nicht
         assert_eq!(uds_status_text(0x11), "aktuell, nicht gespeichert (0x11)");
     }
 }

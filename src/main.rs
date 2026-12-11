@@ -1355,7 +1355,6 @@ enum Command {
         out: Option<PathBuf>,
     },
     /// Auto-Scan-Protokolle (Textdateien) einlesen: Fehler mit km-Stand in den Verlauf, Fehlertexte übernehmen
-    #[command(alias = "vcds-import")]
     AutoscanImport {
         /// Eine oder mehrere Protokolldateien
         #[arg(required = true)]
@@ -2140,7 +2139,7 @@ fn main() -> Result<()> {
                 let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if probe {
                     let b = std::fs::read(d).with_context(|| tr!("Lesen: {a}", a = d.display()))?;
-                    match ecu_werkbank::vcds::lesen(&ecu_werkbank::vcds::dekodieren(&b)) {
+                    match ecu_werkbank::scanprotokoll::lesen(&ecu_werkbank::scanprotokoll::dekodieren(&b)) {
                         Ok(p) => {
                             let n: usize = p.geraete.iter().map(|g| g.fehler.len()).sum();
                             println!("{name}: {} · {} km · {} Steuergeräte · {n} Fehler", p.datum, p.km.map(ecu_werkbank::report::group_thousands).unwrap_or_else(|| "?".into()), p.geraete.len());
@@ -2164,7 +2163,7 @@ fn main() -> Result<()> {
                     }
                     continue;
                 }
-                match ecu_werkbank::vcds::importieren(d) {
+                match ecu_werkbank::scanprotokoll::importieren(d) {
                     Ok(e) => {
                         println!(
                             "{}",
@@ -3178,7 +3177,7 @@ fn coding_read(be: &Backend, tx: u16, rx: u16, did: u16, ecu: u16, db: &LabelDb)
 /// Codiertexten (über `tx`) und `[[coding]]`-Labels (über `ecu`).
 /// `teil`: Teilenummer des Geräts mit seiner Adresse (TP-2.0-Kanal oder Diagnoseadresse)
 /// — für die Bit-Namen der Fahrzeug-Datenbank.
-/// `motor`: vom Steuergerät gelesene Motorkennung (nur für die Wahl der VCDS-Rohlabels).
+/// `motor`: vom Steuergerät gelesene Motorkennung (nur für die Wahl der Rohlabels).
 fn print_coding(ecu: Option<u16>, tx: Option<u16>, bytes: &[u8], db: &LabelDb, teil: Option<(&str, ecu_werkbank::db::anzeigenamen::Geraeteadresse)>, motor: Option<&str>) {
     let lokal: Vec<ecu_werkbank::labels::Coding> = ecu.and_then(|e| db.coding(e)).map(|c| c.to_vec()).unwrap_or_default();
     let mut labels = lokal.clone();

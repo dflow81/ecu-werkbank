@@ -876,7 +876,7 @@ mod tests {
             let con = crate::db::Db::alte_datei(&qdb.join(DB_DATEI), 8).unwrap();
             con.execute_batch(
                 "INSERT INTO data_source (id, source_type, source_name, version, license, origin, imported_at, local_only) VALUES
-                   (5, 'USER', 'Werkstatt', '3', 'proprietär', 'VCDS-Installation', '2026-01-02 10:00', 1),
+                   (5, 'USER', 'Werkstatt', '3', 'proprietär', 'Werkstatt-Installation', '2026-01-02 10:00', 1),
                    (6, 'USER', 'Werkstatt', '1', 'CC0-1.0', 'eigene Messung', '2026-01-03 10:00', 0);
                  INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
                    VALUES (5, 'LABEL', 'Labels/9Z9-937-081.clb', 'Labeltext', '', '', 1, '001,1,Feld Umzug', '001,1,feld umzug');
@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(u.eintraege, 1);
         let nach = crate::db::eigen::mit_db(|d| d.quellen()).unwrap();
         let neu = nach.iter().find(|x| x.id == u.id).unwrap();
-        assert_eq!((neu.nur_lokal, neu.herkunft.as_str(), neu.lizenz.as_str(), neu.import), (true, "VCDS-Installation", "proprietär", crate::db::Importart::Textkatalog));
+        assert_eq!((neu.nur_lokal, neu.herkunft.as_str(), neu.lizenz.as_str(), neu.import), (true, "Werkstatt-Installation", "proprietär", crate::db::Importart::Textkatalog));
         assert_eq!(nach.len(), vorher.len() + 1);
         // das Paket nicht ohne „ersetzen“; Fahrzeuge bleiben unberührt
         assert!(quelle_zurueckspielen(&zip, 6, false).is_err());

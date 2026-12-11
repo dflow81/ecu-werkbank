@@ -64,8 +64,8 @@ fn dateiname_ohne_index_belegt_keine_indizierte_teilenummer() {
 
 #[test]
 fn autoscan_mit_labeldatei_bleibt_im_bericht_vollstaendig() {
-    let p = ecu_werkbank::vcds::lesen("VCDS -- Prüfdatei\nAdresse 19: Prüfsteuergerät  Labeldatei: DRV/9Z9-907-530-V2.clb\nTeilenummer SW: 9Z9 907 530 AA\nKein Fehlercode gefunden.\n").unwrap();
-    let scan = ecu_werkbank::vcds::als_scan(&p, "pruefauto");
+    let p = ecu_werkbank::scanprotokoll::lesen("Diagnoseprotokoll -- Prüfdatei\nAdresse 19: Prüfsteuergerät  Labeldatei: DRV/9Z9-907-530-V2.clb\nTeilenummer SW: 9Z9 907 530 AA\nKein Fehlercode gefunden.\n").unwrap();
+    let scan = ecu_werkbank::scanprotokoll::als_scan(&p, "pruefauto");
     assert_eq!(scan.modules[0].address, Some(0x19));
     let out = serde_json::to_string(&scan).unwrap();
     assert!(out.contains("DRV/9Z9-907-530-V2.clb"), "{out}");
@@ -73,11 +73,11 @@ fn autoscan_mit_labeldatei_bleibt_im_bericht_vollstaendig() {
 
 #[test]
 fn autoscan_fehlertext_bleibt_beim_steuergeraet() {
-    let p = temp("vcds-dtc");
+    let p = temp("protokoll-dtc");
     std::env::set_var("VAG_DATA_DIR", p.join("db"));
     let in_file = p.join("scan.txt");
-    std::fs::write(&in_file, "Montag,02,März,2026,09:15:30:12345\nVCDS -- Prüfdatei\nVIN: WVWZZZ1KZ9W000042\nAdresse 19: Prüfsteuergerät\nTeilenummer SW: 9Z9 907 530 AA\n1 Fehler gefunden:\n45678 - Gerätespezifischer Testtext\n").unwrap();
-    let result = ecu_werkbank::vcds::importieren(&in_file).unwrap();
+    std::fs::write(&in_file, "Montag,02,März,2026,09:15:30:12345\nDiagnoseprotokoll -- Prüfdatei\nVIN: WVWZZZ1KZ9W000042\nAdresse 19: Prüfsteuergerät\nTeilenummer SW: 9Z9 907 530 AA\n1 Fehler gefunden:\n45678 - Gerätespezifischer Testtext\n").unwrap();
+    let result = ecu_werkbank::scanprotokoll::importieren(&in_file).unwrap();
     assert_eq!(result.fehler, 1);
     let eigene = ecu_werkbank::fehlertexte::alle();
     assert!(!eigene.contains_key("45678"), "{eigene:?}");

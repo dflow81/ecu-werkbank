@@ -31,7 +31,7 @@
 //! Abweichende Namen anderer passender Quellen gehen nicht verloren: sie stehen
 //! in [`Eintrag::andere`] (gleichlautende Belege zählen als ein Name).
 //!
-//! **Zuletzt** ergänzen VCDS-Rohlabels aus dem lokalen Textkatalog Schlüssel, die
+//! **Zuletzt** ergänzen Rohlabels aus dem lokalen Textkatalog Schlüssel, die
 //! sonst keinen Namen hätten ([`super::rohlabels`], eigene strenge Zuordnung);
 //! sie ersetzen nie einen vorhandenen Namen. Was dabei passiert ist, steht einmal
 //! je Steuergerät in [`Anzeigenamen::rohlabel`].
@@ -92,7 +92,7 @@ impl Geraeteadresse {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Beleg {
     pub name: String,
-    /// Name der Quelle („VCDS Labels DS378.1“)
+    /// Name der Quelle („Labelsammlung 1.0“)
     pub quelle: String,
     pub quelle_id: i64,
     /// Art der Quelle (USER, COMMUNITY …)
@@ -117,7 +117,7 @@ impl Eintrag {
         !self.andere.is_empty()
     }
 
-    /// „aus VCDS Labels DS378.1 (03C-906-016.lbl)“ — für Tooltips/Detailbereiche.
+    /// „aus Labelsammlung 1.0 (03C-906-016.lbl)“ — für Tooltips/Detailbereiche.
     pub fn herkunft_text(&self) -> String {
         if self.herkunft.is_empty() {
             crate::tr!("aus {a}", a = self.quelle)
@@ -182,11 +182,11 @@ pub struct Anzeigenamen {
     /// (Block, Feld)
     pub felder: BTreeMap<(u16, u8), Eintrag>,
     pub hinweise: Vec<Hinweis>,
-    /// VCDS-Rohlabels: verwendet (mit Datei) oder bewusst nicht (mit Grund)
+    /// Rohlabels: verwendet (mit Datei) oder bewusst nicht (mit Grund)
     pub rohlabel: Option<Rohstand>,
 }
 
-/// Was die VCDS-Rohlabels zu diesem Steuergerät beigetragen haben.
+/// Was die Rohlabels zu diesem Steuergerät beigetragen haben.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rohstand {
     Verwendet {
@@ -215,9 +215,9 @@ impl Rohstand {
                     (super::rohlabels::Weg::Bestaetigt, false) => crate::tr!("bestätigt"),
                     (super::rohlabels::Weg::Bestaetigt, true) => crate::tr!("bestätigt, weitergeleitet"),
                 };
-                crate::tr!("VCDS-Rohlabel {p} ({w}, „{q}“): {n} fehlende Namen ergänzt", p = pfad, w = wie, q = quelle, n = ergaenzt)
+                crate::tr!("Rohlabel {p} ({w}, „{q}“): {n} fehlende Namen ergänzt", p = pfad, w = wie, q = quelle, n = ergaenzt)
             }
-            Rohstand::Offen(g) => crate::tr!("VCDS-Rohlabels nicht verwendet: {g}", g = g),
+            Rohstand::Offen(g) => crate::tr!("Rohlabels nicht verwendet: {g}", g = g),
         }
     }
 }
@@ -280,7 +280,7 @@ impl Db {
     }
 
     /// Wie [`Db::anzeigenamen`], dazu die vom Steuergerät gelesene Motorkennung
-    /// (nur für die Wahl der VCDS-Rohlabels, z. B. „…-CAX.clb“).
+    /// (nur für die Wahl der Rohlabels, z. B. „…-CAX.clb“).
     pub fn anzeigenamen_mit(&self, teilenummer: &str, adresse: Geraeteadresse, verbau: &[(u8, u8)], motor: Option<&str>) -> Result<Anzeigenamen> {
         let adressen = adresse.diagnoseadressen(verbau);
         let mut a = self.anzeigenamen_an(teilenummer, &adressen)?;
@@ -288,7 +288,7 @@ impl Db {
         Ok(a)
     }
 
-    /// Fehlende Namen aus den VCDS-Rohlabels ergänzen (nie vorhandene ersetzen).
+    /// Fehlende Namen aus den Rohlabels ergänzen (nie vorhandene ersetzen).
     fn rohlabels_ergaenzen(&self, a: &mut Anzeigenamen, adressen: &[u16], motor: Option<&str>) -> Result<()> {
         use super::rohlabels::Rohtreffer;
         a.rohlabel = match self.rohlabels(&a.teilenummer, adressen, motor)? {
@@ -702,20 +702,20 @@ mod tests {
     #[test]
     fn prioritaet_je_feld_und_widersprueche() {
         let db = Db::im_speicher().unwrap();
-        // älterer Eintrag (wie „VCDS-Logsammlung“), danach Paketversion 2
-        db.paket_importieren(&paket("VCDS-Logsammlung", 0x01, "03C906016", "alt"), QuellArt::User).unwrap();
-        db.paket_importieren(&paket("VCDS Labels DS378.1", 0x01, "03C906016", "neu"), QuellArt::User).unwrap();
+        // älterer Eintrag (wie „Logsammlung“), danach Paketversion 2
+        db.paket_importieren(&paket("Logsammlung", 0x01, "03C906016", "alt"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket("Labelsammlung 1.0", 0x01, "03C906016", "neu"), QuellArt::User).unwrap();
         let a = db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap();
         let e = &a.felder[&(2, 1)];
-        assert_eq!((e.name.as_str(), e.quelle.as_str()), ("Feld neu", "VCDS Labels DS378.1"), "zuletzt übernommene Quelle gewinnt");
-        assert_eq!(e.andere_text(), ["anders in VCDS-Logsammlung: Feld alt"]);
+        assert_eq!((e.name.as_str(), e.quelle.as_str()), ("Feld neu", "Labelsammlung 1.0"), "zuletzt übernommene Quelle gewinnt");
+        assert_eq!(e.andere_text(), ["anders in Logsammlung: Feld alt"]);
         assert_eq!(a.widersprueche(), 3);
         // bevorzugte Quelle gewinnt, auch wenn sie älter ist
-        let alt = db.quellen().unwrap().into_iter().find(|q| q.name == "VCDS-Logsammlung").unwrap();
+        let alt = db.quellen().unwrap().into_iter().find(|q| q.name == "Logsammlung").unwrap();
         db.bevorzugte_quelle_setzen(Some(&alt)).unwrap();
         assert_eq!(feld(&db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap()), Some("Feld alt"));
         // … und bleibt es nach einem Neuimport der anderen Quelle
-        db.paket_importieren(&paket("VCDS Labels DS378.1", 0x01, "03C906016", "neu"), QuellArt::User).unwrap();
+        db.paket_importieren(&paket("Labelsammlung 1.0", 0x01, "03C906016", "neu"), QuellArt::User).unwrap();
         assert_eq!(feld(&db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap()), Some("Feld alt"));
         db.bevorzugte_quelle_setzen(None).unwrap();
         assert_eq!(feld(&db.anzeigenamen("03C906016", Geraeteadresse::Tp20(0x01), &[]).unwrap()), Some("Feld neu"));
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(e.andere.len(), 1, "„Feld neu“ aus zwei Quellen zählt einmal: {:?}", e.andere);
     }
 
-    // ---- VCDS-Rohlabels (synthetischer Katalog, temporäre Datenbank) ----
+    // ---- Rohlabels (synthetischer Katalog, temporäre Datenbank) ----
 
     use crate::db::rohlabels::Weg;
     use crate::db::textkatalog::{KatalogQuelle, QuellDatei, Textkatalog};
@@ -790,7 +790,7 @@ mod tests {
         let b = db.anzeigenamen("9Z9937085E", Geraeteadresse::Diagnose(0x46), &[]).unwrap();
         assert!(b.ist_leer() && b.rohlabel.is_none(), "{b:?}");
         let z = db.teileansicht("9Z9937085E", Some(0x09)).unwrap().join("\n");
-        assert!(z.contains("VCDS-Rohlabel Labels/9Z9-937-08x-09.clb (nach Dateiname"), "{z}");
+        assert!(z.contains("Rohlabel Labels/9Z9-937-08x-09.clb (nach Dateiname"), "{z}");
 
         // strukturierte Daten gehen vor, das Rohlabel füllt nur Lücken
         db.paket_importieren(&paket_mit("Struktur", 0x09, "9Z9937085E", "A", "", "nur_lokal = true"), QuellArt::User).unwrap();

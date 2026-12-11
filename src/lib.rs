@@ -96,7 +96,7 @@ pub mod uds;
 pub mod update;
 pub mod usbcan;
 pub mod usedcar;
-pub mod vcds;
+pub mod scanprotokoll;
 pub mod vehicle;
 pub mod verbauliste;
 pub mod web;

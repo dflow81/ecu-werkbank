@@ -1,6 +1,6 @@
 //! Offene, selbst geschriebene Label-Datenbank (TOML).
 //!
-//! Zweck wie bei VCDS-Labels (Klartext für Steuergeräte, DTCs, Messwerte),
+//! Zweck wie bei Labeldateien anderer Diagnoseprogramme (Klartext für Steuergeräte, DTCs, Messwerte),
 //! aber das ist DEIN eigener Inhalt in einem offenen Format. Es wird kein
 //! proprietärer Label-Text übernommen — die Beschreibungen schreibst du selbst
 //! oder nimmst sie aus offenen, genormten Quellen (ISO 14229 / SAE J1979).
@@ -75,10 +75,10 @@ fn one() -> f64 {
     1.0
 }
 
-/// Heuristik: Sieht der Text nach einer VCDS-Label-Rohdatei aus
+/// Heuristik: Sieht der Text nach einer fremden Label-Rohdatei aus
 /// (Kommentarzeilen mit ';' oder `Zahl,Zahl,Text`)? Dann ist es kein
 /// eigenes Label-TOML, sondern Quellmaterial für den Skeleton-Import.
-fn looks_like_vcds(text: &str) -> bool {
+fn sieht_nach_fremdlabel_aus(text: &str) -> bool {
     text.lines().take(40).any(|l| {
         let l = l.trim();
         l.starts_with(';')
@@ -340,7 +340,7 @@ impl LabelDb {
     /// Lädt alle `*.toml` UND TOML-ähnliche `*.txt` aus einem Verzeichnis
     /// inklusive Unterordnern.
     /// Fehlt es, ist die DB leer (das Tool funktioniert dann ohne Klartext weiter).
-    /// Eine `.txt`, die kein gültiges Label-TOML ist (z. B. VCDS-Rohtext), wird
+    /// Eine `.txt`, die kein gültiges Label-TOML ist (z. B. fremder Rohtext), wird
     /// übersprungen — es wird nichts daraus übernommen.
     ///
     /// Seit Weg A (19.11.2026): Gelesen wird aus der Fahrzeug-Datenbank; der
@@ -458,7 +458,7 @@ impl LabelDb {
         eigen.or_else(|| if crate::dtc_db::herstellerspezifisch(code) { sg.or_else(allgemein) } else { allgemein().or(sg) })
     }
 
-    /// Klartext zu einem TP-2.0-/KWP-Fehler: zuerst der Text zur VAG-Nummer (VCDS),
+    /// Klartext zu einem TP-2.0-/KWP-Fehler: zuerst der Text zur VAG-Nummer,
     /// nur ohne ihn der zum zugehörigen P-Code.
     pub fn kwp_dtc_text<'a>(&'a self, vag: &str, obd: Option<&str>, geraet: Option<&'a crate::db::teile::SgWissen>) -> Option<&'a str> {
         self.dtc_description_geraet(vag, geraet).or_else(|| obd.and_then(|c| self.dtc_description_geraet(c, geraet)))
@@ -666,7 +666,7 @@ pub fn dateien_lesen_mit_pfad(dir: &Path) -> Vec<(std::path::PathBuf, LabelFile)
             let lf: LabelFile = match toml::from_str(&text) {
                 Ok(lf) => lf,
                 Err(e) => {
-                    let hint = if looks_like_vcds(&text) {
+                    let hint = if sieht_nach_fremdlabel_aus(&text) {
                         crate::trs!("  (sieht nach einer fremden Labeldatei aus — ECUWerkbank liest nur eigene Label-Dateien im eigenen Format, siehe beispiel.toml)")
                     } else {
                         ""
@@ -819,9 +819,9 @@ schliesst_aus = ["0.0"]
         assert_eq!(db.dtc_description_geraet("P0304", Some(&w)), Some("Zylinder 4: Verbrennungsaussetzer erkannt"));
         assert_eq!(db.dtc_description_geraet("P1602", Some(&w)), Some("Klemme 30 (Motor)"));
         assert_eq!(db.dtc_description_geraet("P1602", None), Some("Spannungsversorgung Klemme 30: Spannung zu klein"));
-        // TP 2.0: VCDS-Text zur VAG-Nummer vor dem P-Code, sonst der des P-Codes
-        db.db_dtcs.insert("00772".into(), "Zylinder 4: Verbrennungsaussetzer (VCDS)".into());
-        assert_eq!(db.kwp_dtc_text("00772", Some("P0304"), None), Some("Zylinder 4: Verbrennungsaussetzer (VCDS)"));
+        // TP 2.0: Text zur VAG-Nummer vor dem P-Code, sonst der des P-Codes
+        db.db_dtcs.insert("00772".into(), "Zylinder 4: Verbrennungsaussetzer (VAG-Nummer)".into());
+        assert_eq!(db.kwp_dtc_text("00772", Some("P0304"), None), Some("Zylinder 4: Verbrennungsaussetzer (VAG-Nummer)"));
         assert_eq!(db.kwp_dtc_text("00773", Some("P0304"), None), Some("Zylinder 4: Verbrennungsaussetzer erkannt"));
         assert_eq!(db.kwp_dtc_text("00773", None, None), None);
         // eigener Text gewinnt immer

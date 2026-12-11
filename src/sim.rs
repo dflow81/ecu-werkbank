@@ -1682,7 +1682,7 @@ mod tests {
         assert_eq!(r.total_dtcs(), 5);
         let motor = r.modules.iter().find(|m| m.protocol == "TP 2.0" && m.address == Some(0x01)).unwrap();
         assert_eq!(motor.dtcs.as_ref().unwrap()[0].code, "08851");
-        // Radio meldet VW-Fehlernummern (Format ISO 14229-1) — Anzeige wie VCDS
+        // Radio meldet VW-Fehlernummern (Format ISO 14229-1) — Anzeige wie im Werkstattgerät
         let radio = r.modules.iter().find(|m| m.name.contains("Radio")).unwrap();
         let d = &radio.dtcs.as_ref().unwrap()[0];
         assert_eq!((d.code.as_str(), d.alt.as_deref()), ("1048582", Some("P1000 06")));

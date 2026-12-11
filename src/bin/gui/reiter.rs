@@ -118,7 +118,7 @@ impl App {
 
     /// Steuergerät über Diagnoseadresse wählen und dessen Funktionen.
     pub(super) fn ui_hand_auswahl(&mut self, ui: &mut egui::Ui) {
-        // --- VCDS-artiger Ablauf (eigenes Design): Steuergerät wählen » Funktionen ---
+        // --- Klassischer Ablauf (eigenes Design): Steuergerät wählen » Funktionen ---
         ui.label(tr!("Gängige Diagnoseadressen (für neuere UDS-Fahrzeuge mit Labels). Klick wählt das Steuergerät; CAN-IDs kommen aus deinem Label (falls hinterlegt)."));
         ui.add_space(6.0);
 

@@ -6,7 +6,7 @@
 ALTER TABLE data_source ADD COLUMN import_kind TEXT NOT NULL DEFAULT '';
 UPDATE data_source SET import_kind = 'TEXTKATALOG' WHERE id IN (SELECT DISTINCT source_id FROM text_catalog);
 
--- Belege, welche VCDS-Labeldatei zu einem Steuergerät gehört (Teilenummer
+-- Belege, welche Labeldatei zu einem Steuergerät gehört (Teilenummer
 -- normalisiert einschließlich Index, Diagnoseadresse):
 --   SCAN       aus einem importierten Auto-Scan-Protokoll („Labeldatei:“/„Labels:“),
 --              gehört zur Protokoll-Quelle und verschwindet mit ihr;

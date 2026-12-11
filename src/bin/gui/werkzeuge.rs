@@ -86,7 +86,7 @@ impl App {
         });
     }
 
-    /// Erweiterte Identifikation (wie VCDS „Advanced ID“): alle Standard-
+    /// Erweiterte Identifikation (wie in Werkstatt-Programmen üblich): alle Standard-
     /// Kennfelder eines UDS-Steuergeräts lesen und benennen. Nur lesen.
     pub(super) fn ui_ident(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr!("Erweiterte Identifikation"));

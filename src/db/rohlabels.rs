@@ -1,7 +1,7 @@
-//! VCDS-Rohlabels aus dem lokalen Textkatalog als Beschriftung.
+//! Rohlabels aus dem lokalen Textkatalog als Beschriftung.
 //!
 //! Der Klartext-Katalog ([`super::textkatalog`]) speichert die Zeilen der
-//! VCDS-Labeldateien unverändert (`text_catalog`, Art `LABEL`, je Zeile Datei
+//! Labeldateien unverändert (`text_catalog`, Art `LABEL`, je Zeile Datei
 //! und Zeilennummer). Hier wird zu EINEM Steuergerät die passende Datei gesucht
 //! und daraus Namen für Messwertfelder, Anpassungskanäle und Codier-Bits
 //! gelesen — nur als Ergänzung: [`Db::anzeigenamen`](super::Db::anzeigenamen)
@@ -114,7 +114,7 @@ pub enum Rohtreffer {
 
 /// Felder einer Komma-getrennten Zeile. Ein Feld, das mit `"` beginnt, reicht
 /// bis zum schließenden `"` (`""` = ein Anführungszeichen); sonst steht ein `"`
-/// für sich (VCDS schreibt z. B. `bei "Klemme 15 EIN" aktiv` ohne Maskierung).
+/// für sich (die Labeldateien schreiben z. B. `bei "Klemme 15 EIN" aktiv` ohne Maskierung).
 pub fn csv_felder(z: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut f = String::new();

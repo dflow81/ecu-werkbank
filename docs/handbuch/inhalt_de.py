@@ -209,7 +209,7 @@ p("Kennt die Fahrzeug-Datenbank mehr zu einem Fehler, steht darunter <b>ℹ Kata
 h2("Umgebungsbedingungen")
 p("Zu vielen Fehlern speichert das Steuergerät, <b>wann und unter welchen Umständen</b> er aufgetreten ist: "
   "Kilometerstand, Datum und Uhrzeit, Häufigkeit, Verlernzähler und einige Messwerte. ECUWerkbank zeigt sie "
-  "eingerückt unter dem Fehler, auch bei den älteren TP-2.0-Steuergeräten des Golf 6 (geprüft gegen VCDS).")
+  "eingerückt unter dem Fehler, auch bei den älteren TP-2.0-Steuergeräten des Golf 6 (geprüft gegen ein Werkstattgerät).")
 h2("Erfahrung aus deiner Historie")
 p("Ist ein Fehler bei dir schon öfter aufgetreten, steht in der geführten Fehlersuche eine kleine "
   "<b>Statistik</b>: wie oft er da war, wie oft er wieder weg war, wie oft er wiederkam, und nach welcher "
@@ -566,7 +566,7 @@ kasten("Die Teilenummer ist der Schlüssel",
        "Steuergeräts (z. B. 5K0937086) — die steht in jeder Kennung. Darum beim Eintragen die Teilenummer nicht "
        "vergessen. Mit <b>🔎 Teilenummer</b> siehst du, was die Datenbank zu einem Steuergerät weiß. Steckt dieselbe "
        "Teilenummer an zwei Adressen (z. B. Kombi und Wegfahrsperre in einem Gerät), hält ECUWerkbank die Angaben "
-       "je Adresse getrennt. Mit Adresse zeigt die Ansicht auch die <b>VCDS-Labelzuordnung</b>: welche Labeldatei "
+       "je Adresse getrennt. Mit Adresse zeigt die Ansicht auch die <b>Labelzuordnung</b>: welche Labeldatei "
        "aus welcher Quelle verwendet wird oder warum keine. Einen Kandidaten kannst du ausdrücklich "
        "<b>bestätigen</b>; ändert sich die Datei oder verschwindet sie, wird die Wahl nicht mehr verwendet, bis du "
        "sie neu bestätigst.")

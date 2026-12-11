@@ -39,7 +39,7 @@ fn spur(r: &str, f: &[u8]) {
     }
 }
 
-/// Bekannte Steuergeräte im Tunnel: (VCDS-Adresse, Ziel am Kanalaufbau,
+/// Bekannte Steuergeräte im Tunnel: (Diagnoseadresse, Ziel am Kanalaufbau,
 /// KWP2000-Adresse, Name). Aus Mitschnitten am Polo 6R.
 pub const BEKANNT: &[(u8, u8, u8, &str)] = &[(0x03, 0x03, 0x28, "Bremsen (ABS)"), (0x44, 0x09, 0x00, "Lenkhilfe")];
 

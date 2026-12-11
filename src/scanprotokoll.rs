@@ -1,11 +1,11 @@
-//! VCDS-Protokolle (Auto-Scan / Fehlerspeicher als Text) einlesen: Fehler mit
+//! Auto-Scan-Protokolle (Auto-Scan / Fehlerspeicher als Text) einlesen: Fehler mit
 //! km-Stand und Datum in den Verlauf des Fahrzeugs übernehmen. Fehlertexte und
 //! die genannte Labeldatei gehören zum jeweiligen Steuergerät (Teilenummer mit
 //! Index und Diagnoseadresse) und kommen in die lokale Quelle
-//! „VCDS-Auto-Scan-Protokolle“ der Fahrzeug-Datenbank — nicht in die eigenen
+//! „Auto-Scan-Protokolle“ der Fahrzeug-Datenbank — nicht in die eigenen
 //! Fehlertexte, die für alle Steuergeräte gelten.
 //!
-//! Die Texte stammen aus dem eigenen VCDS des Nutzers und bleiben in seinem
+//! Die Texte stammen aus dem eigenen Diagnoseprogramm des Nutzers und bleiben in seinem
 //! Datenordner — ecu-werkbank liefert davon nichts mit.
 //!
 //! Erkannt werden die deutsche und die englische Ausgabe. Alte Protokolle sind
@@ -317,7 +317,7 @@ fn name_und_labeldatei(rest: &str) -> (String, String) {
     (name.trim().to_string(), if ok { datei } else { String::new() })
 }
 
-/// Platzhalter-Texte, die VCDS selbst nicht kennt („ROD - Unbekannter Fehlercode“).
+/// Platzhalter-Texte, die das Diagnoseprogramm selbst nicht kennt („ROD - Unbekannter Fehlercode“).
 fn unbekannt(t: &str) -> bool {
     let t = t.to_lowercase();
     t.starts_with("rod -") || t.contains("unbekannter fehlercode") || t.contains("unknown fault code") || t.contains("unknown dtc")
@@ -444,7 +444,7 @@ pub fn importieren(pfad: &std::path::Path) -> Result<Ergebnis> {
     if !schon_da {
         crate::history::save(&scan)?;
     }
-    let db = crate::db::eigen::mit_db(|d| d.vcds_protokoll_uebernehmen(&p))?;
+    let db = crate::db::eigen::mit_db(|d| d.scanprotokoll_uebernehmen(&p))?;
     Ok(Ergebnis {
         fahrzeug: v.label(),
         datum: p.datum.clone(),
@@ -460,9 +460,9 @@ pub fn importieren(pfad: &std::path::Path) -> Result<Ergebnis> {
 mod tests {
     use super::*;
 
-    // Ausgedachtes Beispiel im Aufbau eines VCDS-Protokolls (keine echten Daten)
+    // Ausgedachtes Beispiel im Aufbau eines Auto-Scan-Protokolls (keine echten Daten)
     const BEISPIEL: &str = "Montag,02,März,2026,09:15:30:12345\r
-VCDS -- Beispiel\r
+Diagnoseprotokoll -- Beispiel\r
 \r
 Fahrzeug-Ident.-Nr.: WVWZZZ1KZ9W000042   Kilometerstand: 123450km\r
 \r
@@ -554,7 +554,7 @@ Kein Fehlercode gefunden.\r
     #[test]
     fn latin1_und_import() {
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("vag-vcds-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vag-scanprotokoll-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
         // Latin-1 wie in alten Protokollen
         let roh: Vec<u8> = BEISPIEL.chars().map(|c| c as u32 as u8).collect();

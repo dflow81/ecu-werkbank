@@ -91,7 +91,7 @@ impl Sicherung {
 }
 
 /// Kennungs-Bereiche bei TP-2.0-Steuergeräten (0x22 wie bei UDS; 0x06xx = Codierung).
-/// TODO(verify): ob VCDS die Anpassungskanäle der TP-2.0-Geräte über dieselben
+/// TODO(verify): ob das Werkstattgerät die Anpassungskanäle der TP-2.0-Geräte über dieselben
 /// Kennungen liest, ist nicht belegt — gesichert wird alles, was lesbar ist.
 pub const BEREICHE_TP20: &[(u16, u16)] = &[(0x0100, 0x04FF), (0x0600, 0x06FF), (0x2000, 0x24FF)];
 

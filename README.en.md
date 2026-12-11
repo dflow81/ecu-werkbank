@@ -1228,7 +1228,7 @@ again as a whole.
 ./target/release/ecu-werkbank db teil 5K0937086        # what is known about this part number
 ./target/release/ecu-werkbank db teil 5K0920860F --adresse 17   # same part number at several addresses
 ./target/release/ecu-werkbank db katalog Stellmotor    # search the local text catalogue (--feld kennung|datei|text)
-# check/confirm the VCDS label assignment: GUI vehicle database → “🔎 Part number” with address
+# check/confirm the label assignment: GUI vehicle database → “🔎 Part number” with address
 ./target/release/ecu-werkbank db fehler B1054 --art 13 # alternative texts and fault combination for a code
 ./target/release/ecu-werkbank db aufraeumen            # delete adaptation channels without names (“Kanal 4”)
 ./target/release/ecu-werkbank db entfernen --id 3      # preview; really with --ja

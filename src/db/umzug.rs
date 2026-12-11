@@ -85,6 +85,11 @@ pub struct Uebernommen {
 /// Schema 9 übernommenes Datenpaket (Importart unbekannt) — in beide Richtungen,
 /// weil die Sicherung älter oder neuer sein kann als der Bestand hier.
 fn gleiche_quelle(a: &Quelle, b: &Quelle) -> bool {
+    // Die Sammlung der Auto-Scan-Protokolle gibt es nur einmal, auch unter ihrem
+    // Namen aus älteren Programmständen.
+    if a.art == super::QuellArt::User && b.art == a.art && a.import == super::Importart::Protokoll && b.import == a.import {
+        return true;
+    }
     a.art == b.art && a.name == b.name && (a.import.ersetzt(b.import) || b.import.ersetzt(a.import))
 }
 
@@ -134,6 +139,9 @@ impl Db {
             r
         })();
         let _ = self.con.execute_batch("DETACH DATABASE umzug");
+        if r.is_ok() {
+            self.protokoll_quelle_benennen()?;
+        }
         r
     }
 

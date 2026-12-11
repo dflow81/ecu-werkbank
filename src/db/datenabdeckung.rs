@@ -4,7 +4,7 @@
 //! Für jedes Steuergerät des Scans werden — auf demselben Weg wie in der
 //! Diagnose ([`Db::anzeigenamen_mit`]) — Messwertfelder, Anpassungskanäle und
 //! Codierbeschreibungen gezählt, je mit ihren Quellen (eigene Labels,
-//! Datenpakete, VCDS-Rohlabels …). Fälle ohne sichere Zuordnung werden benannt:
+//! Datenpakete, Rohlabels …). Fälle ohne sichere Zuordnung werden benannt:
 //! keine Teilenummer oder Adresse im Scan (Identität unbekannt), mehrere mögliche
 //! Diagnoseadressen, mehrdeutige Rohlabels, sich widersprechende Quellen.
 //!

@@ -1,7 +1,7 @@
-//! VCDS-Auto-Scan-Protokolle in der Fahrzeug-Datenbank: Fehlertexte und
+//! Auto-Scan-Protokolle in der Fahrzeug-Datenbank: Fehlertexte und
 //! Labeldateien **je Steuergerät** (Teilenummer mit Index, Diagnoseadresse).
 //!
-//! Alle Protokolle landen in einer lokalen Quelle („VCDS-Auto-Scan-Protokolle“,
+//! Alle Protokolle landen in einer lokalen Quelle („Auto-Scan-Protokolle“,
 //! Importart [`Importart::Protokoll`]), die mit jedem Protokoll ergänzt und nie
 //! als Ganzes ersetzt wird. Die Texte erreichen die Anzeigen über den
 //! gerätebezogenen Weg ([`super::teile::SgWissen::fehler`] →
@@ -20,7 +20,7 @@ use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 
 /// Name der Quelle für übernommene Auto-Scan-Protokolle.
-pub const QUELLE: &str = "VCDS-Auto-Scan-Protokolle";
+pub const QUELLE: &str = "Auto-Scan-Protokolle";
 
 /// Was ein Protokoll in die Datenbank gebracht hat.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,6 +33,17 @@ pub struct Uebernahme {
 }
 
 impl Db {
+    /// Ältere Programmstände führten die Quelle unter einem Namen mit Vorsilbe
+    /// („…-Auto-Scan-Protokolle“): auf [`QUELLE`] bringen. Erkannt an Art und
+    /// Importart, nicht am alten Namen. Beim Öffnen und nach einem Umzug.
+    pub(super) fn protokoll_quelle_benennen(&self) -> Result<()> {
+        self.con.execute(
+            "UPDATE data_source SET source_name = ?2, origin = ?3 WHERE source_type = ?1 AND import_kind = ?4 AND source_name <> ?2 AND source_name LIKE '%-' || ?2",
+            params![QuellArt::User.text(), QUELLE, crate::tr!("eigene Auto-Scan-Protokolle"), Importart::Protokoll.sql()],
+        )?;
+        Ok(())
+    }
+
     /// Quelle der Auto-Scan-Protokolle (anlegen, falls es sie nicht gibt).
     fn protokoll_quelle(&self) -> Result<i64> {
         let id: Option<i64> = self
@@ -48,20 +59,20 @@ impl Db {
         }
         self.con.execute(
             "INSERT INTO data_source (source_type, source_name, version, license, origin, imported_at, local_only, import_kind) VALUES (?1, ?2, '', '', ?3, ?4, 1, ?5)",
-            params![QuellArt::User.text(), QUELLE, crate::tr!("eigene VCDS-Auto-Scan-Protokolle"), crate::report::now_local(), Importart::Protokoll.sql()],
+            params![QuellArt::User.text(), QUELLE, crate::tr!("eigene Auto-Scan-Protokolle"), crate::report::now_local(), Importart::Protokoll.sql()],
         )?;
         Ok(self.con.last_insert_rowid())
     }
 
     /// Ein eingelesenes Protokoll übernehmen (eine Transaktion).
-    pub fn vcds_protokoll_uebernehmen(&self, p: &crate::vcds::Protokoll) -> Result<Uebernahme> {
+    pub fn scanprotokoll_uebernehmen(&self, p: &crate::scanprotokoll::Protokoll) -> Result<Uebernahme> {
         let tx = self.con.unchecked_transaction()?;
         let q = self.protokoll_quelle()?;
         let mut erg = Uebernahme::default();
         let hersteller = self.hersteller("Volkswagen", &[], Some(q))?;
         let jetzt = crate::report::now_local();
         for g in &p.geraete {
-            let texte = crate::vcds::texte_geraet(g);
+            let texte = crate::scanprotokoll::texte_geraet(g);
             let teil = norm(&g.teilenummer);
             if teil.is_empty() {
                 erg.ohne_teilenummer += texte.len();
@@ -94,7 +105,7 @@ impl Db {
                         tx.execute("INSERT INTO dtc (ecu_id, dtc_code, title, source_id) VALUES (?1, ?2, ?3, ?4)", params![ecu, code, text, q])?;
                         erg.neue_texte += 1;
                     }
-                    // neueres Protokoll mit anderem Text (neuere VCDS-Version): übernehmen
+                    // neueres Protokoll mit anderem Text (neuere Programmversion): übernehmen
                     Some((id, t)) if t != text => {
                         tx.execute("UPDATE dtc SET title = ?1 WHERE id = ?2", params![text, id])?;
                     }
@@ -128,20 +139,20 @@ impl Db {
 mod tests {
     use super::*;
 
-    const DE: &str = "Montag,02,März,2026,09:15:30:12345\nVCDS -- Prüfdatei\nVIN: WVWZZZ1KZ9W000042\n\
+    const DE: &str = "Montag,02,März,2026,09:15:30:12345\nDiagnoseprotokoll -- Prüfdatei\nVIN: WVWZZZ1KZ9W000042\n\
         Adresse 19: Prüfgateway  Labeldatei: DRV\\9Z9-907-530-V2.clb\nTeilenummer SW: 9Z9 907 530 AA\n1 Fehler gefunden:\n45678 - Gerätetext Gateway\n\
         Adresse 46: Prüfkomfort  Labeldatei: Keine\nTeilenummer SW: 9Z9 959 433 B\n1 Fehler gefunden:\n45678 - Gerätetext Komfort\n\
         Adresse 17: Ohne Nummer\n1 Fehler gefunden:\n45679 - Kein Gerät\n";
-    const EN: &str = "Monday,02,March,2026,09:15:30:12345\nVCDS -- Test file\nVIN: WVWZZZ1KZ9W000042\n\
+    const EN: &str = "Monday,02,March,2026,09:15:30:12345\nDiagnoseprotokoll -- Test file\nVIN: WVWZZZ1KZ9W000042\n\
         Address 19: Test gateway  Labels: DRV\\9Z9-907-530-V3.clb\nPart No SW: 9Z9 907 530 AA\n1 Fault Found:\n45678 - Device text gateway\n";
 
     #[test]
     fn texte_und_labeldatei_je_steuergeraet() {
         let db = Db::im_speicher().unwrap();
-        let p = crate::vcds::lesen(DE).unwrap();
+        let p = crate::scanprotokoll::lesen(DE).unwrap();
         assert_eq!(p.geraete[0].labeldatei, "DRV/9Z9-907-530-V2.clb");
         assert_eq!((p.geraete[0].name.as_str(), p.geraete[1].labeldatei.as_str()), ("Prüfgateway", ""));
-        let e = db.vcds_protokoll_uebernehmen(&p).unwrap();
+        let e = db.scanprotokoll_uebernehmen(&p).unwrap();
         assert_eq!(e, Uebernahme { neue_texte: 2, ohne_teilenummer: 1, labeldateien: 1 });
         // derselbe Code an zwei Steuergeräten: je Gerät sein Text, nichts global
         let gw = db.wissen_zur_teilenummer_an("9Z9907530AA", Some(0x19)).unwrap().unwrap();
@@ -152,10 +163,10 @@ mod tests {
         assert_eq!(db.protokoll_labeldateien("9Z9907530AA", &[0x19]).unwrap(), ["DRV/9Z9-907-530-V2.clb"]);
         assert!(db.protokoll_labeldateien("9Z9907530AA", &[0x46]).unwrap().is_empty());
         // noch einmal: nichts neu; englisches Protokoll mit anderer Labeldatei: Beleg geändert
-        assert_eq!(db.vcds_protokoll_uebernehmen(&p).unwrap(), Uebernahme { neue_texte: 0, ohne_teilenummer: 1, labeldateien: 0 });
-        let en = crate::vcds::lesen(EN).unwrap();
+        assert_eq!(db.scanprotokoll_uebernehmen(&p).unwrap(), Uebernahme { neue_texte: 0, ohne_teilenummer: 1, labeldateien: 0 });
+        let en = crate::scanprotokoll::lesen(EN).unwrap();
         assert_eq!(en.geraete[0].labeldatei, "DRV/9Z9-907-530-V3.clb");
-        assert_eq!(db.vcds_protokoll_uebernehmen(&en).unwrap(), Uebernahme { neue_texte: 0, ohne_teilenummer: 0, labeldateien: 1 });
+        assert_eq!(db.scanprotokoll_uebernehmen(&en).unwrap(), Uebernahme { neue_texte: 0, ohne_teilenummer: 0, labeldateien: 1 });
         assert_eq!(db.wissen_zur_teilenummer_an("9Z9907530AA", Some(0x19)).unwrap().unwrap().fehler[0].text, "Device text gateway");
         // eine Quelle, lokal, wird von einem gleichnamigen Datenpaket nicht ersetzt
         let q = db.quellen().unwrap();
@@ -168,5 +179,23 @@ mod tests {
         assert!(db.quelle_entfernen(q[0].id).unwrap());
         assert!(db.protokoll_labeldateien("9Z9907530AA", &[0x19]).unwrap().is_empty());
         assert!(db.wissen_zur_teilenummer_an("9Z9907530AA", Some(0x19)).unwrap().is_none());
+    }
+
+    #[test]
+    fn alter_quellenname_wird_angepasst() {
+        let db = Db::im_speicher().unwrap();
+        db.scanprotokoll_uebernehmen(&crate::scanprotokoll::lesen(DE).unwrap()).unwrap();
+        let alt = format!("Alt-{QUELLE}");
+        db.con.execute("UPDATE data_source SET source_name = ?1", params![alt]).unwrap();
+        // ein Datenpaket mit ähnlichem Namen bleibt, wie es ist
+        let paket = crate::db::paket::Datenpaket::aus_text(&format!("[quelle]\nname = \"Paket-{QUELLE}\"\n[[fehler]]\ncode = \"P0001\"\ntext = \"x\"\n"), false).unwrap();
+        db.paket_importieren(&paket, QuellArt::User).unwrap();
+        db.protokoll_quelle_benennen().unwrap();
+        let mut namen: Vec<String> = db.quellen().unwrap().into_iter().map(|q| q.name).collect();
+        namen.sort();
+        assert_eq!(namen, [QUELLE.to_string(), format!("Paket-{QUELLE}")]);
+        // weitere Protokolle landen in derselben Quelle
+        db.scanprotokoll_uebernehmen(&crate::scanprotokoll::lesen(EN).unwrap()).unwrap();
+        assert_eq!(db.quellen().unwrap().len(), 2);
     }
 }

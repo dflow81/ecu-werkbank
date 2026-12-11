@@ -87,7 +87,7 @@ pub(super) struct DatenbankSeite {
     teil_ergebnis: Vec<String>,
     /// Motorkennung für die Labelzuordnung (optional)
     teil_motor: String,
-    /// VCDS-Labelzuordnung zur nachgeschlagenen Teilenummer und Adresse
+    /// Labelzuordnung zur nachgeschlagenen Teilenummer und Adresse
     teil_zuordnung: Option<db::labelwahl::Labelzuordnung>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
@@ -414,7 +414,7 @@ impl App {
             ui.label(tr!("Motorkennung:"));
             let r3 = ui
                 .add(egui::TextEdit::singleline(&mut self.dbs.teil_motor).desired_width(44.0).hint_text("CAXA"))
-                .on_hover_text(tr!("Optional, nur für die VCDS-Labelzuordnung: Dateien wie „…-CAX.clb“ gelten nur bei dieser Motorkennung; eine Bestätigung mit Motorkennung gilt nur für sie."));
+                .on_hover_text(tr!("Optional, nur für die Labelzuordnung: Dateien wie „…-CAX.clb“ gelten nur bei dieser Motorkennung; eine Bestätigung mit Motorkennung gilt nur für sie."));
             let enter = (r.lost_focus() || r2.lost_focus() || r3.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tr!("Nachschlagen")).clicked() || enter {
                 self.teil_nachschlagen();
@@ -704,7 +704,7 @@ fn hex_opt(s: &str) -> Result<Option<u16>, ()> {
 
 impl App {
     /// Abschnitt „Eigene Texte“: alles, was du selbst benannt hast, an einer Stelle.
-    /// Teileansicht und (mit Adresse) die VCDS-Labelzuordnung neu bestimmen.
+    /// Teileansicht und (mit Adresse) die Labelzuordnung neu bestimmen.
     pub(super) fn teil_nachschlagen(&mut self) {
         let t = self.dbs.teil_suche.clone();
         let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
@@ -713,7 +713,7 @@ impl App {
         self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
             (true, _) => {
                 let mut z = mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]);
-                z.push(tr!("VCDS-Labelzuordnung: dazu eine Diagnoseadresse angeben."));
+                z.push(tr!("Labelzuordnung: dazu eine Diagnoseadresse angeben."));
                 z
             }
             (false, Ok(a)) => {
@@ -724,13 +724,13 @@ impl App {
         };
     }
 
-    /// VCDS-Labelzuordnung: verwendete Datei, Quelle, Grund, Kandidaten zum Bestätigen.
+    /// Labelzuordnung: verwendete Datei, Quelle, Grund, Kandidaten zum Bestätigen.
     fn ui_labelzuordnung(&mut self, ui: &mut egui::Ui) {
         let Some(z) = self.dbs.teil_zuordnung.clone() else { return };
         let Some(&adresse) = z.adressen.first() else { return };
         let variante = z.motor.clone().unwrap_or_default();
         let mut neu = false;
-        egui::CollapsingHeader::new(tr!("VCDS-Labelzuordnung ({a} an Adresse {b})", a = &z.teil, b = format!("{adresse:02X}"))).id_source("labelzuordnung").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr!("Labelzuordnung ({a} an Adresse {b})", a = &z.teil, b = format!("{adresse:02X}"))).id_source("labelzuordnung").default_open(true).show(ui, |ui| {
             for zeile in z.zeilen() {
                 ui.add(egui::Label::new(egui::RichText::new(zeile).monospace()).wrap());
             }

@@ -332,7 +332,7 @@ impl BlockValue {
             0x23 => (0.01 * a * b, "l/h"),
             0x24 => (a * 2560.0 + b * 10.0, "km"),
             0x36 => (a * 256.0 + b, ""),
-            // TODO(verify): weitere Formeln aus der Community (u. a. PyVCDS), nicht am Auto geprüft
+            // TODO(verify): weitere Formeln aus der Community, nicht am Auto geprüft
             0x04 => ((b - 127.0) * 0.01 * a, "°"),
             0x18 => (0.001 * a * b, "A"),
             0x19 => (b * 1.421 + a / 182.0, "g/s"),

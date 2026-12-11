@@ -211,7 +211,7 @@ p("If the vehicle database knows more about a fault, <b>ℹ Catalogue: n note(s)
 h2("Freeze frame data")
 p("For many faults the control unit stores <b>when and under which circumstances</b> it occurred: mileage, date "
   "and time, frequency, unlearn counter and some measured values. ECUWerkbank shows them indented below the fault, "
-  "also for the older TP 2.0 control units of the Golf 6 (checked against VCDS).")
+  "also for the older TP 2.0 control units of the Golf 6 (checked against a workshop tester).")
 h2("Experience from your history")
 p("If a fault has occurred more often for you, the guided troubleshooting shows a small <b>statistic</b>: how often "
   "it was there, how often it went away, how often it came back, and after which repair note it disappeared most "
@@ -558,7 +558,7 @@ kasten("The part number is the key",
        "control unit (e.g. 5K0937086) — it is in every identification. So do not forget the part number when "
        "entering data. With <b>🔎 Part number</b> you see what the database knows about a control unit. If the same part "
        "number sits at two addresses (e.g. instrument cluster and immobiliser in one unit), ECUWerkbank keeps the "
-       "data separate per address. With an address the view also shows the <b>VCDS label assignment</b>: which "
+       "data separate per address. With an address the view also shows the <b>label assignment</b>: which "
        "label file from which source is used, or why none is. You can explicitly <b>confirm</b> a candidate; if the "
        "file changes or disappears, the choice is no longer used until you confirm it again.")
 p("You can also create descriptions yourself — as much or as little as you like. There are three ways:")

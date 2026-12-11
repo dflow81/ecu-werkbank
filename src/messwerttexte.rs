@@ -204,7 +204,7 @@ pub struct Texte {
     db: BTreeMap<u8, DbBloecke>,
     /// Umsetzungen TP-2.0-Kanal → Diagnoseadresse aus der Verbauliste dieses Autos
     verbau: Vec<(u8, u8)>,
-    /// Adresse → Hinweis zu den VCDS-Rohlabels (verwendet oder warum nicht), einmal je Gerät
+    /// Adresse → Hinweis zu den Rohlabels (verwendet oder warum nicht), einmal je Gerät
     rohlabel: BTreeMap<u8, String>,
 }
 
@@ -269,7 +269,7 @@ impl Texte {
         }
     }
 
-    /// Hinweis zu den VCDS-Rohlabels des Geräts an `adresse` (einmal je Gerät anzeigen).
+    /// Hinweis zu den Rohlabels des Geräts an `adresse` (einmal je Gerät anzeigen).
     pub fn rohlabel(&self, adresse: u8) -> Option<&str> {
         self.rohlabel.get(&adresse).map(String::as_str)
     }

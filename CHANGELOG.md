@@ -2,6 +2,15 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Geändert
+- **Neutrale Bezeichnungen:** Texte, Handbuch und Hilfe nennen keine fremden Diagnoseprogramme mehr
+  beim Namen, sondern sprechen von Auto-Scan-Protokollen, Labeldateien und Werkstattgeräten. Die
+  Quelle der eingelesenen Protokolle heißt jetzt „Auto-Scan-Protokolle“; eine bestehende Datenbank
+  wird beim nächsten Öffnen angepasst, auch eine ältere Sicherung beim Umzug einer Quelle. Der Befehl
+  heißt nur noch `autoscan-import` (der alte Zweitname entfällt).
+
 ## 1.8.0 — 10.12.2026
 
 ### Behoben
@@ -15,13 +24,13 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Namen ersetzten sich gegenseitig. Ersetzt wird jetzt nur bei gleicher Art, gleichem Namen und
   gleicher Importart, und die Quelle behält ihre Nummer. Vorhandene Datenbanken werden beim Start
   ergänzt (Schema 9), die Vorschau nennt nur noch die wirklich ersetzte Quelle.
-- **VCDS-Auto-Scan-Protokolle:** Fehlertexte gelten nur noch für das Steuergerät, bei dem sie
+- **Auto-Scan-Protokolle:** Fehlertexte gelten nur noch für das Steuergerät, bei dem sie
   standen (Teilenummer mit Index und Adresse), statt als eigene Texte für alle Autos; derselbe Code
   zweier Steuergeräte behält je seinen Text. Eigene Fehlertexte gehen weiter vor. Die Labeldatei
   („Labeldatei:“/„Labels:“) geht nicht mehr verloren: sie steht im Scan und dient als Beleg für die
-  VCDS-Rohlabels. Früher übernommene Texte bleiben in den eigenen Texten, weil sich ihre Herkunft
+  Rohlabels. Früher übernommene Texte bleiben in den eigenen Texten, weil sich ihre Herkunft
   nicht sicher erkennen lässt.
-- **VCDS-Rohlabels strenger:** Ein Beleg ohne Diagnoseadresse wählt keine Variante mehr; eine Datei
+- **Rohlabels strenger:** Ein Beleg ohne Diagnoseadresse wählt keine Variante mehr; eine Datei
   ohne Index trifft eine Teilenummer mit Index nur als Familienmuster (`x`) oder über eine
   zutreffende bedingte Weiterleitung; gleichnamige Dateien werden je in ihrem Ordner bis zum Ziel
   aufgelöst und erst dann verglichen.
@@ -46,7 +55,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ### Neu
 - **Labelzuordnung in der Datenbank-Ansicht:** „🔎 Teilenummer“ mit Adresse (und optional
-  Motorkennung) zeigt die verwendete VCDS-Labeldatei mit Quelle und Weg oder den Grund, warum keine
+  Motorkennung) zeigt die verwendete Labeldatei mit Quelle und Weg oder den Grund, warum keine
   bzw. keine eindeutige, dazu die Kandidaten aus dem Katalog. Ein Kandidat lässt sich ausdrücklich
   für Teilenummer (mit Index), Adresse und Motorkennung bestätigen; die Wahl wird lokal gespeichert
   (Pfad und Fingerabdruck des Inhalts) und bei jeder Zuordnung neu geprüft — ersetzte oder entfernte
@@ -61,7 +70,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Codierbeschreibungen mit Quelle und Status; unbekannte Identität (keine Teilenummer/Adresse) und
   mehrdeutige Zuordnungen werden benannt. Die Scan-Abdeckung (geantwortet/offen) bleibt ein eigener
   Befund.
-- **VCDS-Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften
+- **Rohlabels als Beschriftung:** Die Labelzeilen eines übernommenen Textkatalogs beschriften
   jetzt Messwertfelder (Blockanzeige, Scope), Anpassungskanäle und Codier-Bits, wenn die Datei
   eindeutig zum Steuergerät gehört. Zuerst gilt die Datei, die ein Diagnosebericht für genau diese
   Teilenummer und Adresse nennt (vollständiger Pfad vor bloßem Dateinamen), sonst der Dateiname
@@ -76,14 +85,14 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 ## 1.7.0 — 10.12.2026
 
 ### Behoben
-- **TP-2.0-Fehler: VCDS-Text vor dem P-Code-Text:** Zu einer VAG-Nummer (z. B. 16395) gilt zuerst
+- **TP-2.0-Fehler: Text zur VAG-Nummer vor dem P-Code-Text:** Zu einer VAG-Nummer (z. B. 16395) gilt zuerst
   ihr eigener Text („Reihe 2, Nockenwellensteuerung – Störung“); nur ohne ihn der Text des
   zugehörigen P-Codes (P0011). Gilt in Scan, Bericht, TP-2.0-Seite und CLI.
 - **Fehlertexte eines bestimmten Steuergeräts galten für alle Autos:** Aus eigenen Scans stammende
   Kurztexte („P0304 Zylinder 4“) verdrängten die vollständigen allgemeinen Texte („Zylinder 4:
   Verbrennungsaussetzer erkannt“). Sie gelten jetzt nur noch als Rückfall; im Scan und Bericht
   kommt der Text des Steuergeräts bei herstellerspezifischen Codes zum Zug, wenn die Teilenummer passt.
-- **UDS-Fehlernummern aus VCDS-Protokollen:** Beim Einlesen eines Auto-Scan-Protokolls wird zu
+- **UDS-Fehlernummern aus Auto-Scan-Protokollen:** Beim Einlesen eines Auto-Scan-Protokolls wird zu
   „6443 – Spannungsversorgung Klemme 30 / P1602 … Spannung zu klein“ auch die Nummer 6443 mit
   Fehlerart als eigener Text übernommen; der Polo-6R-Motor zeigt sie damit im Klartext.
 - **Codierung lesen/aufschlüsseln (CLI):** Bit-Namen der Fahrzeug-Datenbank jetzt auch bei
@@ -315,7 +324,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Der Vergleich nimmt den richtigen Vorgänger.
 - **Wartung:** Anzeige und Kalender rechnen die Fälligkeit gleich (Kalendermonate), am Tag selbst „heute fällig“.
 - Auch **Anpassungs- und Softwarestand-Sicherungen** aus derselben Sekunde bleiben beide erhalten.
-- **VCDS-Import** erkennt einen schon importierten Scan unter jedem Namen; ein eigener Scan aus derselben
+- **Protokoll-Import** erkennt einen schon importierten Scan unter jedem Namen; ein eigener Scan aus derselben
   Sekunde verhindert den Import nicht mehr.
 - **Vergleiche** (Text, PDF, Historie, Übersicht) zeigen Fehler, deren Steuergerät nicht lesbar war, als
   „nicht nachgeprüft“ statt sie wegzulassen.
@@ -477,7 +486,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - Handy-Anzeige und zwei Überschriften im Experten-Reiter sind jetzt übersetzt (vorher fest deutsch).
 - **Grundeinstellung (TP 2.0) am Golf 6 bestätigt:** Drosselklappe (Motor, Gruppe 60) mit
   ECUWerkbank selbst angelernt. Das Lernen aus dem Mitschnitt erkennt jetzt auch das
-  Einschalten, das erst während des Abfragens kommt (VCDS-Knopf „ON“). Neuer Befehl
+  Einschalten, das erst während des Abfragens kommt (Knopf „ON“). Neuer Befehl
   `kwp-grundeinstellung` (lernen mit `--lernen <Mitschnitt>`, ausführen mit `--ja`).
 - **TP 2.0: Anpassung speichern und Gateway-Codierung schreiben freigeschaltet** — am Golf 6
   selbst geschrieben (gleicher Wert), Ablauf wie beim Werkstattgerät: Kanal wählen, Wert testen,

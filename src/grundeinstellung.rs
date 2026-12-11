@@ -1,7 +1,7 @@
 //! Katalog üblicher VAG-Grundeinstellungen und Stellglied-/Werkstattfunktionen
 //! — reine Nachschlage-Referenz (kein Eingriff ins Auto). Zeigt, was es gibt,
 //! wozu es dient und worauf zu achten ist. Das Ausführen selbst passiert über
-//! die passenden Befehle (`stellen`, `service`, VCDS) und nur am stehenden Auto.
+//! die passenden Befehle (`stellen`, `service`, Werkstattgerät) und nur am stehenden Auto.
 //!
 //! Die Liste ist bewusst knapp und allgemein gehalten (keine geschützten
 //! Hersteller-Daten); die genaue Kanal-/Routine-Nummer ist je Modell anders.

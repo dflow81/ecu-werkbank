@@ -1456,7 +1456,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&wurzel);
     }
 
-    /// VCDS-Rohlabels in der Oberfläche (Punkt 4): synthetischer Katalog, Golf-6-Demo-
+    /// Rohlabels in der Oberfläche (Punkt 4): synthetischer Katalog, Golf-6-Demo-
     /// Adresse 0x20 (Diagnoseadresse 0x09). Blockanzeige, Anpassung und Codierhilfe
     /// nehmen dieselben Namen; Gerätewechsel und Katalogersetzung in einer Sitzung.
     #[test]

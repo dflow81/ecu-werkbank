@@ -1,8 +1,8 @@
-//! Grundeinstellung an TP-2.0/KWP-Steuergeräten (wie VCDS „04 – Grundeinstellung“).
+//! Grundeinstellung an TP-2.0/KWP-Steuergeräten (Funktion „04 – Grundeinstellung“).
 //!
 //! Welche Anfragen VAG dafür über TP 2.0 schickt, ist nicht verlässlich
 //! veröffentlicht. Darum rät ecu-werkbank hier nichts: Der Ablauf wird aus einem
-//! **eigenen Mitschnitt** gelernt — VCDS macht am eigenen Auto eine
+//! **eigenen Mitschnitt** gelernt — das Werkstattgerät macht am eigenen Auto eine
 //! Grundeinstellung, ecu-werkbank hört über das CAN-Interface mit. Gelernt werden
 //! die Anfragen vor dem Ablesen (Start), die wiederholte Abfrage der Werte und
 //! die Anfragen danach (Aus). Später wird nur die Gruppennummer ausgetauscht.
@@ -56,7 +56,7 @@ pub struct Ablauf {
     pub gruppe_gelernt: u8,
     pub start: Vec<Anfrage>,
     pub lesen: Anfrage,
-    /// Einschalten während das Abfragen schon läuft (VCDS-Knopf „ON“, z. B.
+    /// Einschalten während das Abfragen schon läuft (Knopf „ON“, z. B.
     /// `31 B9 00 <Gr>` am Golf-6-Motor) — gesendet nach der ersten Werte-Abfrage
     #[serde(default)]
     pub ein: Vec<Anfrage>,
@@ -97,7 +97,7 @@ fn positiv(sid: u8, antwort: &[u8]) -> bool {
 }
 
 /// Ablauf aus den Nachrichten eines Mitschnitts lernen. `gruppe` = die Gruppe,
-/// die in VCDS benutzt wurde (muss in der Werte-Abfrage vorkommen).
+/// die im Werkstattgerät benutzt wurde (muss in der Werte-Abfrage vorkommen).
 pub fn lernen(msgs: &[Message], adresse: u8, gruppe: u8, quelle: &str) -> Result<Ablauf> {
     // Anfrage → Antwort paaren (nur dieses Steuergerät, KWP; 0x7F 0x78 = „Antwort folgt“ überspringen)
     let mut paare: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
@@ -136,7 +136,7 @@ pub fn lernen(msgs: &[Message], adresse: u8, gruppe: u8, quelle: &str) -> Result
     let mut start = Vec::new();
     for (a, r) in &paare[von..erste] {
         if a[0] == 0x21 {
-            continue; // normales Messwert-Lesen davor (VCDS zeigt erst die Messwerte)
+            continue; // normales Messwert-Lesen davor (das Werkstattgerät zeigt erst die Messwerte)
         }
         match r {
             Some(r) if positiv(a[0], r) => {}

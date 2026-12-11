@@ -2,7 +2,7 @@
 //! „🔎 Teilenummer“).
 //!
 //! [`Db::rohlabel_zuordnung`] zeigt zu Teilenummer, Diagnoseadresse und
-//! (optional) Motorkennung, welche VCDS-Labeldatei der Katalog liefert, aus
+//! (optional) Motorkennung, welche Labeldatei der Katalog liefert, aus
 //! welcher Quelle, auf welchem Weg — oder warum keine bzw. keine eindeutige —
 //! und welche Katalogdateien als Kandidaten in Frage kommen.
 //!
@@ -333,7 +333,7 @@ impl Db {
             Rohtreffer::Eindeutig { .. } => None,
             Rohtreffer::Offen(g) => Some(g.clone()),
             Rohtreffer::Keiner if teil.len() < 9 => Some(crate::tr!("Teilenummer zu kurz (mindestens 9 Zeichen)")),
-            Rohtreffer::Keiner if ix.dateien.is_empty() => Some(crate::tr!("Kein Textkatalog mit VCDS-Labeldateien übernommen.")),
+            Rohtreffer::Keiner if ix.dateien.is_empty() => Some(crate::tr!("Kein Textkatalog mit Labeldateien übernommen.")),
             Rohtreffer::Keiner if kandidaten.is_empty() => {
                 Some(crate::tr!("Keine Labeldatei im Katalog trägt die Grundnummer {a} im Namen, und kein Diagnosebericht oder Scan nennt eine für diese Adresse.", a = &teil[..9.min(teil.len())]))
             }

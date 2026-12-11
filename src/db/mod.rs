@@ -53,7 +53,7 @@ pub enum Importart {
     Paket,
     /// lokaler Textkatalog
     Textkatalog,
-    /// gesammelte VCDS-Auto-Scan-Protokolle (wird ergänzt, nie ersetzt)
+    /// gesammelte Auto-Scan-Protokolle (wird ergänzt, nie ersetzt)
     Protokoll,
 }
 
@@ -235,6 +235,7 @@ impl Db {
         con.pragma_update(None, "journal_mode", "WAL")?;
         let db = Db { con };
         db.migrieren(if neu { None } else { Some(pfad) })?;
+        db.protokoll_quelle_benennen()?;
         Ok(db)
     }
 

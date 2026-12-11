@@ -75,7 +75,7 @@ impl App {
                     let (mut neu, mut texte, mut ohne, mut fehler) = (0, 0, 0, Vec::new());
                     let mut zuletzt = None;
                     for d in &dateien {
-                        match ecu_werkbank::vcds::importieren(d) {
+                        match ecu_werkbank::scanprotokoll::importieren(d) {
                             Ok(e) => {
                                 neu += usize::from(e.neu_im_verlauf);
                                 texte += e.neue_texte;
