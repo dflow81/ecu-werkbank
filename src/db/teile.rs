@@ -234,8 +234,10 @@ impl Db {
                 w.codierung.retain(|x| (x.byte, x.bit) != (c.byte, c.bit));
                 w.codierung.push(c);
             }
-            for r in di.query_map(params![id], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)? }))? {
-                let d = r?;
+            let mut werttexte = super::paket::werttexte_laden(&self.con, id)?;
+            for r in di.query_map(params![id], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() }))? {
+                let mut d = r?;
+                d.texte = werttexte.remove(&d.did).unwrap_or_default();
                 w.dids.retain(|x| x.did != d.did);
                 w.dids.push(d);
             }

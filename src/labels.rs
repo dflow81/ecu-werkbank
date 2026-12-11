@@ -69,6 +69,21 @@ pub struct Measuring {
     pub factor: f64,
     #[serde(default)]
     pub offset: f64,
+    /// Wertetexte (Rohwert → Text) aus der Fahrzeug-Datenbank; nicht Teil einer
+    /// Label-Datei (dort gäbe es keinen Platz zum Speichern)
+    #[serde(skip)]
+    pub texte: Vec<(u64, String)>,
+}
+
+impl Measuring {
+    /// Wertetext zu den Rohbytes (big-endian, bis 8 Byte), falls hinterlegt.
+    pub fn werttext(&self, data: &[u8]) -> Option<&str> {
+        if self.texte.is_empty() || data.is_empty() || data.len() > 8 {
+            return None;
+        }
+        let roh = data.iter().fold(0u64, |v, &b| (v << 8) | u64::from(b));
+        self.texte.iter().find(|(w, _)| *w == roh).map(|(_, t)| t.as_str())
+    }
 }
 
 fn one() -> f64 {
@@ -524,7 +539,7 @@ impl LabelDb {
     pub fn db_dids_setzen(&mut self, liste: Vec<crate::db::DbDid>) {
         self.db_dids.clear();
         for d in liste {
-            self.db_dids.entry(d.did).or_default().push((d.adresse, d.tx, Measuring { id: d.did, name: d.name, unit: d.einheit, factor: d.faktor, offset: d.offset }));
+            self.db_dids.entry(d.did).or_default().push((d.adresse, d.tx, Measuring { id: d.did, name: d.name, unit: d.einheit, factor: d.faktor, offset: d.offset, texte: d.texte }));
         }
     }
 
@@ -686,7 +701,7 @@ mod tests {
 
     #[test]
     fn gleiche_did_verschieden_skaliert_nur_eindeutig() {
-        let d = |did, name: &str, faktor, adresse, tx| crate::db::DbDid { did, name: name.into(), einheit: "°C".into(), faktor, offset: 0.0, adresse, tx };
+        let d = |did, name: &str, faktor, adresse, tx| crate::db::DbDid { did, name: name.into(), einheit: "°C".into(), faktor, offset: 0.0, adresse, tx, texte: Vec::new() };
         let mut db = LabelDb::default();
         db.db_dids_setzen(vec![d(0x2000, "Temp Motor", 0.1, Some(0x01), Some(0x7E0)), d(0x2000, "Temp Klima", 1.0, Some(0x08), None), d(0x2001, "Gleich", 0.5, Some(0x01), None), d(0x2001, "Gleich", 0.5, Some(0x08), None)]);
         assert!(db.measuring_any(0x2000).is_none(), "zwei Umrechnungen: ohne Steuergerät keine");
@@ -695,7 +710,7 @@ mod tests {
         assert!(db.measuring_fuer(Some(0x17), None, 0x2000).is_none(), "fremdes Gerät, mehrdeutig");
         assert_eq!(db.measuring_any(0x2001).unwrap().factor, 0.5, "überall gleich: eindeutig");
         // eigenes Label des Geräts gewinnt
-        db.measuring.insert((0x08, 0x2000), Measuring { id: 0x2000, name: "eigen".into(), unit: "°C".into(), factor: 2.0, offset: 0.0 });
+        db.measuring.insert((0x08, 0x2000), Measuring { id: 0x2000, name: "eigen".into(), unit: "°C".into(), factor: 2.0, offset: 0.0, texte: Vec::new() });
         assert_eq!(db.measuring_fuer(Some(0x08), None, 0x2000).unwrap().name, "eigen");
         db.ecu_can.insert(0x08, (0x746, 0x7B0));
         assert_eq!(db.measuring_fuer(None, Some(0x746), 0x2000).unwrap().name, "eigen");

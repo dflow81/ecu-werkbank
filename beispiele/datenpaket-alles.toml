@@ -44,10 +44,12 @@ fehler = [
 ]
 
 # Messwerte (DIDs): angezeigt wird  Rohwert × faktor + offset
+# texte: Wertetexte (Rohwert → Text) — passt ein Rohwert, steht der Text statt der Zahl da
 dids = [
     { did = 0xF40C, name = "Motordrehzahl", einheit = "U/min", faktor = 0.25 },
     { did = 0xF405, name = "Kühlmitteltemperatur", einheit = "°C", offset = -40 },
     { did = 0x1234, name = "Batteriespannung", einheit = "V", faktor = 0.1 },
+    { did = 0x1240, name = "Kupplungsschalter", texte = [{ wert = 0, text = "nicht betätigt" }, { wert = 1, text = "betätigt" }] },
 ]
 
 # Codierung: Byte und Bit (Bit weglassen = ganzes Byte)

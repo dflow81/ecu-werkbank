@@ -361,16 +361,8 @@ impl App {
             // KWP: je (Adresse, Block) eine Abfrage; Kanäle bleiben offen
             let mut kwp_werte = Vec::new();
             for (addr, block) in blocks {
-                let read = (|| -> anyhow::Result<Vec<kwp::BlockValue>> {
-                    if let std::collections::hash_map::Entry::Vacant(e) = kanaele.entry(addr) {
-                        e.insert(kwp::open_session(&be, addr)?);
-                    }
-                    let ch = kanaele.get_mut(&addr).expect("gerade geöffnet");
-                    Kwp::new(ch).read_block(block)
-                })();
-                if read.is_err() {
-                    kanaele.remove(&addr);
-                }
+                // wiederverwendeter Kanal kaputt (z. B. nach einer Pause geschlossen): einmal frisch
+                let read = kwp::block_lesen_offen(&mut kanaele, addr, block, || kwp::open_session(&be, addr), |ch, b| Kwp::new(ch).read_block(b));
                 kwp_werte.push(((addr, block), read.map_err(|e| format!("{e:#}"))));
             }
             // OBD: eine Verbindung für alle PIDs — erst nach den Messwertblöcken, weil der

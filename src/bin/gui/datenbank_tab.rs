@@ -1119,6 +1119,10 @@ impl App {
                         ui.add(egui::TextEdit::singleline(&mut d.einheit).desired_width(50.0));
                         ui.add(egui::DragValue::new(&mut d.faktor).speed(0.01).prefix("×"));
                         ui.add(egui::DragValue::new(&mut d.offset).speed(0.1).prefix("+"));
+                        if !d.texte.is_empty() {
+                            let liste = d.texte.iter().map(|w| format!("{} = {}", w.wert, w.text)).collect::<Vec<_>>().join("\n");
+                            ui.weak(tr!("{n} Wertetexte", n = d.texte.len())).on_hover_text(liste);
+                        }
                         if ui.small_button("🗑").clicked() {
                             weg = Some(i);
                         }
@@ -1128,7 +1132,7 @@ impl App {
                     s.dids.remove(i);
                 }
                 if ui.small_button(tr!("+ Kennung")).clicked() {
-                    s.dids.push(PaketDid { did: 0, name: String::new(), einheit: String::new(), faktor: 1.0, offset: 0.0 });
+                    s.dids.push(PaketDid { did: 0, name: String::new(), einheit: String::new(), faktor: 1.0, offset: 0.0, texte: Vec::new() });
                 }
                 ui.add_space(4.0);
                 ui.strong(tr!("Codier-Bits ({a})", a = s.codierung.len()));

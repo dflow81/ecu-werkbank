@@ -715,7 +715,10 @@ fn snapshot_values(raw: &[u8], db: &LabelDb) -> Vec<(String, String)> {
                 0xF405 => ("Kühlmitteltemperatur".into(), format!("{:.0} °C", v - 40.0)),
                 0xF40D => ("Geschwindigkeit".into(), format!("{v:.0} km/h")),
                 _ => match db.measuring_any(did) {
-                    Some(m) => (m.name.clone(), format!("{:.2} {}", v * m.factor + m.offset, m.unit).trim().to_string()),
+                    Some(m) => match m.werttext(&data) {
+                        Some(t) => (m.name.clone(), t.to_string()),
+                        None => (m.name.clone(), format!("{:.2} {}", v * m.factor + m.offset, m.unit).trim().to_string()),
+                    },
                     None => match crate::plugins::dekodieren(did, None, &data) {
                         Some(x) => x,
                         None => (tr!("Kennung {did}", did = format!("{:#06x}", did)), data.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")),

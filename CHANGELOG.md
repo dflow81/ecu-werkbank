@@ -20,6 +20,23 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Kategorien — keine Fahrgestellnummer, kein Kennzeichen, keine Notizen. Geräte mit nur
   angenommener TP-2.0-Adresse oder mehrdeutiger Zuordnung werden mit Grund übersprungen. Das
   Datenpaket, das der Konverter daraus schreibt, kommt über die normale Import-Vorschau.
+- **Wertetexte für Messwerte (DIDs):** Ein Datenpaket kann zu einer DID Texte je Rohwert
+  mitbringen (`texte = [{ wert = 0, text = "aus" }, …]`). Passt der gelesene Rohwert, steht der
+  Text statt der Zahl da (Kennung lesen, Bericht). Export und Datenbank-Editor behalten die Texte.
+  Die Datenbank wird beim Start ergänzt (Schema 11, vorher wird eine Sicherung angelegt).
+- **ODX/PDX-Import erweitert:** Texttabellen (`TEXTTABLE`) werden Wertetexte, auch kleine
+  Bereiche; abschnittsweise Umrechnungen mit überall gleichen Koeffizienten werden linear
+  übernommen. Codierbits kommen aus dem Schreibdienst unter Kennung 0x0600 (sonst aus dem
+  einzigen Schreibdienst mit Bitfeldern): 1-Bit-Felder als Bit, 8-Bit-Felder als ganzes Byte,
+  auch in Strukturen. Was sich nicht abbilden lässt, nennt der Import einzeln, statt es still
+  als Rohwert zu übernehmen.
+
+### Behoben
+- **Live-Grafik und Armaturen mit Messwertblöcken (TP 2.0):** Nach einer Pause, etwa bei verdecktem Fenster oder
+  während einer anderen Aufgabe am Adapter, konnte das Steuergerät den offen gehaltenen Kanal geschlossen haben;
+  die Zeile zeigte dann für einen Takt ⚠. Jetzt wird in diesem Fall im selben Takt einmal ein frischer Kanal
+  geöffnet. Lehnt das Steuergerät einen Block ab, bleibt der Kanal offen und wird nicht neu aufgebaut. Schließt
+  das Steuergerät einen Kanal, meldet das Keep-Alive das sofort statt nach einer Zeitüberschreitung.
 
 ### Geändert
 - **Neutrale Bezeichnungen:** Texte, Handbuch und Hilfe nennen keine fremden Diagnoseprogramme mehr

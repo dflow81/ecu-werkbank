@@ -343,12 +343,21 @@ impl<I: CanIo> Tp20<I> {
         self.write_paced(&p)
     }
 
-    /// Read on rx_id until a frame with the given opcode arrives.
-    fn read_control(&self, op: u8) -> Result<Vec<u8>> {
+    /// Read on rx_id until a frame with the given opcode arrives. Ein „Kanal
+    /// geschlossen“ (0xA8) des Steuergeräts bricht sofort ab, statt als fremder
+    /// Frame übergangen zu werden (danach lief das Keep-Alive erst nach 1 s in eine
+    /// unklare Zeitüberschreitung); ein Kanaltest des Steuergeräts wird beantwortet.
+    fn read_control(&mut self, op: u8) -> Result<Vec<u8>> {
         for _ in 0..16 {
             let f = self.io.read(self.rx_id)?;
-            if f.first() == Some(&op) {
-                return Ok(f);
+            match f.first() {
+                Some(&b) if b == op => return Ok(f),
+                Some(&OP_DISCONNECT) => {
+                    self.open = false;
+                    bail!(crate::trs!("TP2.0: Steuergerät hat den Kanal geschlossen"));
+                }
+                Some(&OP_CHANNEL_TEST) if op != OP_CHANNEL_TEST => self.answer_channel_test()?,
+                _ => {}
             }
         }
         bail!(crate::tr!("TP2.0: Kontroll-Opcode {op} nicht erhalten", op = format!("{op:#04x}")))
@@ -668,6 +677,11 @@ pub(crate) mod test_bus {
         pub fn new(ecus: Vec<EcuSim>) -> Self {
             Self { ecus: RefCell::new(ecus), inbox: RefCell::default(), log: RefCell::default() }
         }
+
+        /// Frame, den ein Steuergerät von sich aus schickt (z. B. „Kanal geschlossen“).
+        pub fn ecu_sendet(&self, id: u16, data: &[u8]) {
+            self.inbox.borrow_mut().push_back((id, data.to_vec()));
+        }
     }
 
     impl CanIo for SimBus {
@@ -705,6 +719,34 @@ mod tests {
             r.extend_from_slice(&req[1..]);
             vec![r]
         }))
+    }
+
+    #[test]
+    fn keep_alive_erkennt_geschlossenen_kanal_sofort() {
+        // Steuergerät hat den Kanal in einer Pause geschlossen: das Keep-Alive vor der
+        // nächsten Anfrage meldet das klar, statt den 0xA8-Frame zu übergehen und in eine
+        // Zeitüberschreitung zu laufen
+        let bus = SimBus::new(vec![echo_ecu(0x09)]);
+        let mut ch = Tp20::connect_io(&bus, 0x09).unwrap();
+        bus.ecus.borrow_mut()[0].connected = false;
+        bus.ecu_sendet(ch.rx_id(), &[OP_DISCONNECT]);
+        ch.last_activity = Instant::now() - Duration::from_secs(2);
+        let e = ch.request(&[0x21, 0x01]).unwrap_err().to_string();
+        assert!(e.contains("geschlossen"), "{e}");
+        assert!(!ch.open);
+    }
+
+    #[test]
+    fn keep_alive_beantwortet_kanaltest_des_steuergeraets() {
+        let bus = SimBus::new(vec![echo_ecu(0x09)]);
+        let mut ch = Tp20::connect_io(&bus, 0x09).unwrap();
+        // Kanaltest des Steuergeräts liegt vor unserer Parameter-Antwort
+        bus.ecu_sendet(ch.rx_id(), &[OP_CHANNEL_TEST]);
+        ch.last_activity = Instant::now() - Duration::from_secs(2);
+        let r = ch.request(&[0x21, 0x01]).unwrap();
+        assert_eq!(r, [0x61, 0x01]);
+        let antworten = bus.log.borrow().iter().filter(|(id, d)| *id == ch.tx_id() && d.first() == Some(&OP_PARAMS_RESPONSE)).count();
+        assert_eq!(antworten, 1, "Kanaltest beantwortet");
     }
 
     #[test]

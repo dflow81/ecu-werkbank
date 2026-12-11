@@ -1275,8 +1275,12 @@ In der GUI: **Werkzeuge → Fahrzeug-Datenbank** (oder Datei ins Fenster ziehen)
 Daten ohne Lizenzangabe und selbst gekaufte Herstellerdaten bleiben immer nur
 bei dir; `db export` lässt sie weg und sagt, was fehlt. Das Format der
 Datenpakete steht in `src/db/paket.rs`; ein Beispiel mit allem, was
-hineinpasst (Steuergeräte, Fehlertexte, Messwerte, Codier-Bits, Anpassungen),
-ist [beispiele/datenpaket-alles.toml](beispiele/datenpaket-alles.toml).
+hineinpasst (Steuergeräte, Fehlertexte, Messwerte mit Wertetexten, Codier-Bits,
+Anpassungen), ist [beispiele/datenpaket-alles.toml](beispiele/datenpaket-alles.toml).
+**ODX/PDX** liefert Steuergeräte, Fehlertexte, Messwerte (lineare Umrechnung, Texttabellen
+als Wertetexte) und Codierbits (1-Bit-Felder und ganze Bytes unter Kennung 0x0600 bzw. dem
+einzigen Schreibdienst mit Bitfeldern). Was sich nicht abbilden lässt — etwa abschnittsweise
+verschiedene Umrechnungen oder Felder mit 2 bis 7 Bit —, wird beim Import einzeln genannt.
 Eine CSV darf Fehlertexte und Messwerte gemischt enthalten; Kopfzeilen
 (`code;text`, `did;name;…`) schalten um, ohne Kopfzeile wird jede Zeile
 einzeln erkannt — siehe [beispiele/gemischt.csv](beispiele/gemischt.csv).

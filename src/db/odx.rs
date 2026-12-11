@@ -6,11 +6,18 @@
 //! Übernommen wird ein bewusst kleiner Teil:
 //! - Diagnose-Schichten (`BASE-VARIANT`, `ECU-VARIANT`) → Steuergeräte
 //! - `DTC` → Fehlercodes mit Text
-//! - `DIAG-SERVICE` mit Anfrage `0x22 <DID>` (ReadDataByIdentifier) → DIDs mit Namen
+//! - `DIAG-SERVICE` mit Anfrage `0x22 <DID>` (ReadDataByIdentifier) → DIDs mit Namen;
+//!   Umrechnung `IDENTICAL`, `LINEAR`, `SCALE-LINEAR` mit überall gleichen
+//!   Koeffizienten, `TEXTTABLE` als Wertetexte (Rohwert → Text, kleine Bereiche
+//!   werden aufgezählt). Andere Arten (abschnittsweise verschieden, `RAT-FUNC`,
+//!   `TAB-INTP`, `COMPUCODE` …) bleiben Rohwert, mit Hinweis.
+//! - `DIAG-SERVICE` mit Anfrage `0x2E <DID>` (WriteDataByIdentifier) → Codierbits:
+//!   Felder mit 1 Bit als Bit, mit 8 Bit als ganzes Byte (auch in `STRUCTURE`).
+//!   Genommen wird Kennung 0x0600, sonst der einzige solche Dienst des Steuergeräts.
 //!
 //! PDX ist ein ZIP mit ODX-Dateien (gespeichert oder „deflate“).
 
-use super::paket::{Datenpaket, PaketDid, PaketFehler, PaketHersteller, PaketQuelle, PaketSteuergeraet};
+use super::paket::{Datenpaket, PaketCodierung, PaketDid, PaketFehler, PaketHersteller, PaketQuelle, PaketSteuergeraet, PaketWerttext};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 
@@ -32,14 +39,26 @@ fn zahl(s: &str) -> Option<u32> {
     }
 }
 
-/// Eine ODX-Datei lesen → Steuergeräte mit Fehlern und DIDs.
-pub fn steuergeraete_aus_odx(xml: &str) -> Result<Vec<PaketSteuergeraet>> {
+/// Ergebnis einer ODX-Datei: Steuergeräte und Hinweise auf Teile, die nicht
+/// übernommen werden konnten (z. B. eine Umrechnung, die sich nicht abbilden lässt).
+#[derive(Debug, Default)]
+pub struct OdxInhalt {
+    pub steuergeraete: Vec<PaketSteuergeraet>,
+    pub hinweise: Vec<String>,
+}
+
+/// Codierung steht bei VW-Steuergeräten unter dieser Kennung (Lang-Codierung).
+const CODIER_KENNUNG_VW: u16 = 0x0600;
+
+/// Eine ODX-Datei lesen → Steuergeräte mit Fehlern, DIDs (mit Umrechnung oder
+/// Wertetexten) und Codierbits.
+pub fn steuergeraete_aus_odx(xml: &str) -> Result<OdxInhalt> {
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).context("ODX ist kein gültiges XML")?;
     if !doc.root_element().has_tag_name("ODX") {
         bail!(crate::tr!("Keine ODX-Datei (Wurzel ist <{a}>)", a = doc.root_element().tag_name().name()));
     }
-    // Anfragen: ID → DID (SID 0x22 + Parameter mit SEMANTIC="ID")
-    let mut did_von_anfrage: HashMap<&str, u16> = HashMap::new();
+    // Anfragen: ID → (SID, DID) (SID + Parameter mit SEMANTIC="ID")
+    let mut anfragen: HashMap<&str, (u32, u16, roxmltree::Node)> = HashMap::new();
     for req in doc.descendants().filter(|n| n.has_tag_name("REQUEST")) {
         let Some(id) = req.attribute("ID") else { continue };
         let mut sid = None;
@@ -52,14 +71,12 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<Vec<PaketSteuergeraet>> {
                 _ => {}
             }
         }
-        if let (Some(0x22), Some(d)) = (sid, did) {
-            if let Ok(d) = u16::try_from(d) {
-                did_von_anfrage.insert(id, d);
-            }
+        if let (Some(s), Some(d)) = (sid, did.and_then(|d| u16::try_from(d).ok())) {
+            anfragen.insert(id, (s, d, req));
         }
     }
     let skalierung = Skalierung::aus(&doc);
-    let mut out = Vec::new();
+    let mut inhalt = OdxInhalt::default();
     for schicht in doc.descendants().filter(|n| n.has_tag_name("BASE-VARIANT") || n.has_tag_name("ECU-VARIANT")) {
         let mut sg = PaketSteuergeraet { name: name(schicht), protokoll: "UDS".into(), ..Default::default() };
         if sg.name.is_empty() {
@@ -74,37 +91,93 @@ pub fn steuergeraete_aus_odx(xml: &str) -> Result<Vec<PaketSteuergeraet>> {
                 sg.fehler.push(PaketFehler { code, text });
             }
         }
+        // Schreibdienste (0x2E) mit Bitfeldern: Kandidaten für die Codierung
+        let mut codier_kandidaten: Vec<(u16, Vec<PaketCodierung>, usize)> = Vec::new();
         for dienst in schicht.descendants().filter(|n| n.has_tag_name("DIAG-SERVICE")) {
             let Some(r) = dienst.children().find(|c| c.has_tag_name("REQUEST-REF")).and_then(|r| r.attribute("ID-REF")) else { continue };
-            if let Some(&did) = did_von_anfrage.get(r) {
-                if !sg.dids.iter().any(|d| d.did == did) {
+            let Some(&(sid, did, anfrage)) = anfragen.get(r) else { continue };
+            match sid {
+                0x22 if !sg.dids.iter().any(|d| d.did == did) => {
                     // Umrechnung aus der positiven Antwort (erster Datenparameter)
                     let antwort = dienst.descendants().find(|c| c.has_tag_name("POS-RESPONSE-REF")).and_then(|r| r.attribute("ID-REF"));
-                    let (faktor, offset, einheit) = antwort.and_then(|a| skalierung.fuer_antwort(a)).unwrap_or((1.0, 0.0, String::new()));
-                    sg.dids.push(PaketDid { did, name: name(dienst), einheit, faktor, offset });
+                    let (umrechnung, einheit) = antwort.and_then(|a| skalierung.fuer_antwort(a)).unwrap_or((Umrechnung::Linear(1.0, 0.0), String::new()));
+                    let mut d = PaketDid { did, name: name(dienst), einheit, faktor: 1.0, offset: 0.0, texte: Vec::new() };
+                    match umrechnung {
+                        Umrechnung::Linear(f, o) => (d.faktor, d.offset) = (f, o),
+                        Umrechnung::Texte(t) => d.texte = t.into_iter().map(|(wert, text)| PaketWerttext { wert, text }).collect(),
+                        Umrechnung::Nicht(grund) => inhalt.hinweise.push(crate::tr!(
+                            "{s}: Kennung {d} „{n}“ — {g}; übernommen ohne Umrechnung (Rohwert).",
+                            s = &sg.name,
+                            d = format!("{did:04X}"),
+                            n = &d.name,
+                            g = grund
+                        )),
+                    }
+                    sg.dids.push(d);
                 }
+                0x2E => {
+                    let (bits, ausgelassen) = skalierung.codierfelder(anfrage);
+                    if !bits.is_empty() || ausgelassen > 0 {
+                        codier_kandidaten.push((did, bits, ausgelassen));
+                    }
+                }
+                _ => {}
             }
         }
-        out.push(sg);
+        // Codierung: Kennung 0x0600, sonst der einzige Schreibdienst mit Bitfeldern
+        let gewaehlt = match codier_kandidaten.iter().position(|(d, _, _)| *d == CODIER_KENNUNG_VW) {
+            Some(i) => Some(i),
+            None if codier_kandidaten.len() == 1 => Some(0),
+            None => {
+                if codier_kandidaten.len() > 1 {
+                    let liste = codier_kandidaten.iter().map(|(d, _, _)| format!("{d:04X}")).collect::<Vec<_>>().join(", ");
+                    inhalt.hinweise.push(crate::tr!("{s}: mehrere Schreibdienste mit Bitfeldern ({l}) — welcher die Codierung ist, ist unklar; nicht übernommen.", s = &sg.name, l = liste));
+                }
+                None
+            }
+        };
+        if let Some(i) = gewaehlt {
+            let (did, bits, ausgelassen) = codier_kandidaten.swap_remove(i);
+            if ausgelassen > 0 {
+                inhalt.hinweise.push(crate::tr!("{s}: {n} Codierfelder mit 2 bis 7 Bit lassen sich nicht als Bit oder Byte eintragen; nicht übernommen.", s = &sg.name, n = ausgelassen));
+            }
+            sg.codier_kennung = Some(did);
+            sg.codierung = bits;
+        }
+        inhalt.steuergeraete.push(sg);
     }
-    Ok(out)
+    Ok(inhalt)
 }
 
-/// Umrechnungen aus ODX: Antwort → Datenobjekt (DOP) → COMPU-METHOD (linear)
-/// und Einheit. `physikalisch = (V0 + V1 · roh) / D` → faktor = V1/D, offset = V0/D.
-/// Andere Umrechnungsarten (Tabellen, Texttabellen) bleiben roh (Faktor 1).
-struct Skalierung<'a> {
+/// Umrechnung eines Datenobjekts, wie sie sich in die Fahrzeug-Datenbank übernehmen lässt.
+#[derive(Debug, Clone, PartialEq)]
+enum Umrechnung {
+    /// physikalisch = faktor · roh + offset
+    Linear(f64, f64),
+    /// Rohwert → Text (Texttabelle)
+    Texte(Vec<(u64, String)>),
+    /// nicht abbildbar (Grund)
+    Nicht(String),
+}
+
+/// Höchstens so viele Einträge entstehen aus den Bereichen einer Texttabelle.
+const TEXTE_HOECHSTENS: u64 = 1024;
+
+/// Umrechnungen aus ODX: Antwort → Datenobjekt (DOP) → COMPU-METHOD und Einheit.
+struct Skalierung<'a, 'i> {
     /// Antwort-ID → DOP-ID (erster Parameter mit DOP-REF)
     antwort_dop: HashMap<&'a str, &'a str>,
-    /// DOP-ID → (faktor, offset, Einheiten-ID)
-    dop: HashMap<&'a str, (f64, f64, Option<&'a str>)>,
+    /// DOP-ID → (Umrechnung, Einheiten-ID, Bitlänge)
+    dop: HashMap<&'a str, (Umrechnung, Option<&'a str>, Option<u32>)>,
+    /// STRUCTURE-ID → Knoten (Parameter mit eigenen Bytepositionen)
+    struktur: HashMap<&'a str, roxmltree::Node<'a, 'i>>,
     /// Einheiten-ID → Anzeigename
     einheit: HashMap<&'a str, String>,
 }
 
-impl<'a> Skalierung<'a> {
-    fn aus(doc: &'a roxmltree::Document<'a>) -> Self {
-        let mut s = Skalierung { antwort_dop: HashMap::new(), dop: HashMap::new(), einheit: HashMap::new() };
+impl<'a, 'i> Skalierung<'a, 'i> {
+    fn aus(doc: &'a roxmltree::Document<'i>) -> Self {
+        let mut s = Skalierung { antwort_dop: HashMap::new(), dop: HashMap::new(), struktur: HashMap::new(), einheit: HashMap::new() };
         for u in doc.descendants().filter(|n| n.has_tag_name("UNIT")) {
             if let (Some(id), Some(t)) = (u.attribute("ID"), kind_text(u, "DISPLAY-NAME")) {
                 s.einheit.insert(id, t.trim().to_string());
@@ -123,38 +196,158 @@ impl<'a> Skalierung<'a> {
         for d in doc.descendants().filter(|n| n.has_tag_name("DATA-OBJECT-PROP")) {
             let Some(id) = d.attribute("ID") else { continue };
             let einheit = d.descendants().find(|c| c.has_tag_name("UNIT-REF")).and_then(|r| r.attribute("ID-REF"));
-            let (faktor, offset) = d.descendants().find(|c| c.has_tag_name("COMPU-METHOD")).and_then(linear).unwrap_or((1.0, 0.0));
-            s.dop.insert(id, (faktor, offset, einheit));
+            let umrechnung = d.descendants().find(|c| c.has_tag_name("COMPU-METHOD")).map(umrechnung).unwrap_or(Umrechnung::Linear(1.0, 0.0));
+            let bits = d.descendants().find(|c| c.has_tag_name("DIAG-CODED-TYPE")).and_then(|c| kind_text(c, "BIT-LENGTH")).and_then(zahl);
+            s.dop.insert(id, (umrechnung, einheit, bits));
+        }
+        for st in doc.descendants().filter(|n| n.has_tag_name("STRUCTURE")) {
+            if let Some(id) = st.attribute("ID") {
+                s.struktur.insert(id, st);
+            }
         }
         s
     }
 
-    fn fuer_antwort(&self, antwort: &str) -> Option<(f64, f64, String)> {
+    fn fuer_antwort(&self, antwort: &str) -> Option<(Umrechnung, String)> {
         let dop = self.antwort_dop.get(antwort)?;
-        let (f, o, e) = self.dop.get(dop)?;
-        let einheit = e.and_then(|e| self.einheit.get(e)).cloned().unwrap_or_default();
-        Some((*f, *o, einheit))
+        let (u, e, _) = self.dop.get(dop)?;
+        let einheit = match u {
+            Umrechnung::Texte(_) => String::new(),
+            _ => e.and_then(|e| self.einheit.get(e)).cloned().unwrap_or_default(),
+        };
+        Some((u.clone(), einheit))
+    }
+
+    /// Bitfelder einer Schreib-Anfrage (0x2E) als Codiereinträge. Bytepositionen
+    /// zählen in ODX ab der Dienstkennung; die Codierung beginnt nach SID und
+    /// 2 Byte Kennung. Felder in einer STRUCTURE liegen relativ zu deren Parameter.
+    /// Liefert (Einträge, Anzahl Felder mit 2 bis 7 Bit, die sich nicht abbilden lassen).
+    fn codierfelder(&self, anfrage: roxmltree::Node) -> (Vec<PaketCodierung>, usize) {
+        let mut out = Vec::new();
+        let mut ausgelassen = 0;
+        if let Some(params) = anfrage.children().find(|c| c.has_tag_name("PARAMS")) {
+            self.felder(params, 0, 0, &mut out, &mut ausgelassen);
+        }
+        (out, ausgelassen)
+    }
+
+    fn felder(&self, params: roxmltree::Node, basis: u32, tiefe: u8, out: &mut Vec<PaketCodierung>, ausgelassen: &mut usize) {
+        for p in params.children().filter(|c| c.has_tag_name("PARAM")) {
+            if p.attribute("SEMANTIC").is_some_and(|s| s != "DATA") || p.children().any(|c| c.has_tag_name("CODED-VALUE")) {
+                continue; // Dienstkennung, Kennung, feste Werte
+            }
+            let Some(byte) = kind_text(p, "BYTE-POSITION").and_then(zahl).map(|b| basis + b) else { continue };
+            let bit = kind_text(p, "BIT-POSITION").and_then(zahl).unwrap_or(0);
+            let Some(dop) = p.children().find(|c| c.has_tag_name("DOP-REF")).and_then(|r| r.attribute("ID-REF")) else { continue };
+            if let Some(st) = self.struktur.get(dop) {
+                if let (Some(innen), true) = (st.children().find(|c| c.has_tag_name("PARAMS")), tiefe < 4) {
+                    self.felder(innen, byte, tiefe + 1, out, ausgelassen);
+                }
+                continue;
+            }
+            let Some(&(_, _, laenge)) = self.dop.get(dop) else { continue };
+            // Bytes vor der Codierung: SID + 2 Byte Kennung (`byte` ist schon absolut)
+            let Some(cbyte) = byte.checked_sub(3) else { continue };
+            let Ok(cbyte) = u16::try_from(cbyte) else { continue };
+            let n = name(p);
+            if n.is_empty() {
+                continue;
+            }
+            match (laenge, bit) {
+                (Some(1), b) if b < 8 => out.push(PaketCodierung { byte: cbyte, bit: Some(b as u8), name: n, benoetigt: Vec::new(), schliesst_aus: Vec::new() }),
+                (Some(8), 0) => out.push(PaketCodierung { byte: cbyte, bit: None, name: n, benoetigt: Vec::new(), schliesst_aus: Vec::new() }),
+                (Some(2..=7), _) => *ausgelassen += 1,
+                _ => {}
+            }
+        }
     }
 }
 
-/// Lineare Umrechnung einer COMPU-METHOD (CATEGORY LINEAR oder IDENTICAL).
-fn linear(m: roxmltree::Node) -> Option<(f64, f64)> {
-    match kind_text(m, "CATEGORY")?.trim() {
-        "IDENTICAL" => Some((1.0, 0.0)),
-        "LINEAR" => {
-            let werte = |tag: &str| -> Vec<f64> {
-                m.descendants()
-                    .find(|c| c.has_tag_name(tag))
-                    .map(|n| n.children().filter(|c| c.has_tag_name("V")).filter_map(|v| v.text()?.trim().parse().ok()).collect())
-                    .unwrap_or_default()
-            };
-            let zaehler = werte("COMPU-NUMERATOR");
-            let nenner = werte("COMPU-DENOMINATOR").first().copied().unwrap_or(1.0);
-            let (v0, v1) = (*zaehler.first()?, *zaehler.get(1)?);
-            (nenner != 0.0).then(|| (v1 / nenner, v0 / nenner))
+/// Umrechnung einer COMPU-METHOD.
+fn umrechnung(m: roxmltree::Node) -> Umrechnung {
+    let kategorie = kind_text(m, "CATEGORY").unwrap_or("").trim().to_string();
+    let skalen: Vec<roxmltree::Node> = m
+        .children()
+        .find(|c| c.has_tag_name("COMPU-INTERNAL-TO-PHYS"))
+        .and_then(|i| i.children().find(|c| c.has_tag_name("COMPU-SCALES")))
+        .map(|s| s.children().filter(|c| c.has_tag_name("COMPU-SCALE")).collect())
+        .unwrap_or_default();
+    match kategorie.as_str() {
+        "IDENTICAL" => Umrechnung::Linear(1.0, 0.0),
+        "LINEAR" | "SCALE-LINEAR" => {
+            let koeffizienten: Vec<Option<(f64, f64)>> = skalen.iter().map(|s| linear(*s)).collect();
+            match koeffizienten.first() {
+                Some(Some(erste)) if koeffizienten.iter().all(|k| k.is_some_and(|k| nah(k, *erste))) => Umrechnung::Linear(erste.0, erste.1),
+                Some(_) if koeffizienten.len() > 1 => Umrechnung::Nicht(crate::tr!("abschnittsweise Umrechnung mit {n} verschiedenen Abschnitten", n = koeffizienten.len())),
+                _ => Umrechnung::Nicht(crate::tr!("lineare Umrechnung ohne lesbare Koeffizienten")),
+            }
         }
-        _ => None,
+        "TEXTTABLE" => texttabelle(&skalen),
+        "" => Umrechnung::Nicht(crate::tr!("Umrechnung ohne Kategorie")),
+        k => Umrechnung::Nicht(crate::tr!("Umrechnungsart {k} wird nicht unterstützt", k = k)),
     }
+}
+
+fn nah(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() <= 1e-12 * a.0.abs().max(1.0) && (a.1 - b.1).abs() <= 1e-12 * a.1.abs().max(1.0)
+}
+
+/// Koeffizienten einer Skala: `physikalisch = (V0 + V1 · roh) / D` → (V1/D, V0/D).
+fn linear(skala: roxmltree::Node) -> Option<(f64, f64)> {
+    let werte = |tag: &str| -> Vec<f64> {
+        skala
+            .descendants()
+            .find(|c| c.has_tag_name(tag))
+            .map(|n| n.children().filter(|c| c.has_tag_name("V")).filter_map(|v| v.text()?.trim().parse().ok()).collect())
+            .unwrap_or_default()
+    };
+    let zaehler = werte("COMPU-NUMERATOR");
+    let nenner = werte("COMPU-DENOMINATOR").first().copied().unwrap_or(1.0);
+    let (v0, v1) = (*zaehler.first()?, *zaehler.get(1)?);
+    (nenner != 0.0).then(|| (v1 / nenner, v0 / nenner))
+}
+
+/// Grenze einer Skala als ganze Zahl; „OPEN“ schließt den Wert aus (`schritt` ±1),
+/// „INFINITE“ oder Nicht-Ganzzahlen ergeben None.
+fn grenze(skala: roxmltree::Node, tag: &str, schritt: i64) -> Option<Option<u64>> {
+    let Some(n) = skala.children().find(|c| c.has_tag_name(tag)) else { return Some(None) };
+    let art = n.attribute("INTERVAL-TYPE").unwrap_or("CLOSED");
+    if art == "INFINITE" {
+        return None;
+    }
+    let w: f64 = n.text()?.trim().parse().ok()?;
+    if w.fract() != 0.0 || w < 0.0 {
+        return None;
+    }
+    let w = w as i64 + if art == "OPEN" { schritt } else { 0 };
+    Some(u64::try_from(w).ok())
+}
+
+/// Texttabelle: je Skala ein Rohwert oder ein kleiner Bereich mit Text (COMPU-CONST/VT).
+fn texttabelle(skalen: &[roxmltree::Node]) -> Umrechnung {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    for s in skalen {
+        let Some(text) = s.descendants().find(|c| c.has_tag_name("COMPU-CONST")).and_then(|c| kind_text(c, "VT")) else { continue };
+        let (Some(Some(von)), Some(bis)) = (grenze(*s, "LOWER-LIMIT", 1), grenze(*s, "UPPER-LIMIT", -1)) else {
+            return Umrechnung::Nicht(crate::tr!("Texttabelle mit offenem oder nicht ganzzahligem Bereich"));
+        };
+        let bis = bis.unwrap_or(von);
+        if bis < von {
+            continue;
+        }
+        if out.len() as u64 + (bis - von + 1) > TEXTE_HOECHSTENS {
+            return Umrechnung::Nicht(crate::tr!("Texttabelle mit mehr als {n} Werten", n = TEXTE_HOECHSTENS));
+        }
+        for w in von..=bis {
+            out.retain(|(x, _)| *x != w); // bei Überschneidung gilt die spätere Skala
+            out.push((w, text.to_string()));
+        }
+    }
+    if out.is_empty() {
+        return Umrechnung::Nicht(crate::tr!("Texttabelle ohne Texte"));
+    }
+    out.sort_by_key(|(w, _)| *w);
+    Umrechnung::Texte(out)
 }
 
 /// Dateien aus einem ZIP (PDX) lesen: (Name, Inhalt). Unterstützt „stored“ und „deflate“.
@@ -196,19 +389,25 @@ pub fn zip_eintraege(daten: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 }
 
 /// ODX- oder PDX-Datei lesen und als Datenpaket aufbereiten (für [`super::Db::paket_importieren_lokal`]).
-pub fn lesen(pfad: &std::path::Path, hersteller: &str) -> Result<(Datenpaket, super::QuellArt)> {
+/// Dazu Hinweise auf Teile, die nicht übernommen werden konnten.
+pub fn lesen(pfad: &std::path::Path, hersteller: &str) -> Result<(Datenpaket, super::QuellArt, Vec<String>)> {
     let daten = std::fs::read(pfad).with_context(|| crate::tr!("{a} lesen", a = pfad.display()))?;
     let pdx = daten.starts_with(b"PK");
     let mut steuergeraete = Vec::new();
+    let mut hinweise = Vec::new();
     if pdx {
         for (name, inhalt) in zip_eintraege(&daten)? {
             let n = name.to_ascii_lowercase();
             if n.ends_with(".odx") || n.contains(".odx-") {
-                steuergeraete.extend(steuergeraete_aus_odx(&String::from_utf8_lossy(&inhalt)).with_context(|| crate::tr!("in {a}", a = name))?);
+                let i = steuergeraete_aus_odx(&String::from_utf8_lossy(&inhalt)).with_context(|| crate::tr!("in {a}", a = name))?;
+                steuergeraete.extend(i.steuergeraete);
+                hinweise.extend(i.hinweise);
             }
         }
     } else {
-        steuergeraete = steuergeraete_aus_odx(&String::from_utf8_lossy(&daten))?;
+        let i = steuergeraete_aus_odx(&String::from_utf8_lossy(&daten))?;
+        steuergeraete = i.steuergeraete;
+        hinweise = i.hinweise;
     }
     if steuergeraete.is_empty() {
         bail!(crate::tr!("Keine Steuergeräte (BASE-VARIANT/ECU-VARIANT) in {a} gefunden.", a = pfad.display()));
@@ -219,7 +418,7 @@ pub fn lesen(pfad: &std::path::Path, hersteller: &str) -> Result<(Datenpaket, su
         hersteller: vec![PaketHersteller { name: hersteller.to_string(), wmi: Vec::new(), steuergeraete }],
         ..Default::default()
     };
-    Ok((p, if pdx { super::QuellArt::Pdx } else { super::QuellArt::Odx }))
+    Ok((p, if pdx { super::QuellArt::Pdx } else { super::QuellArt::Odx }, hinweise))
 }
 
 #[cfg(test)]
@@ -299,7 +498,9 @@ mod tests {
 
     #[test]
     fn odx_lesen() {
-        let s = steuergeraete_aus_odx(BEISPIEL).unwrap();
+        let i = steuergeraete_aus_odx(BEISPIEL).unwrap();
+        assert!(i.hinweise.is_empty(), "{:?}", i.hinweise);
+        let s = i.steuergeraete;
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].name, "Teststeuergerät");
         assert_eq!(s[0].fehler.len(), 2);
@@ -311,6 +512,148 @@ mod tests {
         assert_eq!((s[0].dids[0].faktor, s[0].dids[0].offset, s[0].dids[0].einheit.as_str()), (0.1, -40.0, "°C"));
         assert!(steuergeraete_aus_odx("<kein/>").is_err());
         assert!(steuergeraete_aus_odx("kaputt <").is_err());
+    }
+
+    /// Kleines ODX-Gerüst: DOPs, Dienste, Anfragen und Antworten werden eingesetzt.
+    fn odx(dops: &str, dienste: &str, anfragen: &str, antworten: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.2.0"><DIAG-LAYER-CONTAINER ID="DLC"><SHORT-NAME>DLC</SHORT-NAME><BASE-VARIANTS>
+<BASE-VARIANT ID="BV"><SHORT-NAME>BV_Probe</SHORT-NAME><LONG-NAME>Probegerät</LONG-NAME>
+<DIAG-DATA-DICTIONARY-SPEC><DATA-OBJECT-PROPS>{dops}</DATA-OBJECT-PROPS>
+<STRUCTURES><STRUCTURE ID="ST_Licht"><SHORT-NAME>ST_Licht</SHORT-NAME><PARAMS>
+  <PARAM SEMANTIC="DATA"><SHORT-NAME>Nebel</SHORT-NAME><LONG-NAME>Nebelscheinwerfer</LONG-NAME><BYTE-POSITION>0</BYTE-POSITION><BIT-POSITION>4</BIT-POSITION><DOP-REF ID-REF="DOP_Bit"/></PARAM>
+  <PARAM SEMANTIC="DATA"><SHORT-NAME>Helligkeit</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><DOP-REF ID-REF="DOP_Byte"/></PARAM>
+</PARAMS></STRUCTURE></STRUCTURES>
+<UNIT-SPEC><UNITS><UNIT ID="U_V"><SHORT-NAME>V</SHORT-NAME><DISPLAY-NAME>V</DISPLAY-NAME></UNIT></UNITS></UNIT-SPEC>
+</DIAG-DATA-DICTIONARY-SPEC>
+<DIAG-COMMS>{dienste}</DIAG-COMMS><REQUESTS>{anfragen}</REQUESTS><POS-RESPONSES>{antworten}</POS-RESPONSES>
+</BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#
+        )
+    }
+
+    fn lese_dienst(n: u16, name: &str, dop: &str) -> (String, String, String) {
+        (
+            format!(r#"<DIAG-SERVICE ID="DS_{n}"><SHORT-NAME>DS_{n}</SHORT-NAME><LONG-NAME>{name}</LONG-NAME><REQUEST-REF ID-REF="RQ_{n}"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="PR_{n}"/></POS-RESPONSE-REFS></DIAG-SERVICE>"#),
+            format!(r#"<REQUEST ID="RQ_{n}"><SHORT-NAME>RQ_{n}</SHORT-NAME><PARAMS><PARAM SEMANTIC="SERVICE-ID"><SHORT-NAME>SID</SHORT-NAME><CODED-VALUE>0x22</CODED-VALUE></PARAM><PARAM SEMANTIC="ID"><SHORT-NAME>DID</SHORT-NAME><CODED-VALUE>{n}</CODED-VALUE></PARAM></PARAMS></REQUEST>"#),
+            format!(r#"<POS-RESPONSE ID="PR_{n}"><SHORT-NAME>PR_{n}</SHORT-NAME><PARAMS><PARAM SEMANTIC="DATA"><SHORT-NAME>W</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="{dop}"/></PARAM></PARAMS></POS-RESPONSE>"#),
+        )
+    }
+
+    fn schreib_dienst(n: u16, felder: &str) -> (String, String) {
+        (
+            format!(r#"<DIAG-SERVICE ID="DW_{n}"><SHORT-NAME>DW_{n}</SHORT-NAME><REQUEST-REF ID-REF="RW_{n}"/></DIAG-SERVICE>"#),
+            format!(r#"<REQUEST ID="RW_{n}"><SHORT-NAME>RW_{n}</SHORT-NAME><PARAMS><PARAM SEMANTIC="SERVICE-ID"><SHORT-NAME>SID</SHORT-NAME><CODED-VALUE>46</CODED-VALUE></PARAM><PARAM SEMANTIC="ID"><SHORT-NAME>DID</SHORT-NAME><CODED-VALUE>{n}</CODED-VALUE></PARAM>{felder}</PARAMS></REQUEST>"#),
+        )
+    }
+
+    fn dop(id: &str, bits: u8, methode: &str) -> String {
+        format!(r#"<DATA-OBJECT-PROP ID="{id}"><SHORT-NAME>{id}</SHORT-NAME><COMPU-METHOD>{methode}</COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><BIT-LENGTH>{bits}</BIT-LENGTH></DIAG-CODED-TYPE><UNIT-REF ID-REF="U_V"/></DATA-OBJECT-PROP>"#)
+    }
+
+    fn skala(von: &str, bis: &str, inhalt: &str) -> String {
+        format!("<COMPU-SCALE>{von}{bis}{inhalt}</COMPU-SCALE>")
+    }
+
+    fn koeff(v0: f64, v1: f64, d: f64) -> String {
+        format!("<COMPU-RATIONAL-COEFFS><COMPU-NUMERATOR><V>{v0}</V><V>{v1}</V></COMPU-NUMERATOR><COMPU-DENOMINATOR><V>{d}</V></COMPU-DENOMINATOR></COMPU-RATIONAL-COEFFS>")
+    }
+
+    fn methode(kat: &str, skalen: &[String]) -> String {
+        format!("<CATEGORY>{kat}</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES>{}</COMPU-SCALES></COMPU-INTERNAL-TO-PHYS>", skalen.join(""))
+    }
+
+    fn vt(t: &str) -> String {
+        format!("<COMPU-CONST><VT>{t}</VT></COMPU-CONST>")
+    }
+
+    fn probe_odx(mit_0600: bool) -> String {
+        let tt = methode(
+            "TEXTTABLE",
+            &[
+                skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "<UPPER-LIMIT>0</UPPER-LIMIT>", &vt("aus")),
+                skala("<LOWER-LIMIT>1</LOWER-LIMIT>", "", &vt("ein")),
+                // Bereich 2 < x ≤ 4 (offen unten): 3 und 4
+                skala(r#"<LOWER-LIMIT INTERVAL-TYPE="OPEN">2</LOWER-LIMIT>"#, "<UPPER-LIMIT>4</UPPER-LIMIT>", &vt("Fehler")),
+            ],
+        );
+        let gleich = methode("SCALE-LINEAR", &[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "<UPPER-LIMIT>99</UPPER-LIMIT>", &koeff(0.0, 1.0, 10.0)), skala("<LOWER-LIMIT>100</LOWER-LIMIT>", "<UPPER-LIMIT>255</UPPER-LIMIT>", &koeff(0.0, 1.0, 10.0))]);
+        let verschieden = methode("SCALE-LINEAR", &[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "<UPPER-LIMIT>99</UPPER-LIMIT>", &koeff(0.0, 1.0, 1.0)), skala("<LOWER-LIMIT>100</LOWER-LIMIT>", "<UPPER-LIMIT>255</UPPER-LIMIT>", &koeff(-100.0, 2.0, 1.0))]);
+        let dops = [
+            dop("DOP_TT", 8, &tt),
+            dop("DOP_Gleich", 8, &gleich),
+            dop("DOP_Versch", 8, &verschieden),
+            dop("DOP_Rat", 8, "<CATEGORY>RAT-FUNC</CATEGORY>"),
+            dop("DOP_Bit", 1, "<CATEGORY>IDENTICAL</CATEGORY>"),
+            dop("DOP_Byte", 8, "<CATEGORY>IDENTICAL</CATEGORY>"),
+            dop("DOP_Drei", 3, &methode("TEXTTABLE", &[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "", &vt("Variante A"))])),
+        ]
+        .join("");
+        let mut dienste = String::new();
+        let mut anfragen = String::new();
+        let mut antworten = String::new();
+        for (n, name, d) in [(0x1001u16, "Schalter", "DOP_TT"), (0x1002, "Spannung", "DOP_Gleich"), (0x1003, "Kennlinie", "DOP_Versch"), (0x1004, "Rational", "DOP_Rat")] {
+            let (a, b, c) = lese_dienst(n, name, d);
+            dienste += &a;
+            anfragen += &b;
+            antworten += &c;
+        }
+        let codier = r#"<PARAM SEMANTIC="DATA"><SHORT-NAME>TFL</SHORT-NAME><LONG-NAME>Tagfahrlicht</LONG-NAME><BYTE-POSITION>3</BYTE-POSITION><BIT-POSITION>1</BIT-POSITION><DOP-REF ID-REF="DOP_Bit"/></PARAM>
+            <PARAM SEMANTIC="DATA"><SHORT-NAME>Land</SHORT-NAME><LONG-NAME>Länderausführung</LONG-NAME><BYTE-POSITION>4</BYTE-POSITION><DOP-REF ID-REF="DOP_Byte"/></PARAM>
+            <PARAM SEMANTIC="DATA"><SHORT-NAME>Var</SHORT-NAME><BYTE-POSITION>5</BYTE-POSITION><BIT-POSITION>2</BIT-POSITION><DOP-REF ID-REF="DOP_Drei"/></PARAM>
+            <PARAM SEMANTIC="DATA"><SHORT-NAME>Licht</SHORT-NAME><BYTE-POSITION>6</BYTE-POSITION><DOP-REF ID-REF="ST_Licht"/></PARAM>"#;
+        let kennungen: &[u16] = if mit_0600 { &[0x0600, 0x0700] } else { &[0x0700, 0x0701] };
+        for &n in kennungen {
+            let (a, b) = schreib_dienst(n, codier);
+            dienste += &a;
+            anfragen += &b;
+        }
+        odx(&dops, &dienste, &anfragen, &antworten)
+    }
+
+    #[test]
+    fn odx_texttabelle_abschnitte_und_codierung() {
+        let i = steuergeraete_aus_odx(&probe_odx(true)).unwrap();
+        let s = &i.steuergeraete[0];
+        let did = |n: u16| s.dids.iter().find(|d| d.did == n).unwrap();
+        // Texttabelle: Werte mit Text, Bereich aufgezählt, keine Einheit
+        let tt = did(0x1001);
+        let texte: Vec<(u64, &str)> = tt.texte.iter().map(|w| (w.wert, w.text.as_str())).collect();
+        assert_eq!(texte, [(0, "aus"), (1, "ein"), (3, "Fehler"), (4, "Fehler")]);
+        assert_eq!((tt.faktor, tt.offset, tt.einheit.as_str()), (1.0, 0.0, ""));
+        // abschnittsweise mit gleichen Koeffizienten = linear
+        assert_eq!((did(0x1002).faktor, did(0x1002).offset, did(0x1002).einheit.as_str()), (0.1, 0.0, "V"));
+        // verschiedene Abschnitte und RAT-FUNC: Rohwert, mit Hinweis
+        assert_eq!((did(0x1003).faktor, did(0x1003).offset), (1.0, 0.0));
+        assert_eq!((did(0x1004).faktor, did(0x1004).offset), (1.0, 0.0));
+        assert_eq!(i.hinweise.iter().filter(|h| h.contains("1003") && h.contains("abschnittsweise")).count(), 1, "{:?}", i.hinweise);
+        assert_eq!(i.hinweise.iter().filter(|h| h.contains("1004") && h.contains("RAT-FUNC")).count(), 1, "{:?}", i.hinweise);
+        // Codierung aus 0x0600 (nicht 0x0700): Bit, ganzes Byte, Bits aus der STRUCTURE
+        assert_eq!(s.codier_kennung, Some(0x0600));
+        let c: Vec<(u16, Option<u8>, &str)> = s.codierung.iter().map(|c| (c.byte, c.bit, c.name.as_str())).collect();
+        assert_eq!(c, [(0, Some(1), "Tagfahrlicht"), (1, None, "Länderausführung"), (3, Some(4), "Nebelscheinwerfer"), (4, None, "Helligkeit")]);
+        assert!(i.hinweise.iter().any(|h| h.contains("2 bis 7 Bit")), "3-Bit-Feld gemeldet: {:?}", i.hinweise);
+        // ohne 0x0600 und mit zwei Schreibdiensten: unklar → keine Codierung, Hinweis
+        let i = steuergeraete_aus_odx(&probe_odx(false)).unwrap();
+        assert!(i.steuergeraete[0].codierung.is_empty() && i.steuergeraete[0].codier_kennung.is_none());
+        assert!(i.hinweise.iter().any(|h| h.contains("0700, 0701")), "{:?}", i.hinweise);
+    }
+
+    #[test]
+    fn texttabelle_grenzen() {
+        let doc = |skalen: &[String]| format!("<COMPU-METHOD>{}</COMPU-METHOD>", methode("TEXTTABLE", skalen));
+        let lesen = |x: &str| {
+            let d = roxmltree::Document::parse(x).unwrap();
+            umrechnung(d.root_element())
+        };
+        // unendlich oder Bruchzahl: nicht abbildbar
+        assert!(matches!(lesen(&doc(&[skala(r#"<LOWER-LIMIT INTERVAL-TYPE="INFINITE"/>"#, "", &vt("x"))])), Umrechnung::Nicht(_)));
+        assert!(matches!(lesen(&doc(&[skala("<LOWER-LIMIT>0.5</LOWER-LIMIT>", "", &vt("x"))])), Umrechnung::Nicht(_)));
+        // zu großer Bereich
+        assert!(matches!(lesen(&doc(&[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "<UPPER-LIMIT>70000</UPPER-LIMIT>", &vt("x"))])), Umrechnung::Nicht(_)));
+        // Überschneidung: die spätere Skala gilt
+        let u = lesen(&doc(&[skala("<LOWER-LIMIT>0</LOWER-LIMIT>", "<UPPER-LIMIT>2</UPPER-LIMIT>", &vt("a")), skala("<LOWER-LIMIT>1</LOWER-LIMIT>", "", &vt("b"))]));
+        assert_eq!(u, Umrechnung::Texte(vec![(0, "a".into()), (1, "b".into()), (2, "a".into())]));
     }
 
     /// Minimales ZIP mit einem Eintrag bauen (gespeichert oder deflate).
@@ -371,7 +714,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("paket.pdx");
         std::fs::write(&p, zip("a.odx-d", BEISPIEL.as_bytes(), true)).unwrap();
-        let (paket, art) = lesen(&p, "Testmarke").unwrap();
+        let (paket, art, hinweise) = lesen(&p, "Testmarke").unwrap();
+        assert!(hinweise.is_empty());
         assert_eq!(art, super::super::QuellArt::Pdx);
         let db = super::super::Db::im_speicher().unwrap();
         let e = db.paket_importieren_lokal(&paket, art).unwrap();

@@ -1246,10 +1246,14 @@ In the GUI: **Tools → Vehicle database** (or drag a file into the window). Dat
 licence and manufacturer data you bought yourself always stay with you only; `db export`
 leaves them out and says what is missing. The format of the data packages is described in
 `src/db/paket.rs`; an example with everything that fits in (control units, fault texts,
-measured values, coding bits, adaptations) is
+measured values with value texts, coding bits, adaptations) is
 [beispiele/datenpaket-alles.toml](beispiele/datenpaket-alles.toml). A CSV may contain fault
 texts and measured values mixed; header lines (`code;text`, `did;name;…`) switch, without a
 header every line is detected individually — see [beispiele/gemischt.csv](beispiele/gemischt.csv).
+**ODX/PDX** provides control units, fault texts, measured values (linear conversion, text
+tables as value texts) and coding bits (1-bit fields and whole bytes under identifier 0x0600
+or the only write service with bit fields). Whatever cannot be represented — such as
+piecewise different conversions or fields with 2 to 7 bits — is named individually on import.
 
 **Fault location and fault type:** A fault consists of the component (e.g. “01627 parking aid
 sensor”) and the fault type (e.g. “14 defective”). With TP 2.0 the fault type is a number

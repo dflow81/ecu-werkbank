@@ -34,7 +34,7 @@ pub mod teile;
 pub mod textkatalog;
 
 /// Migrationen in Reihenfolge; Index + 1 = Schema-Version.
-const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql"), include_str!("schema_009.sql"), include_str!("schema_010.sql")];
+const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql"), include_str!("schema_009.sql"), include_str!("schema_010.sql"), include_str!("schema_011.sql")];
 
 /// Aktuelle Schema-Version dieses Programms.
 pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
@@ -603,12 +603,28 @@ impl Db {
     /// gehören (Adresse, Anfrage-ID); spätere Quellen zuletzt.
     pub fn alle_dids(&self) -> Result<Vec<DbDid>> {
         let mut st = self.con.prepare(
-            "SELECT d.did, d.name, d.unit, d.factor, d.\"offset\", e.diagnostic_address, e.can_tx
+            "SELECT d.did, d.name, d.unit, d.factor, d.\"offset\", e.diagnostic_address, e.can_tx, d.ecu_id
                FROM did d LEFT JOIN ecu e ON e.id = d.ecu_id WHERE d.name <> '' ORDER BY d.source_id, d.id",
         )?;
-        let v = st
-            .query_map([], |r| Ok(DbDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, adresse: r.get(5)?, tx: r.get(6)? }))?
+        let zeilen: Vec<(DbDid, Option<i64>)> = st
+            .query_map([], |r| Ok((DbDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, adresse: r.get(5)?, tx: r.get(6)?, texte: Vec::new() }, r.get(7)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        // Wertetexte je (Steuergerät, DID)
+        let mut texte: std::collections::HashMap<(i64, u16), Vec<(u64, String)>> = std::collections::HashMap::new();
+        let mut st = self.con.prepare("SELECT ecu_id, did, raw, text FROM did_value_text ORDER BY ecu_id, did, raw")?;
+        for z in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u16>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
+            let (e, d, roh, t) = z?;
+            texte.entry((e, d)).or_default().push((u64::try_from(roh).unwrap_or(0), t));
+        }
+        let v = zeilen
+            .into_iter()
+            .map(|(mut d, ecu)| {
+                if let Some(e) = ecu {
+                    d.texte = texte.get(&(e, d.did)).cloned().unwrap_or_default();
+                }
+                d
+            })
+            .collect();
         Ok(v)
     }
 
@@ -736,6 +752,8 @@ pub struct DbDid {
     pub adresse: Option<u16>,
     /// Anfrage-CAN-ID des Steuergeräts, falls hinterlegt
     pub tx: Option<u16>,
+    /// Wertetexte (Rohwert → Text), falls hinterlegt
+    pub texte: Vec<(u64, String)>,
 }
 
 /// Messwerte (DIDs) aus der Nutzer-Datenbank, falls es sie gibt (nur lesend).

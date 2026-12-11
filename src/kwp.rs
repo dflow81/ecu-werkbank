@@ -469,6 +469,40 @@ pub fn open_session(be: &crate::transport::Backend, address: u8) -> Result<crate
     Ok(ch)
 }
 
+/// Messwertblock über einen offen gehaltenen Kanal lesen (Live-Grafik, Armaturen).
+///
+/// Zwischen zwei Takten bleibt der Kanal ohne Keep-Alive offen; nach einer Pause
+/// (Fenster verdeckt, andere Aufgabe am Adapter) kann das Steuergerät ihn geschlossen
+/// haben. Schlägt das Lesen auf einem **wiederverwendeten** Kanal mit einem
+/// Verbindungsfehler fehl, wird darum einmal ein frischer Kanal geöffnet und erneut
+/// gelesen — sonst zeigte die Zeile für einen Takt ein ⚠ (Autotest A2, Polo 6R).
+/// Eine Ablehnung des Steuergeräts ([`crate::uds::Abgelehnt`]) wird nicht wiederholt,
+/// der Kanal bleibt dann offen. Nach jedem anderen Fehler ist kein Kanal mehr im Vorrat.
+pub fn block_lesen_offen<C>(
+    kanaele: &mut std::collections::HashMap<u8, C>,
+    addr: u8,
+    block: u8,
+    mut oeffnen: impl FnMut() -> Result<C>,
+    mut lesen: impl FnMut(&mut C, u8) -> Result<Vec<BlockValue>>,
+) -> Result<Vec<BlockValue>> {
+    let abgelehnt = |e: &anyhow::Error| e.downcast_ref::<crate::uds::Abgelehnt>().is_some();
+    if let Some(ch) = kanaele.get_mut(&addr) {
+        match lesen(ch, block) {
+            Ok(v) => return Ok(v),
+            Err(e) if abgelehnt(&e) => return Err(e),
+            Err(_) => {
+                kanaele.remove(&addr); // alter Kanal ist verbraucht: frisch versuchen
+            }
+        }
+    }
+    let mut ch = oeffnen()?;
+    let r = lesen(&mut ch, block);
+    if r.is_ok() || r.as_ref().is_err_and(abgelehnt) {
+        kanaele.insert(addr, ch);
+    }
+    r
+}
+
 /// Alle Messwertblöcke `von..=bis` lesen (nur lesen). Blöcke, die das
 /// Steuergerät ablehnt (negative Antwort), werden übersprungen;
 /// Verbindungsfehler brechen ab. `progress` bekommt die aktuelle Blocknummer.
@@ -1443,6 +1477,66 @@ pub fn gateway_verbauliste(be: &crate::transport::Backend) -> Result<Vec<VerbauE
 
 #[cfg(test)]
 mod tests {
+    /// Kanal-Ersatz: `kaputt` = vom Steuergerät geschlossen, `ablehnen` = Block gibt es nicht.
+    struct Kanal {
+        nr: u32,
+        kaputt: bool,
+        ablehnen: bool,
+    }
+
+    fn lesen(ch: &mut Kanal, block: u8) -> anyhow::Result<Vec<super::BlockValue>> {
+        if ch.kaputt {
+            anyhow::bail!("TP2.0: Steuergerät hat den Kanal geschlossen");
+        }
+        if ch.ablehnen {
+            return Err(crate::uds::Abgelehnt { sid: 0x21, nrc: Some(0x31), text: "abgelehnt".into() }.into());
+        }
+        Ok(vec![super::BlockValue { formula: 1, a: ch.nr as u8, b: block, text: None }])
+    }
+
+    #[test]
+    fn block_lesen_offen_oeffnet_geschlossenen_kanal_einmal_neu() {
+        let mut kanaele = std::collections::HashMap::new();
+        let mut geoeffnet = 0;
+        let mut oeffnen = || {
+            geoeffnet += 1;
+            Ok(Kanal { nr: geoeffnet, kaputt: false, ablehnen: false })
+        };
+        // erster Takt: Kanal wird geöffnet und behalten
+        let v = super::block_lesen_offen(&mut kanaele, 0x09, 1, &mut oeffnen, lesen).unwrap();
+        assert_eq!(v[0].a, 1);
+        // nächster Takt: derselbe Kanal, kein neuer Aufbau
+        super::block_lesen_offen(&mut kanaele, 0x09, 1, &mut oeffnen, lesen).unwrap();
+        assert_eq!(kanaele[&0x09].nr, 1);
+        // Pause: das Steuergerät hat den Kanal geschlossen → im selben Takt frisch, kein Fehler
+        kanaele.get_mut(&0x09).unwrap().kaputt = true;
+        let v = super::block_lesen_offen(&mut kanaele, 0x09, 1, &mut oeffnen, lesen).unwrap();
+        assert_eq!(v[0].a, 2);
+        assert_eq!(kanaele[&0x09].nr, 2);
+        drop(oeffnen);
+        assert_eq!(geoeffnet, 2);
+    }
+
+    #[test]
+    fn block_lesen_offen_meldet_echte_fehler() {
+        let mut kanaele = std::collections::HashMap::new();
+        // frischer Kanal kaputt: Fehler, kein Kanal im Vorrat, nur ein Versuch
+        let mut versuche = 0;
+        let r = super::block_lesen_offen(&mut kanaele, 0x09, 1, || {
+            versuche += 1;
+            Ok(Kanal { nr: 1, kaputt: true, ablehnen: false })
+        }, lesen);
+        assert!(r.is_err() && kanaele.is_empty() && versuche == 1);
+        // Aufbau scheitert: Fehler durchgereicht
+        let r = super::block_lesen_offen(&mut kanaele, 0x09, 1, || anyhow::bail!("keine TP2.0 Setup-Antwort"), lesen);
+        assert!(r.unwrap_err().to_string().contains("Setup"));
+        // Ablehnung: nicht wiederholen, Kanal bleibt offen
+        kanaele.insert(0x09, Kanal { nr: 7, kaputt: false, ablehnen: true });
+        let r = super::block_lesen_offen(&mut kanaele, 0x09, 99, || -> anyhow::Result<Kanal> { panic!("kein neuer Kanal bei Ablehnung") }, lesen);
+        assert!(r.unwrap_err().downcast_ref::<crate::uds::Abgelehnt>().is_some());
+        assert_eq!(kanaele[&0x09].nr, 7);
+    }
+
     #[test]
     fn verbauliste_04a1_polo_6r() {
         // 0x22 0x04A1 vom Polo 6R (Gateway 6N0 909 901), 05.12.2026 — Daten ohne Kennung

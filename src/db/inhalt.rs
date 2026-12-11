@@ -96,9 +96,9 @@ impl Db {
         let mut st = self.con.prepare("SELECT dtc_code, title FROM dtc WHERE ecu_id = ?1 ORDER BY id")?;
         s.fehler = st.query_map(params![ecu], |r| Ok(PaketFehler { code: r.get(0)?, text: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
         let mut st = self.con.prepare("SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 ORDER BY id")?;
-        s.dids = st.query_map(params![ecu], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)? }))?.collect::<rusqlite::Result<_>>()?;
+        s.dids = st.query_map(params![ecu], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() }))?.collect::<rusqlite::Result<_>>()?;
         let mut st = self.con.prepare("SELECT pid, name, unit, factor, \"offset\" FROM measurement WHERE ecu_id = ?1 ORDER BY id")?;
-        let messwerte: Vec<PaketDid> = st.query_map(params![ecu], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)? }))?.collect::<rusqlite::Result<_>>()?;
+        let messwerte: Vec<PaketDid> = st.query_map(params![ecu], |r| Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() }))?.collect::<rusqlite::Result<_>>()?;
         s.dids.extend(messwerte);
         let mut st = self.con.prepare("SELECT byte_index, bit_index, label, requires, excludes FROM coding_item WHERE ecu_id = ?1 ORDER BY byte_index, bit_index")?;
         s.codierung = st
@@ -119,7 +119,7 @@ impl Db {
             "UPDATE ecu SET ecu_name = ?2, diagnostic_address = ?3, ecu_family = ?4, protocol = ?5, can_tx = ?6, can_rx = ?7, software_number = ?8, coding_did = ?9 WHERE id = ?1",
             params![ecu, s.name, s.adresse, s.gruppe, s.protokoll, s.tx, s.rx, s.teilenummer, s.codier_kennung],
         )?;
-        for t in ["dtc", "did", "measurement", "coding_item", "adaptation", "sollwert", "stellfunktion"] {
+        for t in ["dtc", "did", "did_value_text", "measurement", "coding_item", "adaptation", "sollwert", "stellfunktion"] {
             tx.execute(&format!("DELETE FROM {t} WHERE ecu_id = ?1"), params![ecu])?;
         }
         for f in &s.fehler {

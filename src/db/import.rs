@@ -150,9 +150,13 @@ fn datei_mit(db: &Db, pfad: &Path, roh: Option<&[u8]>, hersteller: &str, lizenz:
             if hersteller.trim().is_empty() {
                 bail!(crate::tr!("Für ODX/PDX bitte den Hersteller angeben."));
             }
-            let (p, a) = super::odx::lesen(pfad, hersteller.trim())?;
+            let (p, a, hinweise) = super::odx::lesen(pfad, hersteller.trim())?;
             let e: ImportErgebnis = db.paket_importieren_lokal(&p, a)?;
-            e.text()
+            let mut text = e.text();
+            for h in hinweise {
+                text.push_str(&format!("\n⚠ {h}"));
+            }
+            text
         }
     };
     Ok((art, text))

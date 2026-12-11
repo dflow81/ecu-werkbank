@@ -144,9 +144,12 @@ pub(super) fn db_cmd(aktion: DbAktion, datei: Option<PathBuf>, labels_dir: &std:
             println!("{}", tr!("„{a}“ übernommen: {b} (Quelle {c}).", a = p.quelle.name, b = e.text(), c = e.quelle_id));
         }
         DbAktion::Odx { datei, hersteller } => {
-            let (p, art) = ecu_werkbank::db::odx::lesen(&datei, &hersteller)?;
+            let (p, art, hinweise) = ecu_werkbank::db::odx::lesen(&datei, &hersteller)?;
             let e = db.paket_importieren_lokal(&p, art)?;
             println!("{}", tr!("{a} übernommen: {b} (Quelle {c}).", a = art.text(), b = e.text(), c = e.quelle_id));
+            for h in hinweise {
+                println!("⚠ {h}");
+            }
             println!("{}", tr!("Diese Daten bleiben nur in deiner Datenbank: kein Export, keine Schnittstelle."));
         }
         DbAktion::Csv { datei, lizenz } => {

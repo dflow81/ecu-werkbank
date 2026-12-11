@@ -563,6 +563,9 @@ p("Für Datenpakete vergleicht die Vorschau außerdem <b>je Steuergerät</b> (Te
   "sichtbar bleiben. Bei mehreren Dateien wird jede mit dem Stand nach den Dateien davor verglichen. Hat sich die "
   "Datenbank seit der Vorschau geändert, übernimmt <b>Übernehmen</b> nichts und erstellt die Vorschau neu. "
   "Im Terminal: <font face='DV-M'>db import --vorschau --datei …</font> zeigt den Vergleich und übernimmt nichts.")
+p("Messwerte können <b>Wertetexte</b> haben: Passt der gelesene Rohwert, steht ein Text statt der Zahl da "
+  "(„0 = aus“). Aus ODX/PDX kommen sie aus Texttabellen; dazu Umrechnungen und Codierbits. Was sich nicht "
+  "abbilden lässt, etwa abschnittsweise verschiedene Umrechnungen, nennt der Import einzeln.")
 h2("Inhalt ansehen und bearbeiten")
 p("Quelle wählen, links einen Eintrag anklicken, rechts ändern: Name, Adresse, Teilenummer, CAN-Kennungen, "
   "Codier-Kennung, Fehlertexte, Messwerte, Codier-Bits (auch „braucht“ und „nicht mit“), Anpassungskanäle und "

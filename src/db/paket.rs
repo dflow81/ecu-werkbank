@@ -16,6 +16,7 @@
 //! adresse = 0x09
 //! name = "Bordnetz"
 //! fehler = [{ code = "B1234", text = "…" }]
+//! dids = [{ did = 0x1240, name = "Schalter", texte = [{ wert = 0, text = "aus" }, { wert = 1, text = "ein" }] }]
 //!
 //! [[fehlerart]]
 //! protokoll = "TP20"    # TP20 | UDS | KW1281
@@ -32,6 +33,7 @@ use super::{Db, ImportErgebnis, QuellArt};
 use anyhow::{bail, Context, Result};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -86,7 +88,27 @@ pub(crate) fn zusatz_eintragen(con: &rusqlite::Connection, ecu: i64, s: &PaketSt
     for f in &s.stellfunktion {
         con.execute("INSERT INTO stellfunktion (ecu_id, inhalt, source_id) VALUES (?1, ?2, ?3)", params![ecu, toml::to_string(f)?, quelle])?;
     }
+    // Wertetexte: bei gleichem Rohwert gilt der spätere Eintrag
+    for d in &s.dids {
+        for w in d.texte.iter().filter(|w| !w.text.trim().is_empty()) {
+            con.execute(
+                "INSERT OR REPLACE INTO did_value_text (ecu_id, did, raw, text, source_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ecu, d.did, i64::try_from(w.wert).unwrap_or(i64::MAX), w.text.trim(), quelle],
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// Wertetexte eines Steuergeräts: DID → (Rohwert, Text), nach Rohwert sortiert.
+pub(crate) fn werttexte_laden(con: &rusqlite::Connection, ecu: i64) -> Result<HashMap<u16, Vec<PaketWerttext>>> {
+    let mut st = con.prepare("SELECT did, raw, text FROM did_value_text WHERE ecu_id = ?1 ORDER BY did, raw")?;
+    let mut out: HashMap<u16, Vec<PaketWerttext>> = HashMap::new();
+    for z in st.query_map(params![ecu], |r| Ok((r.get::<_, u16>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
+        let (did, roh, text) = z?;
+        out.entry(did).or_default().push(PaketWerttext { wert: u64::try_from(roh).unwrap_or(0), text });
+    }
+    Ok(out)
 }
 
 /// Service-Einstellungen eines Steuergeräts (Kombi), falls hinterlegt.
@@ -111,6 +133,13 @@ pub(crate) fn zusatz_laden(con: &rusqlite::Connection, ecu: i64, s: &mut PaketSt
     let texte: Vec<String> = st.query_map(params![ecu], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     s.stellfunktion = texte.iter().filter_map(|t| toml::from_str(t).ok()).collect();
     s.codier_kennung = con.query_row("SELECT coding_did FROM ecu WHERE id = ?1", params![ecu], |r| r.get(0))?;
+    // Wertetexte an die erste DID mit dieser Nummer
+    let mut texte = werttexte_laden(con, ecu)?;
+    for d in s.dids.iter_mut() {
+        if let Some(w) = texte.remove(&d.did) {
+            d.texte = w;
+        }
+    }
     Ok(())
 }
 
@@ -221,6 +250,17 @@ pub struct PaketDid {
     pub faktor: f64,
     #[serde(default)]
     pub offset: f64,
+    /// Wertetexte: Rohwert → Text („0 = aus“), z. B. aus einer ODX-Texttabelle
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texte: Vec<PaketWerttext>,
+}
+
+/// Text zu einem Rohwert einer DID.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PaketWerttext {
+    pub wert: u64,
+    pub text: String,
 }
 
 fn eins() -> f64 {
@@ -489,7 +529,7 @@ impl Db {
                 }
                 s.fehler = self.kinder(eid, "SELECT dtc_code, title FROM dtc WHERE ecu_id = ?1 ORDER BY id", |r| Ok(PaketFehler { code: r.get(0)?, text: r.get(1)? }))?;
                 s.dids = self.kinder(eid, "SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 ORDER BY did", |r| {
-                    Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)? })
+                    Ok(PaketDid { did: r.get(0)?, name: r.get(1)?, einheit: r.get(2)?, faktor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() })
                 })?;
                 s.codierung = self.kinder(eid, "SELECT byte_index, bit_index, label, requires, excludes FROM coding_item WHERE ecu_id = ?1 ORDER BY byte_index, bit_index", |r| {
                     Ok(PaketCodierung { byte: r.get(0)?, bit: r.get(1)?, name: r.get(2)?, benoetigt: liste(r.get(3)?), schliesst_aus: liste(r.get(4)?) })
@@ -611,6 +651,59 @@ dids = [{ did = 0xF40C, name = "Drehzahl", einheit = "U/min", faktor = 0.25 }]
     }
 
     #[test]
+    fn wertetexte_rundlauf() {
+        let text = r#"
+[quelle]
+name = "Wertetexte-Probe"
+lizenz = "CC0-1.0"
+[[hersteller]]
+name = "Volkswagen"
+wmi = ["WVW"]
+[[hersteller.steuergeraet]]
+adresse = 0x09
+name = "Bordnetz"
+teilenummer = "9Z9937087"
+dids = [
+  { did = 0x1001, name = "Schalter", texte = [{ wert = 0, text = "aus" }, { wert = 1, text = "ein" }, { wert = 1, text = "an" }] },
+  { did = 0x1002, name = "Spannung", einheit = "V", faktor = 0.1 },
+]
+"#;
+        let paket = Datenpaket::aus_text(text, false).unwrap();
+        let db = Db::im_speicher().unwrap();
+        db.paket_importieren(&paket, QuellArt::Community).unwrap();
+        // Anzeige: Text statt Zahl, sonst wie bisher; bei gleichem Rohwert gilt der spätere Eintrag
+        let mut l = crate::labels::LabelDb::default();
+        l.db_dids_setzen(db.alle_dids().unwrap());
+        assert_eq!(crate::format_value(&l, 0x1001, &[0x00]), "Schalter (DID 0x1001): aus");
+        assert_eq!(crate::format_value(&l, 0x1001, &[0x01]), "Schalter (DID 0x1001): an");
+        assert_eq!(crate::format_value(&l, 0x1001, &[0x07]), "Schalter (DID 0x1001): 7.00");
+        assert_eq!(crate::format_value(&l, 0x1002, &[0x7B]), "Spannung (DID 0x1002): 12.30 V");
+        // Export behält die Texte
+        let (p, _) = db.paket_exportieren("Export", "CC0-1.0").unwrap();
+        let sg = &p.hersteller[0].steuergeraete[0];
+        let w: Vec<(u64, &str)> = sg.dids.iter().find(|d| d.did == 0x1001).unwrap().texte.iter().map(|w| (w.wert, w.text.as_str())).collect();
+        assert_eq!(w, [(0, "aus"), (1, "an")]);
+        assert!(toml::to_string(&p).unwrap().contains("texte"));
+        // Editor: laden und speichern ändert nichts, Entfernen einer DID nimmt ihre Texte mit
+        let ecu: i64 = db.con.query_row("SELECT id FROM ecu WHERE diagnostic_address = 9", [], |r| r.get(0)).unwrap();
+        let (_, mut s) = db.sg_laden(ecu).unwrap();
+        db.sg_speichern(ecu, &s).unwrap();
+        assert_eq!(db.sg_laden(ecu).unwrap().1, s);
+        s.dids.retain(|d| d.did != 0x1001);
+        db.sg_speichern(ecu, &s).unwrap();
+        let n: i64 = db.con.query_row("SELECT COUNT(*) FROM did_value_text", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        // Quelle entfernen räumt die Texte mit ab
+        db.paket_importieren(&paket, QuellArt::Community).unwrap();
+        let q = db.quellen().unwrap()[0].id;
+        db.quelle_entfernen(q).unwrap();
+        let n: i64 = db.con.query_row("SELECT COUNT(*) FROM did_value_text", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        // unbekanntes Feld im Wertetext: abgelehnt
+        assert!(Datenpaket::aus_text(&text.replace("text = \"aus\"", "text = \"aus\", farbe = 1"), false).is_err());
+    }
+
+    #[test]
     fn export_laesst_odx_und_lizenzlose_weg_und_rundreise() {
         let db = Db::im_speicher().unwrap();
         db.paket_importieren(&beispiel(), QuellArt::Community).unwrap();
@@ -663,7 +756,9 @@ dids = [{ did = 0xF40C, name = "Drehzahl", einheit = "U/min", faktor = 0.25 }]
         let sg = &p.hersteller[0].steuergeraete;
         assert_eq!((sg[0].sollwert.len(), sg[0].codier_kennung, sg[1].stellfunktion.len()), (1, Some(0x0600), 1));
         let e = db.paket_importieren(&p, QuellArt::User).unwrap();
-        assert_eq!((e.steuergeraete, e.fehler, e.messwerte, e.codierung, e.anpassung, e.fehlerarten), (2, 4, 3, 4, 2, 3));
+        assert_eq!((e.steuergeraete, e.fehler, e.messwerte, e.codierung, e.anpassung, e.fehlerarten), (2, 4, 4, 4, 2, 3));
+        let n: i64 = db.con.query_row("SELECT COUNT(*) FROM did_value_text", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "Wertetexte aus der Vorlage");
         let e = db.csv_text_importieren(include_str!("../../beispiele/gemischt.csv"), "gemischt.csv", "").unwrap();
         assert_eq!((e.fehler, e.messwerte, e.fehlerarten), (3, 3, 2));
         // Export enthält die Fehlerarten wieder

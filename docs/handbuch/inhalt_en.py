@@ -555,6 +555,9 @@ p("For data packages the preview also compares <b>per control unit</b> (part num
   "source. With several files, each is compared with the state after the files before it. If the database has "
   "changed since the preview, <b>Take over</b> takes over nothing and rebuilds the preview. In the terminal: "
   "<font face='DV-M'>db import --vorschau --datei …</font> shows the comparison and takes over nothing.")
+p("Measured values can have <b>value texts</b>: if the raw value read matches, a text is shown instead of the "
+  "number (“0 = off”). From ODX/PDX they come from text tables, together with conversions and coding bits. "
+  "Whatever cannot be represented, such as piecewise different conversions, is named individually by the import.")
 h2("Viewing and editing content")
 p("Choose a source, click an entry on the left, change it on the right: name, address, part number, CAN identifiers, "
   "coding identifier, fault texts, measured values, coding bits (also “needs” and “not with”), adaptation channels and "

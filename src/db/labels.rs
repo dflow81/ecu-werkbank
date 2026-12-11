@@ -53,10 +53,10 @@ impl Db {
                 .collect::<rusqlite::Result<_>>()?;
             // Messwerte: aus Label-Dateien übernommen (measurement) und im Datenbank-Editor gespeichert (did)
             let mut measuring: Vec<Measuring> = liste("SELECT pid, name, unit, factor, \"offset\" FROM measurement WHERE ecu_id = ?1 ORDER BY id")?
-                .query_map(params![id], |r| Ok(Measuring { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, factor: r.get(3)?, offset: r.get(4)? }))?
+                .query_map(params![id], |r| Ok(Measuring { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, factor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() }))?
                 .collect::<rusqlite::Result<_>>()?;
             let aus_did: Vec<Measuring> = liste("SELECT did, name, unit, factor, \"offset\" FROM did WHERE ecu_id = ?1 ORDER BY id")?
-                .query_map(params![id], |r| Ok(Measuring { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, factor: r.get(3)?, offset: r.get(4)? }))?
+                .query_map(params![id], |r| Ok(Measuring { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, factor: r.get(3)?, offset: r.get(4)?, texte: Vec::new() }))?
                 .collect::<rusqlite::Result<_>>()?;
             measuring.extend(aus_did);
             let adaptation = liste("SELECT channel, name FROM adaptation WHERE ecu_id = ?1 ORDER BY id")?
