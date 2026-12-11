@@ -285,6 +285,12 @@ günstiger OBD-Adapter über USB, Bluetooth oder WLAN (`-t elm327`).
   `ecu-werkbank -f <Fahrzeug> datenabdeckung` zeigt für die Steuergeräte des Scans, welche
   Messwertfelder, UDS-Messwerte, Anpassungskanäle und Codierbeschreibungen die Datenbank kennt,
   mit Quelle — und nennt Geräte ohne Teilenummer/Adresse oder mit mehrdeutiger Zuordnung.
+  **📤 Labelauftrag exportieren …** bzw. `datenabdeckung --labelauftrag auftrag.toml`
+  (nur bestimmte Geräte: `--adresse 19 --adresse 46`) speichert für einen separaten Konverter,
+  welchen eindeutig identifizierten Geräten Namen fehlen — nur Hersteller, Teilenummer,
+  Adresse, relativer Katalogpfad und fehlende Kategorien, keine Fahrgestellnummer und kein
+  Kennzeichen. Geräte mit nur angenommener Adresse werden mit Grund übersprungen. Das
+  Datenpaket des Konverters kommt danach über die normale Import-Vorschau.
 - **Status alter Fehlercodes** (TP 2.0/KWP) im Klartext nach ISO 14230:
   sporadisch / aktuell / wird geprüft, Warnlampe, Fehlerart-Nummer.
 - **Eigene Fehlertexte:** `ecu-werkbank fehlertext --code 01627 --text "…"` oder GUI
@@ -1248,6 +1254,7 @@ Herkunft gespeichert und lässt sich als Ganzes wieder entfernen.
 ./target/release/ecu-werkbank db labels                # eigene Label-Dateien übernehmen
 ./target/release/ecu-werkbank db dbc --datei vw_pq.dbc --lizenz MIT --hersteller Volkswagen
 ./target/release/ecu-werkbank db import --datei irgendwas.dbc   # Art wird erkannt (DBC, Paket, Textkatalog, Label, CSV, ODX)
+./target/release/ecu-werkbank db import --vorschau --datei nachtrag.toml   # nur prüfen und je Steuergerät vergleichen, nichts übernehmen
 ./target/release/ecu-werkbank db paket --datei meine-daten.toml   # Datenpaket (TOML/JSON)
 ./target/release/ecu-werkbank db csv --datei fehler.csv           # code;text  und/oder  did;name;einheit;faktor;offset
 ./target/release/ecu-werkbank db export --ziel beitrag.toml --lizenz CC0-1.0

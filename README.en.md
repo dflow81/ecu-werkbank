@@ -288,6 +288,12 @@ adapter via USB, Bluetooth or Wi-Fi (`-t elm327`).
   measuring value fields, UDS measured values, adaptation channels and coding descriptions the
   database knows, with source — and names units without part number/address or with an
   ambiguous assignment.
+  **📤 Export label request …** or `datenabdeckung --labelauftrag request.toml`
+  (only certain units: `--adresse 19 --adresse 46`) saves, for a separate converter, which
+  uniquely identified units are missing names — only manufacturer, part number, address,
+  relative catalogue path and missing categories, no VIN and no number plate. Units with
+  only an assumed address are skipped with a reason. The converter's data package then
+  comes in through the normal import preview.
 - **Status of old fault codes** (TP 2.0/KWP) in plain text according to ISO 14230:
   sporadic / current / being tested, warning lamp, fault type number.
 - **Your own fault texts:** `ecu-werkbank fehlertext --code 01627 --text "…"` or GUI
@@ -1220,6 +1226,7 @@ again as a whole.
 ./target/release/ecu-werkbank db labels                # take over your own label files
 ./target/release/ecu-werkbank db dbc --datei vw_pq.dbc --lizenz MIT --hersteller Volkswagen
 ./target/release/ecu-werkbank db import --datei anything.dbc    # kind is detected (DBC, package, text catalogue, label, CSV, ODX)
+./target/release/ecu-werkbank db import --vorschau --datei addition.toml   # only check and compare per control unit, take over nothing
 ./target/release/ecu-werkbank db paket --datei my-data.toml     # data package (TOML/JSON)
 ./target/release/ecu-werkbank db csv --datei faults.csv         # code;text  and/or  did;name;unit;factor;offset
 ./target/release/ecu-werkbank db export --ziel contribution.toml --lizenz CC0-1.0

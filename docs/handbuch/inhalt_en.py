@@ -426,6 +426,13 @@ p("Below that, as a separate finding, the <b>📚 Data coverage</b>: which measu
   "channels and coding descriptions the database knows for each control unit of this scan, with source. Units "
   "without part number or address and ambiguous assignments are named. In the terminal: "
   "<font face='DV-M'>-f &lt;vehicle&gt; datenabdeckung</font>.")
+p("If names are missing there, <b>📤 Export label request …</b> saves a <b>label request</b> for a separate "
+  "converter: a small TOML file with the uniquely identified control units (part number with index and confirmed "
+  "diagnostic address) and the missing categories. It contains no VIN, no registration and no notes. Units with "
+  "only an assumed TP 2.0 address or an ambiguous assignment are skipped with a reason. The data package the "
+  "converter writes then comes in through the normal import preview (chapter 12). In the terminal: "
+  "<font face='DV-M'>datenabdeckung --labelauftrag request.toml</font>, single units with "
+  "<font face='DV-M'>--adresse 19</font>.")
 p("<b>🕶 Share anonymously</b> turns the scan into a text for a forum or support: the serial part of the VIN, "
   "licence plates, notes, serial numbers, workshop data and user names in paths are replaced; part numbers, "
   "fault codes and measured values stay. The window shows beforehand what will be replaced. "
@@ -541,6 +548,13 @@ p("<b>📂 Import file…</b> takes DBC files (CAN messages), data packages (TOM
   "adaptations. Only <b>Take over</b> writes into the database. Files can also simply be dragged into the window. A "
   "template with everything a data package can contain is included: <font name='DV-M'>datenpaket-alles.toml</font>.")
 bild("datenbank-vorschau", "Preview before importing the template datenpaket-alles.toml.", 130)
+p("For data packages the preview also compares <b>per control unit</b> (part number with index and address) which "
+  "names of measuring value fields, adaptation channels and coding bits are new, change or disappear. "
+  "<b>Package</b> means: change compared with the source the import would replace. <b>Visible</b> means: what is "
+  "actually displayed afterwards — a name that disappears from the old source can stay visible from another "
+  "source. With several files, each is compared with the state after the files before it. If the database has "
+  "changed since the preview, <b>Take over</b> takes over nothing and rebuilds the preview. In the terminal: "
+  "<font face='DV-M'>db import --vorschau --datei …</font> shows the comparison and takes over nothing.")
 h2("Viewing and editing content")
 p("Choose a source, click an entry on the left, change it on the right: name, address, part number, CAN identifiers, "
   "coding identifier, fault texts, measured values, coding bits (also “needs” and “not with”), adaptation channels and "
@@ -703,6 +717,9 @@ tabelle(["Command", "What it does"], [
     ["log-export --log x.log --out x.blf", "CAN capture as BLF, ASC or PCAP"],
     ["db katalog 01234 / db teil 5K0920860F", "Search the text catalogue / knowledge about a part number "
                                              "(<font face='DV-M'>--adresse 17</font> for one address)"],
+    ["db import --vorschau --datei package.toml", "Only check an import and compare per control unit, take over nothing"],
+    ["-f &lt;vehicle&gt; datenabdeckung --labelauftrag request.toml", "Save missing names as a label request for the converter "
+                                             "(<font face='DV-M'>--adresse 19</font> for single units)"],
 ], [72, 98])
 h2("Commands that write")
 p("<b>Without</b> <font face='DV-M'>--ja</font> (yes) these commands only show a preview of what they would send:")

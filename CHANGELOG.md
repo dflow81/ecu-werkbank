@@ -4,6 +4,23 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
 ## Unveröffentlicht
 
+### Neu
+- **Import-Vorschau mit Vergleich je Steuergerät:** Die Vorschau vor dem Übernehmen zeigt jetzt je
+  Steuergerät (Teilenummer mit Index und Diagnoseadresse), welche Namen von Messwertfeldern,
+  Anpassungskanälen und Codierbits neu sind, sich ändern oder wegfallen. „Paket“ nennt die Änderung
+  gegenüber der Quelle, die der Import ersetzen würde, „sichtbar“ das, was danach tatsächlich
+  angezeigt wird (eigene Labels, bevorzugte und neueste Quelle, Rohlabels). Bei mehreren Dateien
+  wird jede mit dem Stand nach den Dateien davor verglichen. Hat sich die Datenbank seit der
+  Vorschau geändert, wird nichts übernommen und die Vorschau neu erstellt. Im Terminal:
+  `db import --vorschau --datei …` (nichts wird übernommen).
+- **Labelauftrag für den Konverter:** Historie → „📚 Datenabdeckung“ → „📤 Labelauftrag exportieren …“
+  bzw. `datenabdeckung --labelauftrag <datei> [--adresse 19 …]` speichert eine kleine TOML-Datei
+  mit den eindeutig identifizierten Steuergeräten des Scans, denen Namen fehlen. Sie enthält nur
+  Hersteller, Teilenummer, Diagnoseadresse, einen relativen Katalogpfad und die fehlenden
+  Kategorien — keine Fahrgestellnummer, kein Kennzeichen, keine Notizen. Geräte mit nur
+  angenommener TP-2.0-Adresse oder mehrdeutiger Zuordnung werden mit Grund übersprungen. Das
+  Datenpaket, das der Konverter daraus schreibt, kommt über die normale Import-Vorschau.
+
 ### Geändert
 - **Neutrale Bezeichnungen:** Texte, Handbuch und Hilfe nennen keine fremden Diagnoseprogramme mehr
   beim Namen, sondern sprechen von Auto-Scan-Protokollen, Labeldateien und Werkstattgeräten. Die

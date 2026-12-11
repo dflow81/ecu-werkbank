@@ -427,6 +427,13 @@ p("Darunter, als eigener Befund, die <b>📚 Datenabdeckung</b>: welche Messwert
   "Codierbeschreibungen die Datenbank für jedes Steuergerät dieses Scans kennt, mit Quelle. Geräte ohne "
   "Teilenummer oder Adresse und mehrdeutige Zuordnungen werden benannt. Im Terminal: "
   "<font face='DV-M'>-f &lt;Fahrzeug&gt; datenabdeckung</font>.")
+p("Fehlen dort Namen, speichert <b>📤 Labelauftrag exportieren …</b> einen <b>Labelauftrag</b> für einen separaten "
+  "Konverter: eine kleine TOML-Datei mit den eindeutig identifizierten Steuergeräten (Teilenummer mit Index und "
+  "belegte Diagnoseadresse) und den fehlenden Kategorien. Sie enthält keine Fahrgestellnummer, kein Kennzeichen "
+  "und keine Notizen. Geräte mit nur angenommener TP-2.0-Adresse oder mehrdeutiger Zuordnung werden mit Grund "
+  "übersprungen. Das Datenpaket, das der Konverter schreibt, kommt danach über die normale Import-Vorschau "
+  "(Kapitel 12). Im Terminal: <font face='DV-M'>datenabdeckung --labelauftrag auftrag.toml</font>, einzelne "
+  "Geräte mit <font face='DV-M'>--adresse 19</font>.")
 p("<b>🕶 Anonym teilen</b> macht aus dem Scan einen Text für Forum oder Support: Die laufende Nummer der "
   "Fahrgestellnummer, Kennzeichen, Notizen, Seriennummern, Werkstattdaten und Benutzernamen in Pfaden werden "
   "ersetzt; Teilenummern, Fehlercodes und Messwerte bleiben. Das Fenster zeigt vorher, was ersetzt wird. "
@@ -549,6 +556,13 @@ p("<b>📂 Datei importieren…</b> nimmt DBC-Dateien (CAN-Botschaften), Datenpa
   "ins Fenster ziehen. Eine Vorlage mit allem, was ein Datenpaket enthalten kann, liegt bei: "
   "<font name='DV-M'>datenpaket-alles.toml</font>.")
 bild("datenbank-vorschau", "Vorschau vor dem Import der Vorlage datenpaket-alles.toml.", 130)
+p("Für Datenpakete vergleicht die Vorschau außerdem <b>je Steuergerät</b> (Teilenummer mit Index und Adresse), "
+  "welche Namen von Messwertfeldern, Anpassungskanälen und Codierbits neu sind, sich ändern oder wegfallen. "
+  "<b>Paket</b> heißt: Änderung gegenüber der Quelle, die der Import ersetzen würde. <b>Sichtbar</b> heißt: was "
+  "danach tatsächlich angezeigt wird — ein Name, der aus der alten Quelle wegfällt, kann aus einer anderen Quelle "
+  "sichtbar bleiben. Bei mehreren Dateien wird jede mit dem Stand nach den Dateien davor verglichen. Hat sich die "
+  "Datenbank seit der Vorschau geändert, übernimmt <b>Übernehmen</b> nichts und erstellt die Vorschau neu. "
+  "Im Terminal: <font face='DV-M'>db import --vorschau --datei …</font> zeigt den Vergleich und übernimmt nichts.")
 h2("Inhalt ansehen und bearbeiten")
 p("Quelle wählen, links einen Eintrag anklicken, rechts ändern: Name, Adresse, Teilenummer, CAN-Kennungen, "
   "Codier-Kennung, Fehlertexte, Messwerte, Codier-Bits (auch „braucht“ und „nicht mit“), Anpassungskanäle und "
@@ -715,6 +729,9 @@ tabelle(["Befehl", "Was er tut"], [
     ["log-export --log x.log --out x.blf", "CAN-Mitschnitt als BLF, ASC oder PCAP"],
     ["db katalog 01234 / db teil 5K0920860F", "Textkatalog durchsuchen / Wissen zu einer Teilenummer "
                                                      "(<font face='DV-M'>--adresse 17</font> für eine Adresse)"],
+    ["db import --vorschau --datei paket.toml", "Import nur prüfen und je Steuergerät vergleichen, nichts übernehmen"],
+    ["-f &lt;Fahrzeug&gt; datenabdeckung --labelauftrag auftrag.toml", "Fehlende Namen als Labelauftrag für den Konverter "
+                                                     "speichern (<font face='DV-M'>--adresse 19</font> für einzelne Geräte)"],
 ], [72, 98])
 h2("Befehle, die schreiben")
 p("Diese Befehle zeigen <b>ohne</b> <font face='DV-M'>--ja</font> nur eine Vorschau dessen, was sie senden würden:")
