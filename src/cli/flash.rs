@@ -34,11 +34,15 @@ fn befunde_zeigen(b: &[vorpruefung::Befund]) {
 }
 
 /// `flash plan <datei>`: nur lesen. Die Vorprüfung fragt das Steuergerät (Kennung, Spannung)
-/// über die gewählte Verbindung, schreibt aber nie.
-pub(super) fn flash_plan_cmd(be: &Backend, datei: &Path, sicherung: bool) -> Result<()> {
-    for (name, plan, hinweise) in plaene_laden(datei)? {
+/// über die gewählte Verbindung, schreibt aber nie. `geraet`/`rx`: Ziel für Pläne ohne
+/// eigenes Steuergerät (ODX/PDX).
+pub(super) fn flash_plan_cmd(be: &Backend, datei: &Path, geraet: Option<u16>, rx: Option<u16>, sicherung: bool) -> Result<()> {
+    for (name, mut plan, hinweise) in plaene_laden(datei)? {
         if !name.is_empty() {
             println!("{}", tr!("Sitzung: {a}", a = name));
+        }
+        if let Some(g) = geraet {
+            plan.ziel_festlegen(g, rx)?;
         }
         plan_zeigen(&plan);
         for h in &hinweise {
@@ -58,10 +62,9 @@ pub(super) fn flash_cmd(be: &Backend, datei: &Path, geraet: u16, rx: Option<u16>
     if plaene.len() != 1 {
         anyhow::bail!(tr!("Die Datei enthält mehrere Sitzungen — Auswahl in der Oberfläche."));
     }
-    let (_, plan, _) = plaene.remove(0);
-    if plan.ziel.tx != geraet || rx.is_some_and(|r| r != plan.ziel.rx) {
-        anyhow::bail!(tr!("Der Plan gilt für {a} → {b}, nicht für das angegebene Gerät.", a = format!("{:#05x}", plan.ziel.tx), b = format!("{:#05x}", plan.ziel.rx)));
-    }
+    let (_, mut plan, _) = plaene.remove(0);
+    // Pläne ohne eigenes Ziel (ODX/PDX) bekommen es hier; sonst muss es passen
+    plan.ziel_festlegen(geraet, rx)?;
     plan_zeigen(&plan);
     let mut befunde = vorpruefung::pruefen(be, &plan, sicherung);
     befunde_zeigen(&befunde);

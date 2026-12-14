@@ -88,6 +88,9 @@ pub(super) struct FlashUi {
     /// Abbruchstand des Fahrzeugs (für das Steuergerät des Plans oder der Simulation)
     stand: Option<FlashPlan>,
     stand_geprueft: Option<std::time::Instant>,
+    /// Ziel für Pläne ohne eigenes Steuergerät (ODX/PDX)
+    ziel_tx: String,
+    ziel_rx: String,
     // Software auslesen
     aus_tx: String,
     aus_rx: String,
@@ -113,6 +116,8 @@ impl FlashUi {
             ergebnis: None,
             stand: None,
             stand_geprueft: None,
+            ziel_tx: String::new(),
+            ziel_rx: String::new(),
             aus_tx: format!("{:#05X}", ecu_werkbank::sim_flash::TX),
             aus_rx: format!("{:#05X}", ecu_werkbank::sim_flash::RX),
             aus_von: "0x0".into(),
@@ -337,6 +342,10 @@ impl App {
             });
         }
         let Some(plan) = self.flash.plan().cloned() else { return };
+        if plan.ziel.tx == 0 || plan.ziel.rx == 0 {
+            self.flash_ziel_eingeben(ui, laeuft);
+            return;
+        }
         ui.label(tr!("Ziel {a} → {b}, {n} Block/Blöcke, {g} Byte", a = format!("{:#05X}", plan.ziel.tx), b = format!("{:#05X}", plan.ziel.rx), n = plan.bloecke.len(), g = plan.gesamt_bytes()));
         for (i, b) in plan.bloecke.iter().enumerate() {
             ui.weak(tr!("  Block {i}: {a}–{b}", i = i + 1, a = format!("{:#010x}", b.adresse), b = format!("{:#010x}", b.ende().saturating_sub(1))));
@@ -356,6 +365,32 @@ impl App {
                 }
             }
         }
+    }
+
+    /// ODX/PDX nennt keine CAN-IDs: Steuergerät (Anfrage-/Antwort-ID) hier festlegen.
+    fn flash_ziel_eingeben(&mut self, ui: &mut egui::Ui, laeuft: bool) {
+        ui.colored_label(egui::Color32::YELLOW, tr!("Die Datei nennt kein Steuergerät — Anfrage- und Antwort-ID angeben."));
+        ui.horizontal(|ui| {
+            ui.label(tr!("Anfrage-ID"));
+            ui.add(egui::TextEdit::singleline(&mut self.flash.ziel_tx).desired_width(60.0).hint_text("0x7E0"));
+            ui.label(tr!("Antwort-ID"));
+            ui.add(egui::TextEdit::singleline(&mut self.flash.ziel_rx).desired_width(60.0).hint_text("0x7E8"));
+            if ui.add_enabled(!laeuft, egui::Button::new(tr!("Übernehmen"))).clicked() {
+                let tx = hex_u32(&self.flash.ziel_tx).and_then(|v| u16::try_from(v).ok());
+                let rx = hex_u32(&self.flash.ziel_rx).and_then(|v| u16::try_from(v).ok());
+                let gewaehlt = self.flash.gewaehlt;
+                let r = match (tx, self.flash.plaene.get_mut(gewaehlt)) {
+                    (Some(tx), Some(p)) => p.1.ziel_festlegen(tx, rx).map_err(|e| format!("{e:#}")),
+                    _ => Err(tr!("Eingabe ungültig (Zahlen, hex mit 0x).")),
+                };
+                self.flash.befunde.clear();
+                self.flash.bestaetigt.clear();
+                match r {
+                    Ok(()) => self.flash.fehler.clear(),
+                    Err(e) => self.flash.fehler = e,
+                }
+            }
+        });
     }
 
     fn flash_schritt_pruefen(&mut self, ui: &mut egui::Ui, laeuft: bool) {

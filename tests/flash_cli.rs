@@ -43,3 +43,39 @@ fn flash_am_echten_auto_gesperrt() {
     assert!(format!("{out}{err}").contains("Oberfläche"), "{out}{err}");
     let _ = std::fs::remove_dir_all(wurzel);
 }
+
+/// ODX nennt keine CAN-IDs: `--geraet`/`--rx` legen das Ziel fest, dann läuft der Plan
+/// gegen den simulierten Bootloader durch.
+#[test]
+fn flash_odx_mit_ziel_aus_der_kommandozeile() {
+    let wurzel = std::env::temp_dir().join(format!("ecuwb-flashcli-odx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&wurzel);
+    std::fs::create_dir_all(&wurzel).unwrap();
+    let programm: String = ecu_werkbank::sim_flash::TEST_PROGRAMM.iter().map(|b| format!("{b:02X} ")).collect();
+    let xml = format!(
+        r#"<?xml version="1.0"?><ODX><FLASH><ECU-MEMS><ECU-MEM><MEM><SESSIONS>
+<SESSION ID="S1"><SHORT-NAME>S1</SHORT-NAME><EXPECTED-IDENTS>
+<EXPECTED-IDENT><SHORT-NAME>Teilenummer</SHORT-NAME><IDENT-VALUES><IDENT-VALUE>5Q0000000T</IDENT-VALUE></IDENT-VALUES></EXPECTED-IDENT>
+<EXPECTED-IDENT><SHORT-NAME>Hardware</SHORT-NAME><IDENT-VALUES><IDENT-VALUE>H01</IDENT-VALUE></IDENT-VALUES></EXPECTED-IDENT>
+<EXPECTED-IDENT><SHORT-NAME>Software</SHORT-NAME><IDENT-VALUES><IDENT-VALUE>0001</IDENT-VALUE></IDENT-VALUES></EXPECTED-IDENT>
+</EXPECTED-IDENTS><OWN-IDENTS><OWN-IDENT><IDENT-VALUES><IDENT-VALUE>0002</IDENT-VALUE></IDENT-VALUES></OWN-IDENT></OWN-IDENTS>
+<DATABLOCK-REFS><DATABLOCK-REF ID-REF="DB1"/></DATABLOCK-REFS>
+<SECURITYS><SECURITY><SECURITY-METHOD TYPE="SA2">{programm}</SECURITY-METHOD></SECURITY></SECURITYS></SESSION>
+</SESSIONS><DATABLOCKS><DATABLOCK ID="DB1"><SHORT-NAME>DB1</SHORT-NAME><FLASHDATA-REF ID-REF="FD1"/><SEGMENTS>
+<SEGMENT><SHORT-NAME>s1</SHORT-NAME><SOURCE-START-ADDRESS>0x1000</SOURCE-START-ADDRESS><UNCOMPRESSED-SIZE>4</UNCOMPRESSED-SIZE></SEGMENT>
+</SEGMENTS></DATABLOCK>
+<FLASHDATA ID="FD1"><SHORT-NAME>fd</SHORT-NAME><DATAFORMAT SELECTION="BINARY"/><INTERN-FLASHDATA><DATA>A1B2C3D4</DATA></INTERN-FLASHDATA></FLASHDATA>
+</DATABLOCKS></MEM></ECU-MEM></ECU-MEMS></FLASH></ODX>"#
+    );
+    let odx = wurzel.join("neu.odx");
+    std::fs::write(&odx, xml).unwrap();
+    let daten = wurzel.join("daten");
+    // ohne --rx: Ziel unvollständig, nichts gesendet
+    let (ok, out, err) = cli(&daten, &["-t", "demo", "flash", odx.to_str().unwrap(), "--geraet", "0x7E5", "--sicherung", "--bestaetigen"]);
+    assert!(!ok, "{out}{err}");
+    assert!(format!("{out}{err}").contains("--rx"), "{out}{err}");
+    let (ok, out, err) = cli(&daten, &["-t", "demo", "flash", odx.to_str().unwrap(), "--geraet", "0x7E5", "--rx", "0x7ED", "--sicherung", "--bestaetigen"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("nachher: 0002"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(wurzel);
+}

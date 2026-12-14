@@ -52,6 +52,9 @@ fn lesen(uds: &Uds, did: u16) -> Option<String> {
 
 fn steuergeraet(be: &Backend, plan: &FlashPlan) -> Befund {
     let z = &plan.ziel;
+    if z.tx == 0 || z.rx == 0 {
+        return befund(Punkt::Steuergeraet, false, tr!("Kein Steuergerät festgelegt (Anfrage-/Antwort-ID fehlen)."), false);
+    }
     let tp = match be.open(z.tx, z.rx) {
         Ok(t) => t,
         Err(e) => return befund(Punkt::Steuergeraet, false, tr!("Steuergerät nicht erreichbar: {e}", e = e), false),

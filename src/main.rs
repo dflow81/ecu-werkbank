@@ -128,6 +128,12 @@ enum FlashAktion {
     Plan {
         /// Flash-Datei (BIN/HEX/S19 mit .flash.toml, ODX, PDX)
         datei: PathBuf,
+        /// Anfrage-ID des Steuergeräts (Pflicht bei ODX/PDX, die keine CAN-IDs nennen)
+        #[arg(long, value_parser = parse_hex)]
+        geraet: Option<u16>,
+        /// Antwort-ID (Pflicht, wenn die Datei kein Steuergerät nennt)
+        #[arg(long, value_parser = parse_hex)]
+        rx: Option<u16>,
         /// Sicherung des Steuergeräts liegt vor
         #[arg(long)]
         sicherung: bool,
@@ -138,10 +144,10 @@ enum FlashAktion {
 struct FlashLauf {
     /// Flash-Datei
     datei: Option<PathBuf>,
-    /// Anfrage-ID des Steuergeräts (muss zum Plan passen)
+    /// Anfrage-ID des Steuergeräts (muss zum Plan passen; bei ODX/PDX legt sie das Ziel fest)
     #[arg(long, value_parser = parse_hex)]
     geraet: Option<u16>,
-    /// Antwort-ID (Standard: aus dem Plan)
+    /// Antwort-ID (Standard: aus dem Plan; Pflicht bei ODX/PDX)
     #[arg(long, value_parser = parse_hex)]
     rx: Option<u16>,
     /// Sicherung des Steuergeräts liegt vor
@@ -2030,7 +2036,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Plugin { aktion } => plugin_cmd(aktion, &be, db),
-        Command::Flash { aktion: Some(FlashAktion::Plan { datei, sicherung }), .. } => flash_plan_cmd(&be, &datei, sicherung),
+        Command::Flash { aktion: Some(FlashAktion::Plan { datei, geraet, rx, sicherung }), .. } => flash_plan_cmd(&be, &datei, geraet, rx, sicherung),
         Command::Flash { aktion: None, lauf } => {
             let datei = lauf.datei.context(tr!("Bitte die Flash-Datei angeben."))?;
             let geraet = lauf.geraet.context(tr!("Bitte das Steuergerät mit --geraet angeben."))?;

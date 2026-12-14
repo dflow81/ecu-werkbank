@@ -83,8 +83,10 @@ pub enum Freischaltung {
     Verfahren { stufe: u8, art: VerfahrenArt, daten: Vec<u8> },
 }
 
-/// Routinen-IDs (UDS 0x31) für die einzelnen Schritte.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Routinen-IDs (UDS 0x31) für die einzelnen Schritte. Standard (auch für ODX-Pläne und
+/// Beschreibungen ohne `[routinen]`): Löschen 0xFF00 und Abhängigkeiten 0xFF01 nach ISO 14229,
+/// Speicher prüfen 0x0202 (gängige VW-Praxis; Annahme, siehe „Bekannte Grenzen“).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Routinen {
     pub vorbedingungen: Option<u16>,
@@ -92,6 +94,12 @@ pub struct Routinen {
     pub pruefen: Option<u16>,
     pub abhaengigkeiten: Option<u16>,
     pub fingerprint: Option<u16>,
+}
+
+impl Default for Routinen {
+    fn default() -> Self {
+        Self { vorbedingungen: None, loeschen: 0xFF00, pruefen: Some(0x0202), abhaengigkeiten: Some(0xFF01), fingerprint: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,8 +173,35 @@ impl FlashPlan {
         m
     }
 
-    /// Ob der Plan so geschrieben werden darf (Daten in Ordnung, Freischaltverfahren bekannt).
+    /// Zielgerät festlegen. Ein Plan ohne eigenes Ziel (ODX/PDX: die Datei nennt keine
+    /// CAN-IDs, `tx`/`rx` = 0) bekommt `tx`/`rx` hier gesetzt — beide Pflicht, nie geraten.
+    /// Ein Plan mit Ziel wird nur bestätigt: abweichende Angaben sind ein Fehler.
+    pub fn ziel_festlegen(&mut self, tx: u16, rx: Option<u16>) -> Result<()> {
+        if self.ziel.tx == 0 && self.ziel.rx == 0 {
+            let Some(rx) = rx.filter(|r| *r != 0) else {
+                bail!("{}", tr!("Die Datei nennt kein Steuergerät — bitte Anfrage- und Antwort-ID angeben (--geraet, --rx)."));
+            };
+            if tx == 0 {
+                bail!("{}", tr!("Anfrage-ID 0 ist kein Steuergerät."));
+            }
+            self.ziel.tx = tx;
+            self.ziel.rx = rx;
+            return Ok(());
+        }
+        if self.ziel.tx != tx || rx.is_some_and(|r| r != self.ziel.rx) {
+            bail!(
+                "{}",
+                tr!("Der Plan gilt für {a} → {b}, nicht für das angegebene Gerät.", a = format!("{:#05x}", self.ziel.tx), b = format!("{:#05x}", self.ziel.rx))
+            );
+        }
+        Ok(())
+    }
+
+    /// Ob der Plan so geschrieben werden darf (Ziel bekannt, Daten in Ordnung, Freischaltverfahren bekannt).
     pub fn ausfuehrbar(&self) -> Result<()> {
+        if self.ziel.tx == 0 || self.ziel.rx == 0 {
+            bail!("{}", tr!("Kein Steuergerät festgelegt (Anfrage-/Antwort-ID fehlen) — der Plan kann nicht ausgeführt werden."));
+        }
         if self.freischaltung == Freischaltung::Unbekannt {
             bail!("{}", tr!("Das Freischaltverfahren der Datei ist unbekannt — der Plan kann nicht ausgeführt werden."));
         }
@@ -175,5 +210,56 @@ impl FlashPlan {
             bail!("{}", m.join(" "));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(tx: u16, rx: u16) -> FlashPlan {
+        FlashPlan {
+            ziel: Ziel { tx, rx, ..Default::default() },
+            bloecke: vec![Block { adresse: 0x1000, daten: vec![1, 2, 3], format: 0, loeschen: None, pruefsumme: None }],
+            freischaltung: Freischaltung::Keine,
+            routinen: Routinen::default(),
+            herkunft: Herkunft { datei: PathBuf::new(), format: DateiFormat::Odx, sha256: String::new(), quelle: Quelle::Hersteller },
+        }
+    }
+
+    #[test]
+    fn ohne_ziel_nicht_ausfuehrbar() {
+        assert!(plan(0, 0).ausfuehrbar().is_err(), "Adresse 0 nie ansprechen");
+        assert!(plan(0x7E5, 0).ausfuehrbar().is_err());
+        assert!(plan(0, 0x7ED).ausfuehrbar().is_err());
+        assert!(plan(0x7E5, 0x7ED).ausfuehrbar().is_ok());
+    }
+
+    #[test]
+    fn ziel_festlegen_nur_wenn_offen() {
+        let mut p = plan(0, 0);
+        assert!(p.ziel_festlegen(0x7E5, None).is_err(), "ohne Antwort-ID nicht raten");
+        assert!(p.ziel_festlegen(0, Some(0x7ED)).is_err());
+        p.ziel_festlegen(0x7E5, Some(0x7ED)).unwrap();
+        assert_eq!((p.ziel.tx, p.ziel.rx), (0x7E5, 0x7ED));
+        assert!(p.ausfuehrbar().is_ok());
+        // Plan mit eigenem Ziel: nur bestätigen, nie umbiegen
+        let mut q = plan(0x7E5, 0x7ED);
+        q.ziel_festlegen(0x7E5, None).unwrap();
+        q.ziel_festlegen(0x7E5, Some(0x7ED)).unwrap();
+        assert!(q.ziel_festlegen(0x7E0, None).is_err());
+        assert!(q.ziel_festlegen(0x7E5, Some(0x7E8)).is_err());
+        assert_eq!((q.ziel.tx, q.ziel.rx), (0x7E5, 0x7ED));
+    }
+
+    #[test]
+    fn standard_routinen_nach_iso() {
+        let r = Routinen::default();
+        assert_eq!(r.loeschen, 0xFF00);
+        assert_eq!(r.abhaengigkeiten, Some(0xFF01));
+        assert_eq!(r.pruefen, Some(0x0202), "Prüfsumme am Gerät gehört zu jedem Lauf");
+        // Beschreibung mit nur einem Feld: der Rest bleibt beim Standard
+        let t: Routinen = toml::from_str("fingerprint = 0xF15A").unwrap();
+        assert_eq!((t.loeschen, t.pruefen, t.abhaengigkeiten, t.fingerprint), (0xFF00, Some(0x0202), Some(0xFF01), Some(0xF15A)));
     }
 }

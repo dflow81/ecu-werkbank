@@ -258,7 +258,7 @@ mod tests {
 
     fn plan(bloecke: Vec<Block>) -> FlashPlan {
         FlashPlan {
-            ziel: Ziel::default(),
+            ziel: Ziel { tx: 0x7E5, rx: 0x7ED, ..Default::default() },
             bloecke,
             freischaltung: Freischaltung::Keine,
             routinen: Routinen::default(),

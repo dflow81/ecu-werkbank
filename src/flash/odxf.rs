@@ -422,6 +422,13 @@ mod tests {
         assert_eq!(plan.ziel.software_vorher, vec!["0001", "0002"]);
         assert_eq!(plan.ziel.software_neu.as_deref(), Some("0003"));
         assert_eq!(plan.freischaltung, Freischaltung::Keine);
+        // ODX nennt keine CAN-IDs: ohne festgelegtes Steuergerät nie ausführbar
+        assert_eq!((plan.ziel.tx, plan.ziel.rx), (0, 0));
+        assert!(plan.ausfuehrbar().is_err());
+        assert_eq!(plan.routinen, Routinen::default(), "ODX ohne eigene Routinen: ISO-Standard");
+        assert_eq!(plan.routinen.loeschen, 0xFF00);
+        let mut plan = plan.clone();
+        plan.ziel_festlegen(0x7E5, Some(0x7ED)).unwrap();
         assert!(plan.ausfuehrbar().is_ok());
     }
 
@@ -467,6 +474,8 @@ mod tests {
         let p = tmp("e.odx", odx(&sess, &db, "").as_bytes());
         let plan = sessions(&p).unwrap().remove(0).plan;
         assert_eq!(plan.freischaltung, Freischaltung::Verfahren { stufe: 0x11, art: VerfahrenArt::Sa2, daten: vec![0x81, 0x02, 0xAB] });
+        let mut plan = plan;
+        plan.ziel_festlegen(0x7E5, Some(0x7ED)).unwrap();
         assert!(plan.ausfuehrbar().is_ok());
     }
 
@@ -495,5 +504,42 @@ mod tests {
         assert_eq!(s[0].plan.bloecke[0].adresse, 0x1000);
         assert_eq!(s[1].plan.bloecke[0].adresse, 0x3000);
         assert_eq!(s[1].plan.bloecke[0].daten, vec![0x0A, 0x0B]);
+    }
+
+    /// ODX-Plan mit zwei Blöcken (je eigener Löschbereich) und SA2 aus der Datei: Ziel wie in
+    /// der Kommandozeile festlegen, dann gegen den simulierten Bootloader ganz durchflashen.
+    #[test]
+    fn odx_plan_gegen_bootloader_durch() {
+        use crate::sim_flash;
+        let _a = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _b = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-odx-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        sim_flash::zuruecksetzen();
+        let _w = crate::rechte::sitzung::test_sitzung("F", crate::rechte::Stufe::Flashen);
+        crate::rechte::fahrzeug_setzen(Some("ODXFZ".into()));
+
+        let programm: String = sim_flash::TEST_PROGRAMM.iter().map(|b| format!("{b:02X} ")).collect();
+        let sess = SESSION.replace("5Q0906259", "5Q0000000T").replace("<IDENT-VALUE>0003</IDENT-VALUE>", "<IDENT-VALUE>0002</IDENT-VALUE>").replace(
+            "</SESSION>",
+            &format!(r#"<SECURITYS><SECURITY><SECURITY-METHOD TYPE="SA2">{programm}</SECURITY-METHOD></SECURITY></SECURITYS></SESSION>"#),
+        );
+        let db = datablock("DB1", "BINARY", &intern("0102030405060708"), &format!("{}{}", segment("0x1000", 4, None), segment("0x2000", 4, None)));
+        let p = tmp("e2e.odx", odx(&sess, &db, "").as_bytes());
+        let mut plan = sessions(&p).unwrap().remove(0).plan;
+        assert!(plan.ausfuehrbar().is_err(), "ohne Ziel nicht ausführbar");
+        // wie `flash <datei> --geraet 0x7E5 --rx 0x7ED`
+        plan.ziel_festlegen(sim_flash::TX, Some(sim_flash::RX)).unwrap();
+        let befunde = crate::flash::vorpruefung::pruefen(&crate::transport::Backend::Demo, &plan, true);
+        let sg = befunde.iter().find(|b| b.punkt == crate::flash::vorpruefung::Punkt::Steuergeraet).unwrap();
+        assert!(sg.ok, "{sg:?}");
+        sim_flash::setze_neue_software("0002");
+        let a = crate::flash::flashen(&crate::transport::Backend::Demo, &plan, None, |_| {}).unwrap();
+        assert_eq!(a.software_nachher, vec!["0002".to_string()]);
+        let z = sim_flash::zustand();
+        assert!(!z.im_bootloader);
+        assert_eq!(z.software, "0002");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
