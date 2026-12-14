@@ -7,6 +7,8 @@
 //! außen (z. B. aus einem Profil) — hier sind keine Geräte- oder
 //! Marken-spezifischen Werte eingebaut.
 
+use anyhow::{bail, Result};
+
 /// Ein Prüfsummen-Algorithmus mit seinen Parametern.
 ///
 /// CRC16/CRC32 folgen dem gängigen parametrisierten CRC-Modell: `poly` ist
@@ -115,6 +117,131 @@ fn crc_generisch(
     (register ^ xorout) & maske
 }
 
+/// Beschreibung einer Prüfsumme in einer Datei: welche Bereiche eingehen,
+/// mit welchem Algorithmus, und wo das Ergebnis in welcher Breite/Byte-
+/// Reihenfolge abgelegt ist.
+///
+/// `bereiche`: Liste von (von, bis) mit ausschließlichem Ende (gleiche
+/// Konvention wie `Block::ende()`/`loeschen` in `src/flash/plan.rs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profil {
+    pub name: String,
+    pub bereiche: Vec<(u32, u32)>,
+    pub algorithmus: Algorithmus,
+    pub summe_bei: u32,
+    pub breite: u8,
+    pub big_endian: bool,
+}
+
+/// Ergebnis einer Prüfsummen-Kontrolle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Befund {
+    pub ok: bool,
+    pub erwartet: u64,
+    pub gefunden: u64,
+}
+
+/// Erste Adresse hinter dem Prüfsummen-Feld (bei `summe_bei`, `breite` Bit breit).
+fn summenfeld_ende(p: &Profil) -> u64 {
+    p.summe_bei as u64 + (p.breite as u64 / 8)
+}
+
+/// Sammelt die Bytes aller `bereiche` in Reihenfolge, lässt dabei aber die
+/// Bytes des Summenfelds selbst aus — auch wenn ein `bereiche`-Eintrag sie
+/// überlappt. Konvention: Die Prüfsumme ist nie Teil ihrer eigenen Eingabe.
+fn gesammelte_bytes(bild: &[u8], p: &Profil) -> Result<Vec<u8>> {
+    let summe_von = p.summe_bei as u64;
+    let summe_bis = summenfeld_ende(p);
+    let mut ausgabe = Vec::new();
+    for &(von, bis) in &p.bereiche {
+        if bis < von {
+            bail!("Prüfsumme-Bereich 0x{von:X}..0x{bis:X} ist ungültig (Ende vor Anfang).");
+        }
+        if bis as usize > bild.len() {
+            bail!(
+                "Prüfsumme-Bereich 0x{von:X}..0x{bis:X} liegt außerhalb der Datei (Länge 0x{len:X}).",
+                len = bild.len()
+            );
+        }
+        for i in (von as u64)..(bis as u64) {
+            if i >= summe_von && i < summe_bis {
+                // Summenbytes sind nie Teil ihrer eigenen Berechnung.
+                continue;
+            }
+            ausgabe.push(bild[i as usize]);
+        }
+    }
+    Ok(ausgabe)
+}
+
+/// Liest den gespeicherten Prüfsummen-Wert bei `summe_bei` (`breite` Bit,
+/// Byte-Reihenfolge nach `big_endian`).
+fn lese_wert(bild: &[u8], p: &Profil) -> Result<u64> {
+    let von = p.summe_bei as usize;
+    let anzahl = p.breite as usize / 8;
+    let bis = von + anzahl;
+    if bis > bild.len() {
+        bail!(
+            "Prüfsumme-Feld bei 0x{von:X} ({breite} Bit) liegt außerhalb der Datei (Länge 0x{len:X}).",
+            breite = p.breite,
+            len = bild.len()
+        );
+    }
+    let bytes = &bild[von..bis];
+    let mut wert = 0u64;
+    if p.big_endian {
+        for &b in bytes {
+            wert = (wert << 8) | b as u64;
+        }
+    } else {
+        for &b in bytes.iter().rev() {
+            wert = (wert << 8) | b as u64;
+        }
+    }
+    Ok(wert)
+}
+
+/// Schreibt `wert` an `summe_bei` (`breite` Bit, Byte-Reihenfolge nach `big_endian`).
+fn schreibe_wert(bild: &mut [u8], p: &Profil, wert: u64) -> Result<()> {
+    let von = p.summe_bei as usize;
+    let anzahl = p.breite as usize / 8;
+    let bis = von + anzahl;
+    if bis > bild.len() {
+        bail!(
+            "Prüfsumme-Feld bei 0x{von:X} ({breite} Bit) liegt außerhalb der Datei (Länge 0x{len:X}).",
+            breite = p.breite,
+            len = bild.len()
+        );
+    }
+    for k in 0..anzahl {
+        let shift = if p.big_endian { 8 * (anzahl - 1 - k) } else { 8 * k };
+        bild[von + k] = ((wert >> shift) & 0xFF) as u8;
+    }
+    Ok(())
+}
+
+/// Prüft die Prüfsumme in `bild` nach `p`: liest den gespeicherten Wert und
+/// vergleicht ihn mit dem über die eingeschlossenen Bytes berechneten.
+pub fn pruefen(bild: &[u8], p: &Profil) -> Result<Befund> {
+    let eingabe = gesammelte_bytes(bild, p)?;
+    let erwartet = berechnen(&p.algorithmus, &eingabe);
+    let gefunden = lese_wert(bild, p)?;
+    Ok(Befund { ok: erwartet == gefunden, erwartet, gefunden })
+}
+
+/// Korrigiert die Prüfsumme in `bild` nach `p`, falls sie falsch ist.
+/// Gibt zurück, ob etwas geändert wurde.
+pub fn korrigieren(bild: &mut [u8], p: &Profil) -> Result<bool> {
+    let eingabe = gesammelte_bytes(bild, p)?;
+    let erwartet = berechnen(&p.algorithmus, &eingabe);
+    let gefunden = lese_wert(bild, p)?;
+    if erwartet == gefunden {
+        return Ok(false);
+    }
+    schreibe_wert(bild, p, erwartet)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +291,108 @@ mod tests {
         assert_eq!(berechnen(&additiv16b, &bytes_ueberlauf), 0x200);
 
         assert_eq!(berechnen(&Algorithmus::Xor, &bytes), 0x04);
+    }
+
+    /// Einfaches Profil: XOR über [0,4), Summe als 1 Byte bei Index 4.
+    fn xor_profil(bereiche: Vec<(u32, u32)>, summe_bei: u32) -> Profil {
+        Profil {
+            name: "test".to_string(),
+            bereiche,
+            algorithmus: Algorithmus::Xor,
+            summe_bei,
+            breite: 8,
+            big_endian: false,
+        }
+    }
+
+    #[test]
+    fn pruefen_erkennt_falsche_summe() {
+        // XOR über [0x01,0x02,0x03,0x04] = 0x04, aber gespeichert ist 0x00.
+        let bild = vec![0x01u8, 0x02, 0x03, 0x04, 0x00];
+        let p = xor_profil(vec![(0, 4)], 4);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert!(!befund.ok);
+        assert_eq!(befund.erwartet, 0x04);
+        assert_eq!(befund.gefunden, 0x00);
+    }
+
+    #[test]
+    fn pruefen_erkennt_richtige_summe() {
+        let bild = vec![0x01u8, 0x02, 0x03, 0x04, 0x04];
+        let p = xor_profil(vec![(0, 4)], 4);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert!(befund.ok);
+        assert_eq!(befund.erwartet, 0x04);
+        assert_eq!(befund.gefunden, 0x04);
+    }
+
+    #[test]
+    fn korrigieren_schreibt_richtige_summe_und_meldet_aenderung() {
+        let mut bild = vec![0x01u8, 0x02, 0x03, 0x04, 0x00];
+        let p = xor_profil(vec![(0, 4)], 4);
+
+        let geaendert = korrigieren(&mut bild, &p).expect("korrigieren darf hier nicht scheitern");
+        assert!(geaendert);
+        assert_eq!(bild, vec![0x01, 0x02, 0x03, 0x04, 0x04]);
+    }
+
+    #[test]
+    fn korrigieren_auf_bereits_korrekter_datei_aendert_nichts() {
+        let mut bild = vec![0x01u8, 0x02, 0x03, 0x04, 0x04];
+        let p = xor_profil(vec![(0, 4)], 4);
+
+        let geaendert = korrigieren(&mut bild, &p).expect("korrigieren darf hier nicht scheitern");
+        assert!(!geaendert);
+        assert_eq!(bild, vec![0x01, 0x02, 0x03, 0x04, 0x04]);
+    }
+
+    #[test]
+    fn bereich_ausserhalb_der_datei_gibt_fehler() {
+        let bild = vec![0x01u8, 0x02, 0x03]; // Länge 3
+        let p = xor_profil(vec![(0, 5)], 3); // Bereich endet bei 5, Datei nur 3 Bytes lang
+
+        assert!(pruefen(&bild, &p).is_err());
+
+        let mut bild_mut = bild.clone();
+        assert!(korrigieren(&mut bild_mut, &p).is_err());
+    }
+
+    #[test]
+    fn mehrere_bereiche_mit_luecke_fliessen_beide_ein() {
+        // Bereiche [0,2) und [5,8) fließen ein, die Lücke [2,5) (mit
+        // abweichenden Werten 0xFF) wird übersprungen.
+        // XOR über 0x01,0x02 (aus [0,2)) und 0x06,0x07,0x08 (aus [5,8)):
+        // 0x01^0x02^0x06^0x07^0x08 = 0x0A
+        let bild = vec![0x01u8, 0x02, 0xFF, 0xFF, 0xFF, 0x06, 0x07, 0x08, 0x0A];
+        let p = xor_profil(vec![(0, 2), (5, 8)], 8);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert_eq!(befund.erwartet, 0x0A);
+        assert!(befund.ok);
+    }
+
+    #[test]
+    fn ueberlappender_bereich_schliesst_eigene_summenbytes_aus() {
+        // Additiv über [0,6), Summenfeld (1 Byte) liegt bei Index 3 und wird
+        // vom Bereich [0,6) mit überlappt. Die Summenbytes selbst dürfen
+        // nicht in die Berechnung eingehen.
+        // Eingeschlossen: 0x01,0x02,0x03,0x05,0x06 = Summe 0x11 (17).
+        let bild = vec![0x01u8, 0x02, 0x03, 0x11, 0x05, 0x06];
+        let p = Profil {
+            name: "test".to_string(),
+            bereiche: vec![(0, 6)],
+            algorithmus: Algorithmus::Additiv { breite: 8 },
+            summe_bei: 3,
+            breite: 8,
+            big_endian: false,
+        };
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        // Würde die Implementierung das Summenbyte selbst mit einspeisen,
+        // ergäbe sich 0x11 + 0x11 = 0x22 statt 0x11 — und ok wäre falsch.
+        assert_eq!(befund.erwartet, 0x11);
+        assert!(befund.ok);
     }
 }
