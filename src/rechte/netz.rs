@@ -97,7 +97,8 @@ fn erlaubt(aktion: Aktion, p: Protokoll, req: &[u8], login: bool) -> bool {
     if flash {
         // RequestUpload (0x35) samt Datenabruf (0x36) und Ende (0x37) liest nur: Auslesen
         // darf es, wenn das Gerät 0x23 ablehnt. Schreiben (0x34) bleibt beim Flashen.
-        let upload = p == Protokoll::Uds && matches!(sid, 0x35..=0x37);
+        // 0x36 nur ohne Nutzlast (`[0x36, Zähler]`, Abruf): mit Datenbytes wäre es Schreiben.
+        let upload = p == Protokoll::Uds && (sid == 0x35 || (sid == 0x36 && req.len() == 2) || (sid == 0x37 && req.len() == 1));
         return aktion == Flashen || (upload && aktion == SpeicherLesen);
     }
     match p {
@@ -270,6 +271,18 @@ mod tests {
         let _f = Freigabe::test(Aktion::Flashen);
         for r in alle {
             assert!(netz_pruefen(Protokoll::Uds, r, None).is_ok(), "Flashen: {r:02X?}");
+        }
+    }
+
+    #[test]
+    fn speicher_lesen_darf_nur_upload_lesen() {
+        verbindung_merken(false);
+        let _f = Freigabe::test(Aktion::SpeicherLesen);
+        for r in [&[0x35, 0x00, 0x44, 0, 0, 0x20, 0, 0, 0, 0, 0x40][..], &[0x36, 1], &[0x37]] {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_ok(), "Upload-Lesepfad: {r:02X?}");
+        }
+        for r in [&[0x34, 0x00, 0x44][..], &[0x36, 1, 0xAA], &[0x36, 1, 0xAA, 0xBB], &[0x10, 0x02], &[0x3D, 0x14], &[0x28, 0x03, 0x01]] {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_err(), "SpeicherLesen: {r:02X?}");
         }
     }
 
