@@ -2,7 +2,7 @@
 //! Gegenstelle für die Flash-Funktion: Sitzungen, Freischaltung per SA2, Löschen,
 //! Download, Prüfsumme. Fehlerbilder kommen aus `flash=` (siehe `Fehler`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 /// Test-Freischaltprogramm: rotieren, addieren, XOR. Selbst geschriebenes Gerüst für die
@@ -73,7 +73,12 @@ struct Sim {
     entsperrt: bool,
     seed: Option<u32>,
     seed_zaehler: u32,
-    daten: Vec<u8>,
+    /// Programmspeicher: Adresse → Byte (gelöscht = nicht vorhanden)
+    speicher: BTreeMap<u32, u8>,
+    /// Nächste Schreibadresse des laufenden Downloads
+    schreib_pos: u32,
+    /// Bereich des zuletzt übertragenen Blocks (Start, Länge) — für die Prüfsummen-Routine
+    letzter_block: (u32, u32),
     bloecke: usize,
     zaehler: u8,
     download: bool,
@@ -97,7 +102,9 @@ impl Sim {
             entsperrt: false,
             seed: None,
             seed_zaehler: 0,
-            daten: Vec::new(),
+            speicher: BTreeMap::new(),
+            schreib_pos: 0,
+            letzter_block: (0, 0),
             bloecke: 0,
             zaehler: 1,
             download: false,
@@ -140,7 +147,9 @@ pub fn setze_neue_software(s: &str) {
     zelle().lock().unwrap().neue_software = s.to_string();
 }
 
-/// Prüfsumme, die die Routine 0x0202 erwartet (CRC32 aus dem Plan). Ohne Angabe gilt jede.
+/// Nur gezielte Tests: Prüfsumme, die die Routine 0x0202 für den zuletzt übertragenen Block
+/// zusätzlich verlangt. Unabhängig davon vergleicht die Routine immer die mitgeschickte
+/// Prüfsumme mit den tatsächlich empfangenen Bytes.
 pub fn setze_erwartete_crc(c: Option<u32>) {
     zelle().lock().unwrap().erwartete_crc = c;
 }
@@ -150,7 +159,7 @@ pub fn zustand() -> SimFlashZustand {
     SimFlashZustand {
         sitzung: s.sitzung,
         entsperrt: s.entsperrt,
-        speicher_crc: crate::zip::crc32(&s.daten),
+        speicher_crc: crate::zip::crc32(&s.speicher.values().copied().collect::<Vec<u8>>()),
         software: s.software.clone(),
         im_bootloader: s.im_bootloader,
         bloecke_empfangen: s.bloecke,
@@ -190,7 +199,18 @@ pub fn antwort(req: &[u8]) -> Vec<u8> {
     r
 }
 
+/// Big-Endian-Zahl aus bis zu 4 Bytes.
+fn zahl(b: &[u8]) -> u32 {
+    b.iter().fold(0u32, |a, x| (a << 8) | u32::from(*x))
+}
+
 impl Sim {
+    /// Bytes des zuletzt übertragenen Blocks (aus dem Speicher, wie das Gerät sie hat).
+    fn letzter_block_daten(&self) -> Vec<u8> {
+        let (von, n) = self.letzter_block;
+        (0..n).map(|i| self.speicher.get(&(von.wrapping_add(i))).copied().unwrap_or(0xFF)).collect()
+    }
+
     fn schreibbar(&self, sid: u8) -> Option<Vec<u8>> {
         if self.sitzung != 2 {
             return Some(neg(sid, 0x7F));
@@ -246,9 +266,22 @@ impl Sim {
                 if let Some(n) = self.schreibbar(sid) {
                     return n;
                 }
+                // Adress-/Längenformat: oberes Halbbyte Länge, unteres Adresse (in Bytes)
+                let alfi = req.get(2).copied().unwrap_or(0x44);
+                let (na, nl) = (usize::from(alfi & 0x0F), usize::from(alfi >> 4));
+                let (adr, laenge) = match (req.get(3..3 + na), req.get(3 + na..3 + na + nl)) {
+                    (Some(a), Some(l)) if na <= 4 && nl <= 4 => (zahl(a), zahl(l)),
+                    _ => (0, 0),
+                };
+                // Ungelöschter Flash lässt sich nicht beschreiben
+                if laenge > 0 && self.speicher.range(adr..adr.saturating_add(laenge)).next().is_some() {
+                    return neg(sid, 0x70);
+                }
                 self.download = true;
                 self.zaehler = 1;
                 self.geprueft_ok = false;
+                self.schreib_pos = adr;
+                self.letzter_block = (adr, 0);
                 vec![0x74, 0x20, 0x04, 0x02]
             }
             0x35 => {
@@ -280,7 +313,11 @@ impl Sim {
                 if !self.download || z != self.zaehler {
                     return neg(sid, 0x73);
                 }
-                self.daten.extend_from_slice(&req[2..]);
+                for b in &req[2..] {
+                    self.speicher.insert(self.schreib_pos, *b);
+                    self.schreib_pos = self.schreib_pos.wrapping_add(1);
+                }
+                self.letzter_block.1 += (req.len() - 2) as u32;
                 self.bloecke += 1;
                 self.zaehler = self.zaehler.wrapping_add(1);
                 vec![0x76, z]
@@ -351,7 +388,17 @@ impl Sim {
                 if let Some(n) = self.schreibbar(0x31) {
                     return n;
                 }
-                self.daten.clear();
+                // Mit Bereich (Adresse, Länge, je 4 Byte) nur diesen löschen, sonst alles
+                match (req.get(4..8), req.get(8..12)) {
+                    (Some(a), Some(l)) => {
+                        let (von, n) = (zahl(a), zahl(l));
+                        let weg: Vec<u32> = self.speicher.range(von..von.saturating_add(n)).map(|(k, _)| *k).collect();
+                        for k in weg {
+                            self.speicher.remove(&k);
+                        }
+                    }
+                    _ => self.speicher.clear(),
+                }
                 self.bloecke = 0;
                 if self.fehler.pending {
                     self.nachgereicht = VecDeque::from([neg(0x31, 0x78), neg(0x31, 0x78), kopf]);
@@ -363,8 +410,10 @@ impl Sim {
                 if self.sitzung != 2 {
                     return neg(0x31, 0x7F);
                 }
-                let crc = crate::zip::crc32(&self.daten);
-                let ok = !self.fehler.crc && self.erwartete_crc.is_none_or(|e| e == crc);
+                // Mitgeschickte Prüfsumme (CRC32, 4 Byte) gegen die empfangenen Bytes des Blocks
+                let crc = crate::zip::crc32(&self.letzter_block_daten());
+                let gesendet = req.get(4..8).map(zahl);
+                let ok = !self.fehler.crc && gesendet.is_none_or(|g| g == crc) && self.erwartete_crc.is_none_or(|e| e == crc);
                 self.geprueft_ok = ok;
                 if self.fehler.ohnestatus {
                     return kopf;
@@ -479,5 +528,27 @@ mod tests {
         let _ = antwort(&[0x31, 0x01, 0xFF, 0x00]);
         zuruecksetzen();
         assert_eq!(nachgereicht(), None);
+    }
+
+    #[test]
+    fn loeschbereich_und_pruefsumme_der_empfangenen_bytes() {
+        frisch();
+        entsperren();
+        let crc = |d: &[u8]| crate::zip::crc32(d).to_be_bytes().to_vec();
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00]), vec![0x71, 0x01, 0xFF, 0x00]);
+        assert_eq!(antwort(&[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 0, 4])[0], 0x74);
+        assert_eq!(antwort(&[0x36, 0x01, 1, 2, 3, 4]), vec![0x76, 0x01]);
+        assert_eq!(antwort(&[0x37]), vec![0x77]);
+        // Routine vergleicht die mitgeschickte CRC mit den empfangenen Bytes
+        assert_eq!(antwort(&[vec![0x31, 0x01, 0x02, 0x02], crc(&[1, 2, 3, 4])].concat()).last(), Some(&0x00));
+        assert_eq!(antwort(&[vec![0x31, 0x01, 0x02, 0x02], crc(&[1, 2, 3, 5])].concat()).last(), Some(&0x01));
+        // zweiter Block an 0x100, dann nur dessen Bereich löschen: Block 1 bleibt
+        assert_eq!(antwort(&[0x34, 0x00, 0x44, 0, 0, 1, 0, 0, 0, 0, 2])[0], 0x74);
+        assert_eq!(antwort(&[0x36, 0x01, 9, 9]), vec![0x76, 0x01]);
+        assert_eq!(antwort(&[0x37]), vec![0x77]);
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00, 0, 0, 1, 0, 0, 0, 0, 2]), vec![0x71, 0x01, 0xFF, 0x00]);
+        assert_eq!(zustand().speicher_crc, crate::zip::crc32(&[1, 2, 3, 4]));
+        // ungelöschten Bereich beschreiben: abgelehnt
+        assert_eq!(antwort(&[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 0, 4]), vec![0x7F, 0x34, 0x70]);
     }
 }

@@ -540,6 +540,7 @@ mod tests {
         let z = sim_flash::zustand();
         assert!(!z.im_bootloader);
         assert_eq!(z.software, "0002");
+        assert_eq!(z.speicher_crc, crate::zip::crc32(&[1, 2, 3, 4, 5, 6, 7, 8]), "beide Blöcke im Speicher");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

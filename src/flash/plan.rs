@@ -163,6 +163,11 @@ impl FlashPlan {
                 }
             }
         }
+        // Gemischt (manche Blöcke mit, manche ohne Löschbereich): ein Löschen ohne Bereich kann
+        // „alles“ heißen und die Blöcke mit Bereich treffen — nicht eindeutig, also nicht bereit.
+        if self.bloecke.len() > 1 && self.bloecke.iter().any(|b| b.loeschen.is_some()) && self.bloecke.iter().any(|b| b.loeschen.is_none()) {
+            m.push(tr!("Manche Blöcke haben einen Löschbereich, andere nicht — bitte für alle angeben."));
+        }
         for (i, a) in self.bloecke.iter().enumerate() {
             for (j, b) in self.bloecke.iter().enumerate().skip(i + 1) {
                 if !a.daten.is_empty() && !b.daten.is_empty() && (a.adresse as u64) < b.ende() && (b.adresse as u64) < a.ende() {
@@ -250,6 +255,15 @@ mod tests {
         assert!(q.ziel_festlegen(0x7E0, None).is_err());
         assert!(q.ziel_festlegen(0x7E5, Some(0x7E8)).is_err());
         assert_eq!((q.ziel.tx, q.ziel.rx), (0x7E5, 0x7ED));
+    }
+
+    #[test]
+    fn loeschbereich_gemischt_nicht_bereit() {
+        let mut p = plan(0x7E5, 0x7ED);
+        p.bloecke.push(Block { adresse: 0x2000, daten: vec![4, 5], format: 0, loeschen: Some((0x2000, 0x3000)), pruefsumme: None });
+        assert!(!p.pruefen_datei().is_empty(), "ein Block mit, einer ohne Bereich");
+        p.bloecke[0].loeschen = Some((0x1000, 0x2000));
+        assert!(p.pruefen_datei().is_empty(), "{:?}", p.pruefen_datei());
     }
 
     #[test]

@@ -160,11 +160,16 @@ fn loesch_daten(b: &Block) -> Vec<u8> {
     }
 }
 
+/// Parameter der Prüfsummen-Routine: die Prüfsumme aus der Datei; ohne Angabe bei
+/// unveränderten Blöcken (Format 0) die CRC32 der gesendeten Bytes — so prüft das Gerät,
+/// dass genau das angekommen ist, was gesendet wurde. Verschlüsselte/komprimierte Blöcke
+/// ohne Angabe: keine Parameter (die Prüfsumme des entpackten Inhalts ist unbekannt).
 fn pruef_daten(b: &Block) -> Vec<u8> {
     match &b.pruefsumme {
         Some(Pruefsumme::Crc32(c)) => c.to_be_bytes().to_vec(),
         Some(Pruefsumme::Crc16(c)) => c.to_be_bytes().to_vec(),
         Some(Pruefsumme::Roh(r)) => r.clone(),
+        None if b.format == 0 => crate::zip::crc32(&b.daten).to_be_bytes().to_vec(),
         None => Vec::new(),
     }
 }
@@ -295,6 +300,9 @@ fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz:
 
     // 5: Blöcke
     let mut geloescht: Vec<(u32, u32)> = Vec::new();
+    // Löschen ohne Bereich heißt bei manchen Geräten „alles löschen“: höchstens einmal je Lauf,
+    // sonst verschwinden die schon geschriebenen Blöcke.
+    let mut ohne_bereich_geloescht = false;
     let mut zuletzt = Instant::now();
     for (i, b) in plan.bloecke.iter().enumerate() {
         if ABBRUCH.load(Ordering::SeqCst) {
@@ -307,7 +315,10 @@ fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz:
             spannung_pruefen(Some(u)).context(tr!("Abbruch zwischen den Blöcken"))?;
         }
         // Mehrere Blöcke im selben Löschbereich: nur einmal löschen, sonst verschwindet der vorige
-        let schon = b.loeschen.is_some_and(|(von, bis)| geloescht.iter().any(|(v, e)| *v <= von && bis <= *e));
+        let schon = match b.loeschen {
+            Some((von, bis)) => geloescht.iter().any(|(v, e)| *v <= von && bis <= *e),
+            None => ohne_bereich_geloescht,
+        };
         if !schon {
             fortschritt(Schritt::Loeschen { block: i });
             // Bis zur Antwort gilt der Speicher als angegriffen; nur eine ausdrückliche Ablehnung
@@ -320,8 +331,9 @@ fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz:
             }
             let r = mit_schritt(r, tr!("Löschen (Block {n})", n = i + 1))?;
             routine_status(&r, &tr!("Löschen (Block {n})", n = i + 1))?;
-            if let Some(bereich) = b.loeschen {
-                geloescht.push(bereich);
+            match b.loeschen {
+                Some(bereich) => geloescht.push(bereich),
+                None => ohne_bereich_geloescht = true,
             }
         }
         let laenge = u32::try_from(b.daten.len()).map_err(|_| anyhow!(tr!("Block {n} ist zu groß", n = i + 1)))?;
@@ -673,6 +685,52 @@ mod tests {
         assert!(s.contains(&Schritt::Pruefen { block: 0 }) && !s.contains(&Schritt::Loeschen { block: 1 }), "{s:?}");
         assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_some());
         assert!(!s.contains(&Schritt::Neustart));
+    }
+
+    /// Zwei Blöcke ohne Löschbereich: gelöscht wird nur einmal, sonst wäre Block 1 weg.
+    #[test]
+    fn flash_zwei_bloecke_durch() {
+        let _u = umgebung(true);
+        let p = plan_mit(sa2(), vec![daten(0x400 + 5), daten(50)]);
+        sim_flash::setze_neue_software("0002");
+        let (r, schritte) = lauf(&p);
+        let a = r.unwrap();
+        assert!(a.software_nachher.contains(&"0002".to_string()));
+        assert!(schritte.contains(&Schritt::Loeschen { block: 0 }));
+        assert!(!schritte.contains(&Schritt::Loeschen { block: 1 }), "ohne Bereich nur einmal löschen: {schritte:?}");
+        let z = sim_flash::zustand();
+        let alle: Vec<u8> = p.bloecke.iter().flat_map(|b| b.daten.clone()).collect();
+        assert_eq!(z.speicher_crc, crate::zip::crc32(&alle), "beide Blöcke stehen im Speicher");
+        assert_eq!(z.software, "0002");
+    }
+
+    /// Zwei Blöcke mit je eigenem Löschbereich: jeder Bereich wird gelöscht, keiner verliert Daten.
+    #[test]
+    fn flash_zwei_bloecke_eigene_bereiche() {
+        let _u = umgebung(true);
+        let mut p = plan_mit(sa2(), vec![daten(0x400 + 5), daten(50)]);
+        for b in &mut p.bloecke {
+            b.loeschen = Some((b.adresse, b.adresse + 0x1000));
+        }
+        sim_flash::setze_neue_software("0002");
+        let (r, schritte) = lauf(&p);
+        r.unwrap();
+        assert!(schritte.contains(&Schritt::Loeschen { block: 0 }) && schritte.contains(&Schritt::Loeschen { block: 1 }), "{schritte:?}");
+        let alle: Vec<u8> = p.bloecke.iter().flat_map(|b| b.daten.clone()).collect();
+        assert_eq!(sim_flash::zustand().speicher_crc, crate::zip::crc32(&alle));
+    }
+
+    /// Die Prüfsummen-Routine prüft im Gerät die übertragenen Bytes: ein Fehler auf dem Weg
+    /// (hier: Plan behauptet eine andere Prüfsumme) fällt auf, auch ohne Test-Vorgabe.
+    #[test]
+    fn falsche_pruefsumme_im_plan_faellt_auf() {
+        let _u = umgebung(true);
+        let mut p = plan();
+        p.bloecke[0].pruefsumme = Some(Pruefsumme::Crc32(crate::zip::crc32(&p.bloecke[0].daten) ^ 1));
+        sim_flash::setze_neue_software("0002");
+        let (r, schritte) = lauf(&p);
+        assert!(format!("{:#}", r.unwrap_err()).contains("Prüfsumme"));
+        assert!(!schritte.contains(&Schritt::Neustart));
     }
 
     #[test]
