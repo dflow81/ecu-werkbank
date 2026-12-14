@@ -71,11 +71,7 @@ pub(super) fn sperrgrund(aktion: rechte::Aktion, sim: bool) -> Option<String> {
     if rechte::darf(aktion, sim) {
         return None;
     }
-    Some(if aktion == rechte::Aktion::Flashen {
-        tr!("Flashen ist noch nicht freigeschaltet.")
-    } else {
-        tr!("Braucht Stufe „{a}“ – 🔓 oben rechts", a = aktion.mindeststufe().name())
-    })
+    Some(tr!("Braucht Stufe „{a}“ – 🔓 oben rechts", a = aktion.mindeststufe().name()))
 }
 
 /// Knopf, der nur mit ausreichender Stufe aktiv ist; sonst ausgegraut mit Hinweis.
@@ -380,7 +376,7 @@ impl App {
             ui.label(tr!("Nach Leerlauf: erst oben mit 🔓 und PIN die Stufe zurückholen."));
             return;
         }
-        ui.label(tr!("Stufen: „Lesen & Werkstatt“ (Fehler lesen und löschen, Service, Stellglieder, Grundeinstellung), „Codieren“ (Codierung, Anpassungen, Login am Steuergerät, Speicher lesen), „Flashen“ (noch ohne Funktion). Ab „Codieren“ ist eine PIN nötig."));
+        ui.label(tr!("Stufen: „Lesen & Werkstatt“ (Fehler lesen und löschen, Service, Stellglieder, Grundeinstellung), „Codieren“ (Codierung, Anpassungen, Login am Steuergerät, Speicher lesen), „Flashen“ (Software aufspielen). Ab „Codieren“ ist eine PIN nötig."));
         ui.add_space(6.0);
         let Some(mut k) = self.benutzer.konten().cloned() else { return };
         let mut geaendert: Option<anyhow::Result<()>> = None;
@@ -396,8 +392,7 @@ impl App {
                 let mut stufe = konto.stufe;
                 egui::ComboBox::from_id_source(("stufe", &konto.name)).selected_text(stufe.name()).show_ui(ui, |ui| {
                     for s in Stufe::ALLE {
-                        let text = if s == Stufe::Flashen { tr!("{a} (noch ohne Funktion)", a = s.name()) } else { s.name() };
-                        ui.selectable_value(&mut stufe, s, text);
+                        ui.selectable_value(&mut stufe, s, s.name());
                     }
                 });
                 if stufe != konto.stufe {
@@ -501,7 +496,8 @@ mod tests {
         assert!(g.contains(&ecu_werkbank::rechte::Stufe::Codieren.name()) && g.contains('🔓'), "{g}");
         assert!(sperrgrund(Aktion::Experte, false).is_some(), "freier Experten-Bereich braucht Codieren");
         assert_eq!(sperrgrund(Aktion::Stellglied, false), None, "Katalog-Stellglied bleibt Stufe 1");
-        assert!(sperrgrund(Aktion::Flashen, true).is_some(), "Flashen gibt es noch nicht");
+        assert_eq!(sperrgrund(Aktion::Flashen, true), None, "Simulation erlaubt Flashen");
+        assert!(sperrgrund(Aktion::Flashen, false).is_some(), "Lese-Konto darf am echten Auto nicht flashen");
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn erlaubt(aktion: Aktion, p: Protokoll, req: &[u8], login: bool) -> bool {
         Protokoll::Uds => match sid {
             0x14 | 0x04 => aktion == FehlerLoeschen,
             0x10 => aktion != FehlerLoeschen && aktion != SpeicherLesen,
-            0x2E => matches!(aktion, ServiceReset | Codieren | Anpassen),
+            0x2E => matches!(aktion, ServiceReset | Codieren | Anpassen | Flashen),
             0x2F => matches!(aktion, Stellglied | Experte),
             0x31 => matches!(aktion, Stellglied | Grundeinstellung | Experte | Flashen),
             0x23 => aktion == SpeicherLesen,
@@ -111,7 +111,7 @@ fn erlaubt(aktion: Aktion, p: Protokoll, req: &[u8], login: bool) -> bool {
         Protokoll::Kwp => match sid {
             0x14 => aktion == FehlerLoeschen,
             0x10 => aktion != FehlerLoeschen && aktion != SpeicherLesen,
-            0x3B | 0x2E => matches!(aktion, ServiceReset | Codieren | Anpassen),
+            0x3B | 0x2E => matches!(aktion, ServiceReset | Codieren | Anpassen | Flashen),
             0x30 => aktion == Stellglied,
             0x31..=0x33 => matches!(aktion, Stellglied | Grundeinstellung | Codieren | Anpassen),
             0x23 => aktion == SpeicherLesen,
@@ -249,6 +249,25 @@ mod tests {
         f.mit_login();
         assert!(netz_pruefen(Protokoll::Uds, &[0x27, 0x03], None).is_ok());
         assert!(netz_pruefen(Protokoll::Uds, &[0x27, 0x04, 1, 2, 3, 4], None).is_ok());
+    }
+
+    #[test]
+    fn flash_dienste_nur_mit_freigabe_flashen() {
+        verbindung_merken(false);
+        let alle: [&[u8]; 8] = [&[0x34, 0x00, 0x44], &[0x36, 1], &[0x37], &[0x31, 0x01, 0xFF, 0x00], &[0x2E, 0xF1, 0x5A], &[0x28, 0x03, 0x01], &[0x85, 0x02], &[0x10, 0x02]];
+        for r in alle {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_err(), "ohne Freigabe: {r:02X?}");
+        }
+        {
+            let _f = Freigabe::test(Aktion::Codieren);
+            for r in [&[0x34, 0x00, 0x44][..], &[0x36, 1], &[0x37], &[0x10, 0x02]] {
+                assert!(netz_pruefen(Protokoll::Uds, r, None).is_err(), "Codieren: {r:02X?}");
+            }
+        }
+        let _f = Freigabe::test(Aktion::Flashen);
+        for r in alle {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_ok(), "Flashen: {r:02X?}");
+        }
     }
 
     #[test]

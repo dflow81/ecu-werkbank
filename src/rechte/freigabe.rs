@@ -147,11 +147,7 @@ impl Freigabe {
             art: Art::Eingriff,
         };
         if !sitzung::darf(aktion, sim) {
-            let text = if aktion == Aktion::Flashen && !sitzung::FLASH_ABLAUF_VORHANDEN {
-                tr!("Flashen ist noch nicht freigeschaltet.")
-            } else {
-                tr!("{a} braucht Stufe „{b}“ (angemeldet: {c}, Stufe „{d}“).", a = aktion.name(), b = aktion.mindeststufe().name(), c = name, d = stufe.name())
-            };
+            let text = tr!("{a} braucht Stufe „{b}“ (angemeldet: {c}, Stufe „{d}“).", a = aktion.name(), b = aktion.mindeststufe().name(), c = name, d = stufe.name());
             if !sim {
                 e.art = Art::Gesperrt;
                 e.ergebnis = text.clone();

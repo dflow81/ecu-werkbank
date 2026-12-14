@@ -11,8 +11,6 @@ use anyhow::{bail, Result};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Gibt es schon einen Flash-Ablauf? Bis dahin ist Flashen immer gesperrt.
-pub const FLASH_ABLAUF_VORHANDEN: bool = false;
 
 #[derive(Clone, Debug)]
 pub struct Sitzung {
@@ -159,13 +157,8 @@ pub fn leerlauf(seit: Duration, grenze: Duration) {
 
 /// Darf die angemeldete Person diese Aktion jetzt? `sim`: gegen die Simulation.
 pub fn darf(aktion: Aktion, sim: bool) -> bool {
-    if aktion == Aktion::Flashen && !FLASH_ABLAUF_VORHANDEN {
-        return false;
-    }
-    if sim {
-        return aktion.mindeststufe() <= Stufe::Codieren;
-    }
-    mit(|s| s.wirksam >= aktion.mindeststufe())
+    // Simulation fasst nie das echte Auto an: dort ist alles erlaubt.
+    sim || mit(|s| s.wirksam >= aktion.mindeststufe())
 }
 
 /// Aktuelles Fahrzeug (Ordnername) für das Eingriffsprotokoll.
@@ -223,11 +216,19 @@ mod tests {
     }
 
     #[test]
-    fn flashen_nie_auch_simulation() {
-        let _w = test_sitzung("Chef", Stufe::Flashen);
+    fn flashen_braucht_stufe_flashen() {
+        {
+            let _w = test_sitzung("M", Stufe::Codieren);
+            assert!(!darf(Aktion::Flashen, false));
+        }
+        {
+            let _w = test_sitzung("F", Stufe::Flashen);
+            assert!(darf(Aktion::Flashen, false));
+            assert!(darf(Aktion::Codieren, false));
+        }
+        let _w = test_sitzung("L", Stufe::Lesen);
         assert!(!darf(Aktion::Flashen, false));
-        assert!(!darf(Aktion::Flashen, true));
-        assert!(darf(Aktion::Codieren, false));
+        assert!(darf(Aktion::Flashen, true), "Simulation erlaubt alles");
     }
 
     #[test]
