@@ -4,6 +4,7 @@
 pub mod frei;
 pub mod odxf;
 pub mod plan;
+pub mod sa2;
 
 pub use frei::{beschreibung_pfad, intel_hex, laden, plan_aus_frei, s19, Beschreibung};
 pub use odxf::{sessions, OdxSession};
