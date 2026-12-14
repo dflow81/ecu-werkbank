@@ -26,6 +26,8 @@ pub struct Fehler {
     pub bootloader: bool,
     /// Löschen meldet erst „Antwort folgt“ (0x78).
     pub pending: bool,
+    /// Prüfsummen-Routine antwortet positiv, aber ohne Status-Byte.
+    pub ohnestatus: bool,
 }
 
 impl Fehler {
@@ -39,7 +41,8 @@ impl Fehler {
                 "freischaltung" => f.freischaltung = true,
                 "bootloader" => f.bootloader = true,
                 "pending" => f.pending = true,
-                _ => anyhow::bail!("flash={t}: unbekannt (abbruch:<n>, crc, freischaltung, bootloader, pending)"),
+                "ohnestatus" => f.ohnestatus = true,
+                _ => anyhow::bail!("flash={t}: unbekannt (abbruch:<n>, crc, freischaltung, bootloader, pending, ohnestatus)"),
             }
         }
         Ok(f)
@@ -327,6 +330,9 @@ impl Sim {
                 let crc = crate::zip::crc32(&self.daten);
                 let ok = !self.fehler.crc && self.erwartete_crc.is_none_or(|e| e == crc);
                 self.geprueft_ok = ok;
+                if self.fehler.ohnestatus {
+                    return kopf;
+                }
                 [kopf, vec![if ok { 0x00 } else { 0x01 }]].concat()
             }
             0xFF01 => {

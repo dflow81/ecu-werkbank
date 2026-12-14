@@ -110,6 +110,15 @@ impl Backend {
     /// ELM327: `ATRV`. Demo/SocketCAN/DoIP/J2534: `None` (J2534 `READ_VBATT` ist nicht angebunden);
     /// die Spannung kommt dann vom Steuergerät (OBD PID 0x42).
     pub fn adapter_spannung(&self) -> Option<f64> {
+        #[cfg(test)]
+        if matches!(self, Backend::Demo) {
+            if let Some(v) = TEST_SPANNUNG.with(|t| {
+                let mut t = t.borrow_mut();
+                (!t.is_empty()).then(|| t.remove(0))
+            }) {
+                return Some(v);
+            }
+        }
         match self {
             Backend::Elm327Serial { port, baud } => crate::elm327::Elm327::open_serial(port, *baud, 0x7E0, 0x7E8).ok()?.adapter_spannung().ok(),
             Backend::Elm327Tcp { addr } => crate::elm327::Elm327::open_tcp(addr, 0x7E0, 0x7E8).ok()?.adapter_spannung().ok(),
@@ -171,4 +180,16 @@ impl Transport for crate::isotp::IsoTp {
     fn recv(&self) -> Result<Vec<u8>> {
         crate::isotp::IsoTp::recv(self)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nur Tests: Messwerte, die das Demo-Backend als Adapterspannung nacheinander liefert.
+    static TEST_SPANNUNG: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Nur Tests: Adapterspannungen für Demo setzen (leer = keine).
+#[cfg(test)]
+pub fn test_adapter_spannung(werte: &[f64]) {
+    TEST_SPANNUNG.with(|t| *t.borrow_mut() = werte.to_vec());
 }

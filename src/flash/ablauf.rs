@@ -21,7 +21,7 @@ use crate::rechte::{self, mit_freigabe, Aktion, Freigabe, Ziel};
 use crate::tr;
 use crate::transport::Backend;
 use crate::uds::{self, Uds};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,6 +295,11 @@ fn lauf_innen(uds: &Uds, be: &Backend, plan: &FlashPlan, fz: &str, z: &mut Zusta
         if ABBRUCH.load(Ordering::SeqCst) {
             bail!(tr!("Auf Wunsch abgebrochen (nach Block {n} von {m})", n = i, m = plan.bloecke.len()));
         }
+        // Akkuspannung zwischen den Blöcken, nur wenn der Adapter sie selbst misst (öffnet keine
+        // zweite Verbindung); ohne Messwert nichts tun.
+        if let Some(u) = be.adapter_spannung() {
+            spannung_pruefen(Some(u)).context(tr!("Abbruch zwischen den Blöcken"))?;
+        }
         // Mehrere Blöcke im selben Löschbereich: nur einmal löschen, sonst verschwindet der vorige
         let schon = b.loeschen.is_some_and(|(von, bis)| geloescht.iter().any(|(v, e)| *v <= von && bis <= *e));
         if !schon {
@@ -337,7 +342,9 @@ fn lauf_innen(uds: &Uds, be: &Backend, plan: &FlashPlan, fz: &str, z: &mut Zusta
             let r = uds.routine_control(uds::ROUTINE_START, id, &pruef_daten(b));
             let was = tr!("Prüfsumme (Block {n})", n = i + 1);
             let r = mit_schritt(r, was.clone())?;
-            if r.get(3).is_some_and(|s| *s != 0) {
+            // Letzte Integritätsprüfung vor dem Neustart: ohne ausdrücklich „in Ordnung“ (Status 0)
+            // gilt sie als nicht bestanden — ein fehlendes Status-Byte ist kein Erfolg.
+            if r.get(3) != Some(&0) {
                 bail!(tr!("Prüfsumme (Block {n}) stimmt nicht — das Steuergerät bleibt im Bootloader", n = i + 1));
             }
         }
@@ -634,6 +641,37 @@ mod tests {
         // Block 0 wurde vollständig geprüft, Block 1 nie begonnen
         assert!(!s.contains(&Schritt::Loeschen { block: 1 }), "{s:?}");
         assert!(s.contains(&Schritt::Pruefen { block: 0 }));
+        assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_some());
+    }
+
+    #[test]
+    fn spannung_faellt_waehrend_der_uebertragung() {
+        let _u = umgebung(true);
+        let p = plan_mit(sa2(), vec![daten(0x400 + 5), daten(50)]);
+        sim_flash::setze_neue_software("0002");
+        // vorab, vor Block 1 ok, vor Block 2 zu niedrig
+        crate::transport::test_adapter_spannung(&[13.2, 13.1, 11.8]);
+        let mut s = Vec::new();
+        let r = flashen(&Backend::Demo, &p, None, |x| s.push(x));
+        crate::transport::test_adapter_spannung(&[]);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("zu niedrig"), "{e}");
+        assert!(s.contains(&Schritt::Pruefen { block: 0 }) && !s.contains(&Schritt::Loeschen { block: 1 }), "{s:?}");
+        assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_some());
+        assert!(!s.contains(&Schritt::Neustart));
+    }
+
+    #[test]
+    fn pruefsumme_ohne_status_ist_fehler() {
+        let _u = umgebung(true);
+        let p = plan();
+        sim_vorbereiten(&p);
+        sim_flash::setze_fehler(Fehler::parse("ohnestatus").unwrap());
+        let (r, schritte) = lauf(&p);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("Prüfsumme"), "{e}");
+        assert!(!schritte.contains(&Schritt::Neustart) && !schritte.contains(&Schritt::Fertig));
+        assert_eq!(sim_flash::zustand().software, "0001");
         assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_some());
     }
 
