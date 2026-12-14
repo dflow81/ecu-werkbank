@@ -6,8 +6,29 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Bytes als Hex-Text in JSON (kompakt, auch für große Blöcke).
+mod hexbytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(d: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let mut t = String::with_capacity(d.len() * 2);
+        for b in d {
+            t.push_str(&format!("{b:02x}"));
+        }
+        s.serialize_str(&t)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let t = String::deserialize(d)?;
+        if !t.len().is_multiple_of(2) || !t.is_ascii() {
+            return Err(serde::de::Error::custom("Hex-Text ungültig"));
+        }
+        (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).map_err(serde::de::Error::custom)).collect()
+    }
+}
+
 /// Zielsteuergerät und erwartete Versionen.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ziel {
     pub tx: u16,
     pub rx: u16,
@@ -19,7 +40,7 @@ pub struct Ziel {
 }
 
 /// Prüfsumme eines Blocks (aus der Beschreibung übernommen).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Pruefsumme {
     Crc32(u32),
     Crc16(u16),
@@ -27,9 +48,10 @@ pub enum Pruefsumme {
 }
 
 /// Ein zusammenhängender Datenbereich.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub adresse: u32,
+    #[serde(with = "hexbytes")]
     pub daten: Vec<u8>,
     /// Datenformat-Kennung (Kompression/Verschlüsselung), 0 = unverändert
     pub format: u8,
@@ -52,7 +74,7 @@ pub enum VerfahrenArt {
 }
 
 /// Freischaltung (Security Access) vor dem Schreiben.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Freischaltung {
     Keine,
     /// Die Quelle verlangt eine Freischaltung, deren Verfahren nicht bekannt ist —
@@ -72,7 +94,7 @@ pub struct Routinen {
     pub fingerprint: Option<u16>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DateiFormat {
     Bin,
     IntelHex,
@@ -81,14 +103,14 @@ pub enum DateiFormat {
     Pdx,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quelle {
     Frei,
     Hersteller,
 }
 
 /// Woher der Plan stammt.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Herkunft {
     pub datei: PathBuf,
     pub format: DateiFormat,
@@ -97,7 +119,7 @@ pub struct Herkunft {
     pub quelle: Quelle,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlashPlan {
     pub ziel: Ziel,
     pub bloecke: Vec<Block>,

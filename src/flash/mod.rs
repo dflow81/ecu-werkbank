@@ -1,6 +1,7 @@
 //! Flashen: Flash-Plan (`FlashPlan`) und Leser für freie Dateiformate
 //! (BIN, Intel-HEX, Motorola-S19) mit `.flash.toml`-Beschreibung.
 
+pub mod ablauf;
 pub mod frei;
 pub mod odxf;
 pub mod plan;
@@ -12,3 +13,4 @@ pub use odxf::{sessions, OdxSession};
 pub use plan::{
     Block, DateiFormat, FlashPlan, Freischaltung, Herkunft, Pruefsumme, Quelle, Routinen, VerfahrenArt, Ziel,
 };
+pub use ablauf::{abbruch_anfordern, flashen, stand_loeschen, wiederaufnahme_stand, Abschluss, Schritt};

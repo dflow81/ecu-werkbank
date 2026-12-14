@@ -1586,7 +1586,16 @@ impl DemoUds {
 
 impl Transport for DemoUds {
     fn send(&self, data: &[u8]) -> Result<()> {
-        if let Some(r) = uds_response(self.tx, data) {
+        if let Some(mut r) = uds_response(self.tx, data) {
+            // Bootloader-Testgerät: nach „Antwort folgt“ (7F xx 78) kommen die weiteren
+            // Antworten hinterher, damit der Aufrufer sie abwarten kann
+            while self.tx == crate::sim_flash::TX && r.len() == 3 && r[0] == 0x7F && r[2] == 0x78 {
+                self.inbox.borrow_mut().push_back(r);
+                match crate::sim_flash::nachgereicht() {
+                    Some(n) => r = n,
+                    None => return Ok(()),
+                }
+            }
             self.inbox.borrow_mut().push_back(r);
         }
         Ok(())

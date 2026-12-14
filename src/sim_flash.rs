@@ -2,6 +2,7 @@
 //! Gegenstelle für die Flash-Funktion: Sitzungen, Freischaltung per SA2, Löschen,
 //! Download, Prüfsumme. Fehlerbilder kommen aus `flash=` (siehe `Fehler`).
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 /// Test-Freischaltprogramm: rotieren, addieren, XOR. Selbst geschriebenes Gerüst für die
@@ -72,7 +73,8 @@ struct Sim {
     geprueft_ok: bool,
     im_bootloader: bool,
     stumm_einmal: bool,
-    nachgereicht: Option<Vec<u8>>,
+    /// Weitere Antworten auf eine Anfrage, die zuerst „Antwort folgt“ (0x78) bekam
+    nachgereicht: VecDeque<Vec<u8>>,
 }
 
 impl Sim {
@@ -93,7 +95,7 @@ impl Sim {
             geprueft_ok: false,
             im_bootloader: false,
             stumm_einmal: false,
-            nachgereicht: None,
+            nachgereicht: VecDeque::new(),
         }
     }
 }
@@ -142,9 +144,10 @@ pub fn zustand() -> SimFlashZustand {
     }
 }
 
-/// Zweite Antwort nach einem „Antwort folgt“ (0x78), falls eine ansteht.
+/// Nächste Antwort nach einem „Antwort folgt“ (0x78), falls eine ansteht. Beim Löschen
+/// mit `pending` kommen zwei weitere 0x78, dann die positive Antwort.
 pub fn nachgereicht() -> Option<Vec<u8>> {
-    zelle().lock().unwrap().nachgereicht.take()
+    zelle().lock().unwrap().nachgereicht.pop_front()
 }
 
 fn neg(sid: u8, nrc: u8) -> Vec<u8> {
@@ -274,7 +277,9 @@ impl Sim {
                 [vec![0x62], req[1..3].to_vec(), wert].concat()
             }
             0x11 => {
-                // Reset: nach erfolgreichem Flash gilt der neue Software-Stand
+                // Reset: nach erfolgreichem Flash gilt der neue Software-Stand;
+                // eine noch ausstehende Antwort verfällt mit dem Neustart
+                self.nachgereicht.clear();
                 if self.geprueft_ok {
                     self.software = self.neue_software.clone();
                     self.geprueft_ok = false;
@@ -310,7 +315,7 @@ impl Sim {
                 self.daten.clear();
                 self.bloecke = 0;
                 if self.fehler.pending {
-                    self.nachgereicht = Some(kopf);
+                    self.nachgereicht = VecDeque::from([neg(0x31, 0x78), neg(0x31, 0x78), kopf]);
                     return neg(0x31, 0x78);
                 }
                 kopf
@@ -412,6 +417,25 @@ mod tests {
         setze_fehler(f);
         entsperren();
         assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00]), vec![0x7F, 0x31, 0x78]);
+        // zwei weitere „Antwort folgt“, dann die positive Antwort
+        assert_eq!(nachgereicht(), Some(vec![0x7F, 0x31, 0x78]));
+        assert_eq!(nachgereicht(), Some(vec![0x7F, 0x31, 0x78]));
         assert_eq!(nachgereicht(), Some(vec![0x71, 0x01, 0xFF, 0x00]));
+        assert_eq!(nachgereicht(), None);
+    }
+
+    #[test]
+    fn reset_und_zuruecksetzen_leeren_nachgereichtes() {
+        frisch();
+        setze_fehler(Fehler::parse("pending").unwrap());
+        entsperren();
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00]), vec![0x7F, 0x31, 0x78]);
+        assert_eq!(antwort(&[0x11, 0x01]), vec![0x51, 0x01]);
+        assert_eq!(nachgereicht(), None, "Reset verwirft die ausstehende Antwort");
+        setze_fehler(Fehler::parse("pending").unwrap());
+        entsperren();
+        let _ = antwort(&[0x31, 0x01, 0xFF, 0x00]);
+        zuruecksetzen();
+        assert_eq!(nachgereicht(), None);
     }
 }
