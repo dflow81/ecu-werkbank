@@ -22,16 +22,16 @@ use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 
 /// Text eines direkten Kind-Elements.
-fn kind_text<'a>(n: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
+pub(crate) fn kind_text<'a>(n: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
     n.children().find(|c| c.has_tag_name(name)).and_then(|c| c.text()).map(str::trim).filter(|t| !t.is_empty())
 }
 
-fn name(n: roxmltree::Node) -> String {
+pub(crate) fn name(n: roxmltree::Node) -> String {
     kind_text(n, "LONG-NAME").or_else(|| kind_text(n, "SHORT-NAME")).unwrap_or("").to_string()
 }
 
 /// Zahl wie in ODX (dezimal, manchmal 0x…).
-fn zahl(s: &str) -> Option<u32> {
+pub(crate) fn zahl(s: &str) -> Option<u32> {
     let s = s.trim();
     match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(h) => u32::from_str_radix(h, 16).ok(),

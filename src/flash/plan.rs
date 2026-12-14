@@ -55,6 +55,9 @@ pub enum VerfahrenArt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Freischaltung {
     Keine,
+    /// Die Quelle verlangt eine Freischaltung, deren Verfahren nicht bekannt ist —
+    /// der Plan ist nicht ausführbar.
+    Unbekannt,
     Verfahren { stufe: u8, art: VerfahrenArt, daten: Vec<u8> },
 }
 
@@ -140,8 +143,11 @@ impl FlashPlan {
         m
     }
 
-    /// Ob der Plan so geschrieben werden darf (vorerst: Daten in Ordnung).
+    /// Ob der Plan so geschrieben werden darf (Daten in Ordnung, Freischaltverfahren bekannt).
     pub fn ausfuehrbar(&self) -> Result<()> {
+        if self.freischaltung == Freischaltung::Unbekannt {
+            bail!("{}", tr!("Das Freischaltverfahren der Datei ist unbekannt — der Plan kann nicht ausgeführt werden."));
+        }
         let m = self.pruefen_datei();
         if !m.is_empty() {
             bail!("{}", m.join(" "));

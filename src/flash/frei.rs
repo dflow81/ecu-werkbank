@@ -11,7 +11,7 @@ fn hexbyte(s: &str) -> Result<u8> {
     u8::from_str_radix(s, 16).map_err(|_| anyhow::anyhow!(tr!("Ungültige Hexzahl „{s}“.", s = s)))
 }
 
-fn hexbytes(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn hexbytes(s: &str) -> Result<Vec<u8>> {
     if !s.is_ascii() || !s.len().is_multiple_of(2) {
         bail!(tr!("Ungültige Hexzeile."));
     }
