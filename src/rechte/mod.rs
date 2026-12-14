@@ -24,7 +24,7 @@ pub enum Stufe {
     Lesen = 1,
     /// Codierung, Anpassungen, Login am Steuergerät, Speicher lesen
     Codieren = 2,
-    /// Software aufspielen (noch ohne Funktion)
+    /// Software aufspielen (Flashen: freie Dateien und eigene unverschlüsselte ODX/PDX)
     Flashen = 3,
 }
 

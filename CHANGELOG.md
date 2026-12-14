@@ -9,8 +9,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   seinen Namen, beim allerersten Start legt man das erste Konto an. Drei Stufen: „Lesen & Werkstatt“
   (alles lesen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieder und Grundeinstellungen aus der
   Datenbank), „Codieren“ (zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login,
-  Speicher lesen, Service-Rückstellung anlernen, freier Experten-Bereich) und „Flashen“ (vorbereitet, noch
-  ohne Funktion). Ab „Codieren“ braucht ein Konto eine PIN, ebenso jedes Konto, das verwaltet. Wer Konten verwalten darf, ist ein Haken am
+  Speicher lesen, Service-Rückstellung anlernen, freier Experten-Bereich) und „Flashen“ (Steuergeräte neu
+  beschreiben, siehe unten). Ab „Codieren“ braucht ein Konto eine PIN, ebenso jedes Konto, das verwaltet. Wer Konten verwalten darf, ist ein Haken am
   Konto (Werkzeuge → Benutzer); das erste Konto darf es, und einer bleibt immer übrig. Knöpfe, für die die
   Stufe nicht reicht, sind ausgegraut und sagen, welche Stufe sie brauchen.
 - **Rückstufung nach Leerlauf:** Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &
@@ -20,14 +20,26 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   erscheint in der Historie, im Reparaturbericht (Eingriffe zwischen Vorher- und Nachher-Scan) und in der
   Fahrzeugakte. Lässt sich das Protokoll nicht schreiben, wird auch nicht ans Auto geschrieben.
 - **Sicherheitsnetz:** Schreibende Dienste (UDS, KWP2000, TP 2.0, K-Leitung) gehen nur mit einer Freigabe
-  hinaus; ohne kommt „Gesperrt: … nichts gesendet“. Flash-Dienste sind gesperrt, bis es einen Flash-Ablauf
-  gibt. Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt und wird nicht protokolliert.
+  hinaus; ohne kommt „Gesperrt: … nichts gesendet“. Die Flash-Dienste gehen nur mit der Freigabe `Flashen`
+  hinaus; ohne sie bleiben sie gesperrt. Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“
+  erlaubt und wird nicht protokolliert.
   Virtuelles CAN wird am Namen erkannt (Interface beginnt mit `vcan`); oben rechts steht dann „Simulation“.
 - **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
   neu einrichten. Ab dem dritten falschen PIN in Folge wartet die Eingabe (5 s, verdoppelt, höchstens 5 Minuten).
   Ändert ein Verwalter die eigene PIN oder Stufe, gilt das sofort; ein gelöschtes Konto wird abgemeldet.
   Ist die Kontendatei nur nicht lesbar (z. B. Rechte), wird nicht „Neu einrichten“ angeboten.
 - **Eigene Sprache in der Oberfläche:** Sprachmenü → „➕ Eigene Sprache…“ schreibt die Vorlage zum Übersetzen.
+- **Flashen (Roadmap 37):** Mit der Stufe „Flashen“ lässt sich neue Software in ein Steuergerät schreiben —
+  aus freien/offenen Dateien (selbst gebaute Firmware als BIN/HEX/S19 mit `.flash.toml`-Beschreibung) und aus
+  unverschlüsselten ODX/PDX-Dateien, die der Nutzer selbst besitzt, samt vorherigem Auslesen der vorhandenen
+  Software. Jede Datei wird zu einem Flash-Plan; die Oberfläche (Werkzeuge → Flashen) führt durch Datei wählen,
+  Plan prüfen (alle Vorprüfungen grün: Stufe/Freigabe, Datei unversehrt, Steuergerät und Identifikation,
+  Spannung ≥ 12,5 V, Sicherung) und Flashen mit PIN, Fortschritt je Block und Vorher/Nachher. Ablauf nach
+  ISO 14229 mit Prüfsummen, Abbruch nur zwischen Blöcken und Wiederaufnahme nach Abbruch. Das Freischaltverfahren
+  (SA2) stammt nur aus der Datei des Nutzers; verschlüsselte Container werden nie entschlüsselt, Signaturprüfungen
+  nie umgangen und keine Hersteller-Dateien mitgeliefert. Kommandozeile: `flash plan` (nur lesen) und `flash`
+  nur gegen die Simulation; am echten Auto nur über die Oberfläche. Alles ist an einem simulierten Bootloader
+  geprüft; das echte Steuergerät folgt.
 
 ### Geändert
 - **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur

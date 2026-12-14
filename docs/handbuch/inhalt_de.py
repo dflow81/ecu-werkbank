@@ -703,11 +703,63 @@ p("Danach lässt sich jede Gruppe dieses Steuergeräts starten (mit Rückfrage),
 p("Manche Werkstattgeräte schalten die Grundeinstellung erst ein, wenn die Werte schon laufen (Knopf „ON“). "
   "Auch das lernt ECUWerkbank mit und schickt es nach der ersten Abfrage. Am Golf 6 so geprüft: "
   "<b>Drosselklappe anlernen</b> (Motor, Gruppe 60) — gleicher Verlauf wie beim Werkstattgerät, am Ende „ADP OK“. "
-  "Im Terminal geht es mit <font face='DV-M'>kwp-grundeinstellung</font> (Kapitel 15).")
+  "Im Terminal geht es mit <font face='DV-M'>kwp-grundeinstellung</font> (Kapitel 16).")
 bild("mitschnitt", "Werkzeuge → Mitschnitt &amp; Lernhilfe mit einem Beispiel-Mitschnitt.", 95)
 
 # ---------------------------------------------------------------- 14
-h1("14  Probleme und Lösungen")
+h1("14  Flashen (neue Software aufspielen)")
+kasten("Erst lesen, dann flashen",
+       "Ein Fehler beim Flashen kann ein Steuergerät <b>unbrauchbar</b> machen. Darum gilt hier besonders: "
+       "Sicherheit vor Umfang. Die Funktion ist derzeit vollständig an einem <b>simulierten Steuergerät</b> "
+       "geprüft; am echten Auto ist sie noch nicht erprobt. Nur im Stand, Zündung an, Motor aus, mit "
+       "angeschlossenem Ladegerät.", ROT)
+p("Mit der Stufe <b>Flashen</b> lässt sich neue Software in ein Steuergerät schreiben. Die Seite liegt unter "
+  "<b>Werkzeuge → Flashen</b> und ist nur ab dieser Stufe sichtbar (sonst ausgegraut mit Hinweis); jeder Lauf "
+  "braucht die PIN.")
+h2("Welche Dateien gehen")
+liste(
+    "<b>Freie/offene Dateien</b> — selbst gebaute Firmware als BIN (mit Startadresse), Intel-HEX oder "
+    "Motorola-S19. Was die Datei nicht selbst trägt (Steuergerät, Löschbereich, Freischaltung, erwartete "
+    "Kennung), steht in einer kleinen Beschreibung daneben (<font face='DV-M'>&lt;datei&gt;.flash.toml</font>) "
+    "oder wird in der Oberfläche eingegeben.",
+    "<b>Unverschlüsselte Hersteller-Dateien, die du selbst besitzt</b> (ODX/PDX, z. B. über erWin gekauft) — "
+    "samt vorherigem Auslesen und Sichern der vorhandenen Software, soweit das Steuergerät es zulässt.",
+)
+kasten("Was ECUWerkbank nie tut",
+       "Verschlüsselte Container (FRF o. Ä.) entschlüsseln, Signaturprüfungen umgehen, die Online-Freigabe "
+       "des Herstellers (SVM/GeKo/SFD) nachbauen oder Hersteller-Dateien bzw. -Verfahren mitliefern. Das "
+       "Freischaltverfahren (SA2) stammt immer nur aus <b>deiner</b> Datei; Schlüssel liefert das Programm "
+       "keine mit. Verschlüsselte Blöcke einer ODX-Datei gehen unverändert ans Steuergerät, das sie selbst "
+       "entpackt.", GELB)
+h2("In drei Schritten")
+schritte(
+    "<b>Datei wählen</b> — das Format wird erkannt; bei freien Dateien fehlende Angaben eintragen.",
+    "<b>Plan prüfen</b> — Blöcke, Adressen, Größen und geschätzte Dauer, dazu jede Vorprüfung mit grün/rot: "
+    "Stufe und Freigabe, Datei unversehrt (Prüfsummen, keine Überlappung), Steuergerät antwortet und die "
+    "Kennung (Teilenummer, Hard- und Softwarestand) passt zur Datei, Spannung ≥ 12,5 V, Sicherung angelegt. "
+    "Erst wenn alles grün ist, ist der Plan „bereit“.",
+    "<b>Flashen</b> — mit PIN bestätigen, Fortschritt je Block, am Ende ein Vergleich vorher/nachher.",
+)
+bild("flashen-plan", "Werkzeuge → Flashen: der geprüfte Plan mit Blöcken und den Vorprüfungen in grün/rot.", 120)
+bild("flashen", "Werkzeuge → Flashen: der Fortschritt während des Schreibens (Simulation).", 120)
+p("Jeder Lauf steht im <b>Eingriffsprotokoll</b> (wer, wann, Steuergerät, Software alt → neu, Datei mit "
+  "Prüfsumme, Ergebnis). Daneben gibt es <b>Software auslesen</b>: es speichert ein Abbild mit Beschreibung, "
+  "das sich wieder flashen lässt.")
+h2("Abbruch und Wiederaufnahme")
+p("Abbrechen geht nur <b>zwischen zwei Blöcken</b>; danach bleibt das Steuergerät im Bootloader. Der Stand "
+  "wird im Fahrzeugordner gesichert. Beim nächsten Versuch erkennt ECUWerkbank, dass das Gerät nur noch in "
+  "der Programmiersitzung antwortet, und bietet an, denselben Plan erneut auszuführen (immer alle Blöcke).")
+p("Im Terminal zeigt <font face='DV-M'>flash plan &lt;datei&gt;</font> Plan und Vorprüfung (nur lesen); "
+  "<font face='DV-M'>flash</font> selbst flasht nur die Simulation (<font face='DV-M'>-t demo</font>) — am "
+  "echten Auto geht Flashen nur über die Oberfläche.")
+kasten("Noch nicht am echten Gerät geprüft",
+       "Einige Feinheiten folgen der offenen Norm (ISO 14229), sind aber <b>Annahmen</b> und am echten "
+       "Steuergerät noch nicht bestätigt: die Kennung für den Fingerprint, die Parameter der Löschroutine und "
+       "die Status-Regel der Prüfsummen-Routine. Die laufende Spannungsmessung während des Flashens geht nur "
+       "mit einem ELM327-Adapter; an anderen Adaptern gilt nur die eine Prüfung vor dem Start.")
+
+# ---------------------------------------------------------------- 15
+h1("15  Probleme und Lösungen")
 tabelle(["Problem", "Ursache und Lösung"], [
     ["Kein can0", "Adapter im Update-Modus → <font face='DV-M'>sudo dfu-util -a 0 -s 0x08000000:leave</font>, dann "
                   "<font face='DV-M'>ip link</font>-Befehle (Kapitel 3)."],
@@ -734,8 +786,8 @@ tabelle(["Problem", "Ursache und Lösung"], [
                                        "gehen dabei nicht verloren."],
 ], [55, 115])
 
-# ---------------------------------------------------------------- 15
-h1("15  Befehle für das Terminal")
+# ---------------------------------------------------------------- 16
+h1("16  Befehle für das Terminal")
 p("Das Terminal-Programm <font face='DV-M'>ecu-werkbank</font> ist ein Entwicklungs- und Testwerkzeug: Es liegt "
   "keinem Paket bei, man baut es aus dem Quellcode. Es kennt keine Konten — am echten Auto erlaubt es nur „Lesen "
   "&amp; Werkstatt“, an der Simulation bis „Codieren“.")

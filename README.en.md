@@ -118,7 +118,7 @@ start you create the first account.
 |---|---|
 | Read & workshop | all reading, clearing faults, resetting the service display, actuator test and basic setting from the database |
 | Coding | additionally coding, adaptation, restoring backups, control-unit login, reading memory, restarting a control unit, teaching a service reset, the free expert panel (routine & actuator) |
-| Flashing | prepared, no function yet |
+| Flashing | additionally reprogramming control units (Flashing tab, PIN required) — free files and the user's own unencrypted ODX/PDX, with pre-checks, backup and log (see “Flashing”) |
 
 - From “Coding” upward an account needs a PIN, and so does every managing account (at least 4
   characters, stored only as an Argon2 hash).
@@ -135,7 +135,8 @@ start you create the first account.
   `fahrzeuge/<vehicle>/eingriffe.jsonl` (append-only) and shows up in the history, the repair report
   and the vehicle file. If it cannot be written, nothing is written to the car.
 - **Safety net:** writing services only go out with a permit, otherwise “Blocked: … nothing sent”.
-  Flash services are blocked.
+  The flash services (UDS 34–37, 3D, 28, 85, programming session 10 02) only go out with the
+  `Flashing` permit; without it they stay blocked.
 - **Forgotten PIN:** another manager sets a new one, or delete `benutzer.toml` in the data folder and
   set up again.
 - The terminal program `ecu-werkbank` is a development and test tool without accounts (not in the
@@ -940,6 +941,67 @@ recordings and text reports work the same way, PDFs do not.
 ./target/release/ecu-werkbank -f "B XY 123" anonym --out scan-anonym.txt
 ./target/release/ecu-werkbank anonym testlauf.txt --out testlauf-anonym.txt
 ```
+
+## Flashing (writing new software)
+
+> **⚠ A mistake while flashing can make a control unit unusable.** So here above all:
+> **safety over scope.** The feature is currently verified in full against a simulated
+> bootloader; it has not yet been tried on a real control unit.
+
+With the **Flashing** level you can write new software into a control unit. Allowed are:
+
+- **free/open flash files** — self-built firmware as `.bin` (with a start address), Intel-HEX
+  or Motorola-S19. Details the file does not carry itself (control unit, erase range, unlock,
+  expected identification) go into a small description next to it (`<file>.flash.toml`) or are
+  entered in the interface;
+- **unencrypted manufacturer files the user owns themselves** (ODX/PDX, e.g. bought via erWin) —
+  including first reading out and backing up the existing software, as far as the control unit allows.
+
+The **unlock procedure** (at VW the usual bytecode, SA2) always comes only from the user's file.
+ECUWerkbank ships no procedure and no keys.
+
+**Never done:** decrypting encrypted containers (FRF or similar), bypassing signature checks,
+rebuilding the online manufacturer approval (SVM/GeKo/SFD), or shipping manufacturer files or
+procedures. Encrypted or compressed data blocks of an ODX file are transferred unchanged; the
+control unit unpacks them itself.
+
+**Steps in the interface** (Tools → Flashing, only from the Flashing level, with PIN):
+
+1. **Choose file** — the format is detected; for free files enter the missing details.
+2. **Check plan** — blocks, addresses, sizes and estimated duration, plus all pre-checks in
+   green/red: level and permit, file intact (checksums, no overlap), control unit responds and
+   its identification (part number, hardware and software version) matches the file, voltage
+   ≥ 12.5 V, backup made. Only when all are green is the plan “ready”.
+3. **Flash** — confirm with PIN, progress per block, a before/after comparison at the end. Every
+   run goes into the change log (who, when, control unit, software old → new, file with SHA-256, result).
+
+Alongside there is **read out software** (building on reading memory, UDS 0x23, otherwise
+0x35/0x36/0x37), saving a `.bin` with a description that can be flashed again.
+
+**Abort and resume:** aborting is only possible between two blocks; the control unit then stays
+in the bootloader. The state is saved in the vehicle folder. On the next attempt ECUWerkbank
+notices that the unit only answers in the programming session and offers to run the same plan
+again (always all blocks).
+
+**Command line:** `flash plan <file>` shows the plan and pre-checks (read-only);
+`flash <file> --geraet <addr>` flashes the simulation only (`-t demo`). On a real car flashing
+via the command line is blocked — it only works through the interface.
+
+```bash
+ecu-werkbank -t demo flash plan neu.bin                          # view plan + pre-checks
+ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --bestaetigen  # against the simulated bootloader
+```
+
+**Known limits** (own implementation of an open standard, not yet confirmed on real hardware,
+only verified in the simulation):
+
+- The DID for the fingerprint, the parameters of the erase routine and the status-byte convention
+  of the checksum routine follow common UDS practice (ISO 14229), but are **assumptions** and
+  unverified on a real control unit.
+- Live voltage monitoring during flashing only works with an ELM327 adapter (`ATRV`). Other
+  connections (J2534, SocketCAN, DoIP) report no live voltage — there only the one check before
+  the start applies. The ELM327 opens a fresh connection per query, which can be slow or
+  disruptive on a real device.
 
 ## Complete backup for emergencies (spare part pass)
 

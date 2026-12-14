@@ -687,11 +687,61 @@ p("After that every group of this control unit can be started (with confirmation
 p("Some workshop tools only switch on the basic setting once the values are already running (button “ON”). "
   "ECUWerkbank learns that as well and sends it after the first query. Tested this way on the Golf 6: "
   "<b>throttle body adaptation</b> (engine, group 60) — the same course as with the workshop tool, “ADP OK” at the "
-  "end. In the terminal use <font face='DV-M'>kwp-grundeinstellung</font> (chapter 15).")
+  "end. In the terminal use <font face='DV-M'>kwp-grundeinstellung</font> (chapter 16).")
 bild("mitschnitt", "Tools → Capture &amp; learning aid with an example capture.", 95)
 
 # ---------------------------------------------------------------- 14
-h1("14  Problems and solutions")
+h1("14  Flashing (writing new software)")
+kasten("Read first, then flash",
+       "A mistake when flashing can make a control unit <b>unusable</b>. So here more than anywhere: "
+       "safety before scope. The function is currently tested in full against a <b>simulated control unit</b>; "
+       "it has not yet been tried on a real car. Only with the vehicle stationary, ignition on, engine off, "
+       "with a battery charger connected.", ROT)
+p("With the <b>Flashing</b> level you can write new software to a control unit. The page is under "
+  "<b>Tools → Flashing</b> and is only visible from that level (otherwise greyed out with a note); every run "
+  "needs the PIN.")
+h2("Which files work")
+liste(
+    "<b>Free/open files</b> — self-built firmware as BIN (with a start address), Intel-HEX or Motorola-S19. "
+    "Whatever the file does not carry itself (control unit, erase range, unlock, expected identification) goes "
+    "in a small description beside it (<font face='DV-M'>&lt;file&gt;.flash.toml</font>) or is entered in the interface.",
+    "<b>Unencrypted manufacturer files that you own yourself</b> (ODX/PDX, e.g. bought via erWin) — including "
+    "reading out and saving the existing software first, as far as the control unit allows.",
+)
+kasten("What ECUWerkbank never does",
+       "Decrypt encrypted containers (FRF or similar), bypass signature checks, rebuild the manufacturer's "
+       "online approval (SVM/GeKo/SFD) or ship manufacturer files or procedures. The unlock procedure (SA2) "
+       "always comes only from <b>your</b> file; the program ships no keys. Encrypted blocks of an ODX file go "
+       "to the control unit unchanged, which unpacks them itself.", GELB)
+h2("In three steps")
+schritte(
+    "<b>Choose file</b> — the format is detected; for free files, enter the missing details.",
+    "<b>Check plan</b> — blocks, addresses, sizes and estimated duration, plus every pre-check in green/red: "
+    "level and permit, file intact (checksums, no overlap), control unit answers and the identification (part "
+    "number, hardware and software level) matches the file, voltage ≥ 12.5 V, backup made. Only when everything "
+    "is green is the plan “ready”.",
+    "<b>Flash</b> — confirm with the PIN, progress per block, a before/after comparison at the end.",
+)
+bild("flashen-plan", "Tools → Flashing: the checked plan with its blocks and the pre-checks in green/red.", 120)
+bild("flashen", "Tools → Flashing: progress while writing (simulation).", 120)
+p("Every run is in the <b>intervention log</b> (who, when, control unit, software old → new, file with "
+  "checksum, result). There is also <b>Read out software</b>: it saves an image with a description that can be "
+  "flashed back.")
+h2("Abort and resume")
+p("Aborting is only possible <b>between two blocks</b>; afterwards the control unit stays in the bootloader. "
+  "The state is saved in the vehicle folder. On the next attempt ECUWerkbank detects that the device only "
+  "answers in the programming session and offers to run the same plan again (always all blocks).")
+p("In the terminal, <font face='DV-M'>flash plan &lt;file&gt;</font> shows the plan and the pre-check (read "
+  "only); <font face='DV-M'>flash</font> itself only flashes the simulation (<font face='DV-M'>-t demo</font>) "
+  "— on a real car flashing only works through the interface.")
+kasten("Not yet verified on a real device",
+       "Some details follow the open standard (ISO 14229) but are <b>assumptions</b> not yet confirmed on a "
+       "real control unit: the identifier for the fingerprint, the parameters of the erase routine and the "
+       "status rule of the checksum routine. The live voltage measurement during flashing only works with an "
+       "ELM327 adapter; on other adapters only the one check before the start applies.")
+
+# ---------------------------------------------------------------- 15
+h1("15  Problems and solutions")
 tabelle(["Problem", "Cause and solution"], [
     ["No can0", "Adapter in update mode → <font face='DV-M'>sudo dfu-util -a 0 -s 0x08000000:leave</font>, then the "
                 "<font face='DV-M'>ip link</font> commands (chapter 3)."],
@@ -718,8 +768,8 @@ tabelle(["Problem", "Cause and solution"], [
                                       "no data is lost."],
 ], [55, 115])
 
-# ---------------------------------------------------------------- 15
-h1("15  Commands for the terminal")
+# ---------------------------------------------------------------- 16
+h1("16  Commands for the terminal")
 p("The terminal program <font face='DV-M'>ecu-werkbank</font> is a development and test tool: it is not in any "
   "package, you build it from source. It has no accounts — on a real car it only allows “Read &amp; workshop”, "
   "on the simulation up to “Coding”.")

@@ -183,3 +183,29 @@ Wahl der HEX-/S19-Parser (eigene kleine Parser sind in Ordnung), Zeitgrenzen und
 
 README DE/EN, Handbuch DE/EN (neues Kapitel „Flashen“, Bilder aus der Simulation), CHANGELOG, ROADMAP
 Punkt 37 und die beiden geänderten Grundsätze (Hersteller-Dateien des Nutzers, Verfahren nur aus seiner Datei).
+
+## Prüfung (Abnahme 14.12.2026)
+
+Abgenommen vom Koordinator (der opus-Implementierer fiel am 5h-Limit aus; Doku/Übersetzung/Abnahme
+inline fertiggestellt). Handbuch-Bilder (Seiten `flashen`/`flashen-plan`) und der PDF-Neubau sind
+bewusst auf einen betreuten Schritt mit dem Nutzer verschoben (Xephyr nötig, regeneriert auch
+unbeteiligte Screenshots); Kapiteltext DE/EN und die Seiten-Einträge im Bilderskript sind vorbereitet.
+
+- **Tests:** volle Suite `cargo test -j 2` grün — lib 515 bestanden/0 fehlgeschlagen/5 ignoriert,
+  GUI-Binary 27/0 (1 ignoriert), `flash_cli` 2/0, übrige Integrationstests 10/2/1/1, alle 0 Fehler.
+  `tests/audit_review.rs` mit `--test-threads=1`: 10/0.
+- **Übersetzung:** `lang/en.toml` 100 % (4212/4212), `--verwaist` keine (3 alte Einträge entfernt,
+  `.bak` gelöscht).
+- **Clippy:** `--all-targets -- -D warnings` nativ sauber; windows-gnu separat (Toolchain-abhängig).
+- **Ende-zu-Ende (Simulation, `-t demo`, Scratch-Datenordner):** `flash plan` zeigt Plan + Vorprüfungen
+  (nur lesen); voller `flash` mit SA2-Plan gegen den Bootloader (0x7E5) läuft durch alle Schritte
+  (Sitzung → Freischalten → Fingerprint → Löschen → Senden → Prüfen → Abhängigkeiten → Neustart →
+  Kontrolle → Fertig, Software 0001 → 0002); erzwungener Abbruch (`flash=abbruch:1`) lässt das Gerät
+  im Bootloader und speichert den Stand mit Hinweis auf Wiederaufnahme (die Resume-Logik selbst in den
+  lib-Tests, da der Simulator je CLI-Aufruf zustandslos ist). Pflicht-Sicherung nicht übergehbar,
+  Flashen am echten Auto über die Kommandozeile gesperrt (Hinweis auf die Oberfläche).
+- **Diff-Prüfung auf den alten Fremdprogramm-Namen: 0 Treffer.**
+
+**Bekannte Grenzen (am echten Steuergerät unbestätigt):** Fingerprint-DID, Löschroutinen-Parameter und
+die Status-Byte-Regel der Prüfsummenroutine folgen gängiger UDS-Praxis, sind aber Annahmen; die laufende
+Spannungsmessung wirkt nur mit ELM327 (ATRV), andere Adapter nur mit der einen Prüfung vor dem Start.

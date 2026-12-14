@@ -19,7 +19,7 @@ Status: ✅ erledigt · 🟡 teilweise · ⏳ offen
 |---|---|---|---|---|---|---|---|---|
 | 1 | UDS ECUReset (0x11) | alle | mittel | niedrig | niedrig | hoch | Quick Win | ✅ `ecu-reset` |
 | 2 | UDS CommunicationControl / ControlDTCSetting (0x28/0x85) | ODIS, E-Sys | mittel | niedrig | mittel | hoch | Quick Win | ✅ Bausteine in `uds.rs` |
-| 3 | UDS Download/Upload/TransferData/Exit (0x34–0x37) | ODIS, E-Sys, Xentry | hoch | niedrig | mittel | hoch | Quick Win | ✅ Bausteine (kein Flash-Ablauf) |
+| 3 | UDS Download/Upload/TransferData/Exit (0x34–0x37) | ODIS, E-Sys, Xentry | hoch | niedrig | mittel | hoch | Quick Win | ✅ Bausteine in `uds.rs`; Flash-Ablauf siehe Punkt 37 |
 | 4 | Fehleranzahl und erweiterte Fehlerdaten (0x19 01/06) | alle | mittel | niedrig | niedrig | hoch | Quick Win | ✅ |
 | 5 | Vollständige NRC-Klartexte | alle | mittel | niedrig | niedrig | hoch | Quick Win | ✅ |
 | 6 | Begrenztes Warten bei „Antwort folgt“ | – | mittel | niedrig | niedrig | hoch | Quick Win | ✅ 60 s |
@@ -53,7 +53,7 @@ Status: ✅ erledigt · 🟡 teilweise · ⏳ offen
 | 34 | J2534 Pass-Thru-Adapter (Windows) | ODIS, Xentry | hoch | hoch | mittel | mittel | 2.0 | 🟡 `j2534.rs` (Windows, J2534-1 04.04): Adapter aus der Registry, DLL laden, ISO-15765-Kanal mit Flow-Control-Filter; Transport `-t j2534 --port <Name/DLL>`, GUI-Auswahl; für Windows kompiliert — an einem echten Adapter nicht geprüft (nur 64-Bit-DLLs) |
 | 35 | Weitere Marken: Basis-Diagnose Opel/Ford/Mercedes/BMW über UDS + OBD | Autel | hoch | hoch | mittel | mittel | 2.0 | 🟡 `fremd.rs` findet Steuergeräte mit 11 und 29 Bit (ISO 15765-4), löst die VW-Sammeladresse auf, OBD-Rückfall; Marke aus der Fahrgestellnummer (`marken.rs`) mit Hinweis je Marke. BMW/Mini-Adressierung (Tester 0x6F1, Adressbyte im ersten Datenbyte, ISO 15765-2 erweiterte Adressierung) in ISO-TP und Suche (nur SocketCAN), `mockecu` mit `VAG_MOCK_BMW=1`; an echten Fremdfahrzeugen noch nicht geprüft |
 | 36 | ECU-Sicherung (Speicher auslesen, wo erlaubt) | Autel, Flash-Tools | mittel | mittel | mittel | mittel | 2.0 | 🟡 `speicher-lesen` (UDS 0x23, nur lesen): Bereich in Blöcken, Lücken mit Grund, Abbild .bin + Beschreibung; Simulation geprüft, echtes Steuergerät offen |
-| 37 | Flash-Ablauf (siehe Abschnitt Flashing) | ODIS, E-Sys, Xentry | hoch | hoch | **hoch** | niedrig | Vision | ⏳ Voraussetzung 0 erfüllt (1.10): Stufe „Flashen“ und Freigabe `Flashen`, Flash-Dienste vom Sicherheitsnetz gesperrt |
+| 37 | Flash-Ablauf (siehe Abschnitt Flashing) | ODIS, E-Sys, Xentry | hoch | hoch | **hoch** | niedrig | Vision | ✅ Eigenes Flash-Modul (`src/flash/`): Flash-Plan aus BIN/HEX/S19 (mit `.flash.toml`) und aus unverschlüsselten ODX/PDX des Nutzers, Vorprüfungen, Ablauf nach ISO 14229 mit Abbruch/Wiederaufnahme, Software auslesen, Oberfläche (Reiter Flashen) und Kommandozeile (`flash plan`/`flash`); vollständig an einem simulierten Bootloader geprüft, echtes Steuergerät auf dem Tisch offen (Punkt 7) |
 | 38 | Spannungsüberwachung während langer Abläufe | ODIS, ISTA+ | hoch | niedrig | niedrig | hoch | 1.0 | ✅ Prüfung vor jedem Schreiben (≥ 12,0 V) und Spannungswächter bei langen Abläufen (Anpassungen zurückschreiben: vor jedem weiteren Schreiben höchstens alle 10 s; Steuergerät stellt Wert: alle 10 s, sonst Kontrolle zurück) — beim Motor selbst keine Zwischenmessung (gleiche OBD-IDs / TP-2.0-Sperre) |
 | 39 | REST-Schnittstelle (lokal, mit Schlüssel) | – | mittel | mittel | mittel | mittel | 2.0 | ✅ `ecu-werkbank api` (Datenbank, nur lesen); mit `--live` auch Live-Werte vom Auto (`/api/v1/live/obd?pids=0C,0D`, OBD-II, nur lesen) |
 | 40 | Skripte (Lua oder Rhai, eingebettet) | – | mittel | mittel | mittel | niedrig | 2.0 | ✅ Rhai: `skript`, GUI Werkzeuge → Skripte; nur lesende Funktionen |
@@ -141,7 +141,11 @@ Bewusst zuletzt — ein Fehler macht ein Steuergerät unbrauchbar. Voraussetzung
 3. Vorher vollständige Sicherung (Codierung, Anpassungen, Identifikation).
 4. Prüfsummen (CRC) der Datei und der übertragenen Blöcke; Blockzähler (in `uds::transfer_data` schon geprüft).
 5. Wiederaufnahme nach Abbruch (Recovery: Bootloader-Sitzung erneut öffnen).
-6. Nur offene Flash-Dateien (z. B. selbst gebaute Firmware für Prüf-Steuergeräte) — keine Hersteller-Container.
+6. Freie/offene Flash-Dateien (z. B. selbst gebaute Firmware, BIN/HEX/S19) **und** unverschlüsselte Hersteller-Dateien,
+   die der Nutzer selbst besitzt (ODX/PDX, inkl. vorherigem Auslesen der vorhandenen Software). Das Freischaltverfahren
+   (SA2) kommt nur aus der Datei des Nutzers und wird nie mitgeliefert. **Nie** verschlüsselte Container (FRF o. Ä.)
+   entschlüsseln, Signaturprüfungen umgehen oder die Online-Herstellerfreigabe (SVM/GeKo/SFD) nachbauen; das Projekt
+   liefert keine Hersteller-Dateien oder -Verfahren mit.
 7. Erst am Prüfstand (`vcan` + Simulation, dann ein Steuergerät auf dem Tisch), nie zuerst am Auto.
 
 ## Plan: Entwicklerplattform (Punkte 39–42)
@@ -166,7 +170,7 @@ OEM-Daten (ODX/PDX).
 - **Jeder Datensatz kennt seine Quelle** (`source_id` → `data_source` mit Art, Version, Lizenz). Daraus folgt, was angezeigt, exportiert oder veröffentlicht werden darf.
 - **Versionierbar:** Schema-Version mit Migrationen; Community-Daten in Git; jede Quelle mit Versionsnummer.
 - **Mehrsprachig:** Texte in einer eigenen Tabelle je Sprache statt Spalten `title_de`, `title_en`.
-- **Sicherheit vor Vollständigkeit:** Security Access nur als Beschreibung (Level, Länge von Seed/Key), **keine Schlüssel-Verfahren** von Herstellern. Flash-Container nur als Metadaten und Prüfsumme, die Dateien selbst liefert das Projekt nie (siehe „Plan: Flashing“).
+- **Sicherheit vor Vollständigkeit:** Security Access nur als Beschreibung (Level, Länge von Seed/Key), **keine Schlüssel-Verfahren** von Herstellern. Flash-Container stehen in der Datenbank nur als Metadaten und Prüfsumme; Hersteller-Dateien und -Verfahren liefert das Projekt nie mit. Eigene unverschlüsselte Dateien (ODX/PDX) kann der Nutzer aber selbst beisteuern — verschlüsselte Container werden weiterhin nicht entschlüsselt (siehe „Plan: Flashing“).
 
 ### Datenmodell
 

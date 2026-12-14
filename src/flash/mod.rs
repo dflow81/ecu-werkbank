@@ -1,5 +1,10 @@
-//! Flashen: Flash-Plan (`FlashPlan`) und Leser für freie Dateiformate
-//! (BIN, Intel-HEX, Motorola-S19) mit `.flash.toml`-Beschreibung.
+//! Flashen: gemeinsamer Flash-Plan ([`FlashPlan`]) aus freien Dateien
+//! (BIN, Intel-HEX, Motorola-S19 mit `.flash.toml`-Beschreibung, siehe [`frei`]) und aus
+//! unverschlüsselten ODX/PDX-Dateien des Nutzers ([`odxf`]). Dazu die Vorprüfungen
+//! ([`vorpruefung`]), der Ablauf über UDS mit Abbruch/Wiederaufnahme ([`ablauf`]), das
+//! Freischaltverfahren aus der Datei ([`sa2`]) und das Auslesen vorhandener Software
+//! ([`auslesen`]). Entschlüsselt wird nichts; verschlüsselte Blöcke gehen unverändert ans
+//! Steuergerät.
 
 pub mod ablauf;
 pub mod auslesen;

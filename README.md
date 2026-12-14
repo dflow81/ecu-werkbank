@@ -116,7 +116,7 @@ beim allerersten Start legt man das erste Konto an.
 |---|---|
 | Lesen & Werkstatt | alles Lesen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieddiagnose und Grundeinstellung aus der Datenbank |
 | Codieren | zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login, Speicher lesen, Steuergerät neu starten, Service-Rückstellung anlernen, freier Experten-Bereich (Routine & Stellglied) |
-| Flashen | vorbereitet, noch ohne Funktion |
+| Flashen | zusätzlich Steuergeräte neu beschreiben (Reiter Flashen, PIN Pflicht) — freie Dateien und eigene unverschlüsselte ODX/PDX, mit Vorprüfungen, Sicherung und Protokoll (siehe „Flashen“) |
 
 - Ab „Codieren“ braucht ein Konto eine PIN, ebenso jedes Konto, das verwaltet (mindestens 4 Zeichen,
   gespeichert nur als Argon2-Hash).
@@ -133,7 +133,8 @@ beim allerersten Start legt man das erste Konto an.
   `fahrzeuge/<Fahrzeug>/eingriffe.jsonl` (nur ergänzt) und erscheint in der Historie, im
   Reparaturbericht und in der Fahrzeugakte. Lässt es sich nicht schreiben, wird nicht ans Auto geschrieben.
 - **Sicherheitsnetz:** Schreibende Dienste gehen nur mit einer Freigabe hinaus, sonst „Gesperrt: … nichts
-  gesendet“. Flash-Dienste sind gesperrt.
+  gesendet“. Die Flash-Dienste (UDS 34–37, 3D, 28, 85, Programmiersitzung 10 02) gehen nur mit der Freigabe
+  `Flashen` hinaus; ohne sie bleiben sie gesperrt.
 - **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
   neu einrichten.
 - Das Terminal-Programm `ecu-werkbank` ist ein Entwicklungs- und Testwerkzeug ohne Konten (nicht in den
@@ -958,6 +959,69 @@ Protokolle, CSV-Aufzeichnungen und Text-Berichte gehen genauso, PDFs nicht.
 ./target/release/ecu-werkbank -f "B XY 123" anonym --out scan-anonym.txt
 ./target/release/ecu-werkbank anonym testlauf.txt --out testlauf-anonym.txt
 ```
+
+## Flashen (neue Software schreiben)
+
+> **⚠ Ein Fehler beim Flashen kann ein Steuergerät unbrauchbar machen.** Darum gilt hier
+> besonders: **Sicherheit vor Umfang.** Die Funktion ist derzeit vollständig an einem
+> simulierten Bootloader geprüft; am echten Steuergerät ist sie noch nicht erprobt.
+
+Mit der Stufe **Flashen** lässt sich neue Software in ein Steuergerät schreiben. Erlaubt sind:
+
+- **freie/offene Flash-Dateien** — selbst gebaute Firmware als `.bin` (mit Startadresse),
+  Intel-HEX oder Motorola-S19. Angaben, die die Datei nicht selbst trägt (Steuergerät,
+  Löschbereich, Freischaltung, erwartete Identifikation), stehen in einer kleinen
+  Beschreibung daneben (`<datei>.flash.toml`) oder werden in der Oberfläche eingegeben;
+- **unverschlüsselte Hersteller-Dateien, die der Nutzer selbst besitzt** (ODX/PDX, z. B. über
+  erWin gekauft) — samt vorherigem Auslesen und Sichern der vorhandenen Software, soweit das
+  Steuergerät es zulässt.
+
+Das **Freischaltverfahren** (bei VW der übliche Bytecode, SA2) stammt immer nur aus der Datei
+des Nutzers. ECUWerkbank liefert kein Verfahren und keine Schlüssel mit.
+
+**Nie gemacht wird:** verschlüsselte Container (FRF o. Ä.) entschlüsseln, Signaturprüfungen
+umgehen, die Online-Herstellerfreigabe (SVM/GeKo/SFD) nachbauen oder Hersteller-Dateien bzw.
+-Verfahren mitliefern. Verschlüsselte oder komprimierte Datenblöcke einer ODX-Datei werden
+unverändert übertragen; das Steuergerät entpackt sie selbst.
+
+**Ablauf in der Oberfläche** (Werkzeuge → Flashen, nur ab Stufe Flashen, mit PIN):
+
+1. **Datei wählen** — das Format wird erkannt; bei freien Dateien fehlende Angaben eintragen.
+2. **Plan prüfen** — Blöcke, Adressen, Größen und geschätzte Dauer, dazu alle Vorprüfungen
+   mit grün/rot: Stufe und Freigabe, Datei unversehrt (Prüfsummen, keine Überlappung),
+   Steuergerät antwortet und die Identifikation (Teilenummer, Hard- und Softwarestand) passt
+   zur Datei, Spannung ≥ 12,5 V, Sicherung angelegt. Erst wenn alles grün ist, ist der Plan „bereit“.
+3. **Flashen** — Bestätigung mit PIN, Fortschritt je Block, am Ende Vorher/Nachher-Vergleich.
+   Jeder Lauf steht im Eingriffsprotokoll (wer, wann, Steuergerät, Software alt → neu, Datei
+   mit SHA-256, Ergebnis).
+
+Daneben **Software auslesen** (baut auf dem Speicher-Lesen auf, UDS 0x23, sonst 0x35/0x36/0x37)
+und speichert ein `.bin` mit Beschreibung, das sich wieder flashen lässt.
+
+**Abbruch und Wiederaufnahme:** Abbrechen geht nur zwischen zwei Blöcken; das Steuergerät
+bleibt danach im Bootloader. Der Stand wird im Fahrzeugordner gesichert. Beim nächsten Versuch
+erkennt ECUWerkbank, dass das Gerät nur noch in der Programmiersitzung antwortet, und bietet an,
+denselben Plan erneut auszuführen (immer alle Blöcke).
+
+**Kommandozeile:** `flash plan <datei>` zeigt Plan und Vorprüfung (nur lesen);
+`flash <datei> --geraet <adr>` flasht ausschließlich die Simulation (`-t demo`). Am echten Auto
+ist das Flashen über die Kommandozeile gesperrt — es geht nur über die Oberfläche.
+
+```bash
+ecu-werkbank -t demo flash plan neu.bin                       # Plan + Vorprüfung ansehen
+ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --bestaetigen  # gegen den simulierten Bootloader
+```
+
+**Bekannte Grenzen** (aus eigener Umsetzung nach offener Norm, am echten Gerät noch nicht
+bestätigt, nur in der Simulation geprüft):
+
+- Die Kennung für den Fingerprint, die Parameter der Löschroutine und die Status-Byte-Regel
+  der Prüfsummen-Routine folgen gängiger UDS-Praxis (ISO 14229), sind aber **Annahmen** und am
+  echten Steuergerät nicht verifiziert.
+- Die laufende Spannungsmessung während des Flashens funktioniert nur mit einem ELM327-Adapter
+  (`ATRV`). Andere Verbindungen (J2534, SocketCAN, DoIP) liefern keine laufende Spannung — dort
+  gilt nur die eine Prüfung vor dem Start. Der ELM327 öffnet je Abfrage eine eigene Verbindung,
+  was am echten Gerät langsam oder störend sein kann.
 
 ## Komplett-Sicherung für den Notfall (Ersatzteil-Pass)
 

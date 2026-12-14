@@ -99,7 +99,7 @@ SEITEN=("$@")
 [ ${#SEITEN[@]} -gt 0 ] || SEITEN=(start steuergeraete obd tp20 favoriten grundeinstellung batterie
     scope armaturen handy-qr diagnose fahrzeuge service historie software sicherung testlauf sicherheit
     canmonitor skripte ident lexikon datenbank datenbank-vorschau datenbank-inhalt namen editor
-    mitschnitt rueckfrage vergleich pdf)
+    mitschnitt rueckfrage vergleich flashen flashen-plan pdf)
 # Fahrtvergleich: zwei kurze Simulationsfahrten mit Marker (Eingabe über ein Pseudo-Terminal)
 if printf '%s\n' "${SEITEN[@]}" | grep -qx vergleich && [ ! -s "$ARBEIT/fahrt-nachher.csv" ]; then
     marke=Ruckeln; [ "${VAG_SPRACHE:-de}" = en ] && marke=Judder

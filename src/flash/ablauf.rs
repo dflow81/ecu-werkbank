@@ -12,8 +12,12 @@
 //!   gespeichert; das Steuergerät bleibt im Bootloader, es wird nichts „aufgeräumt“.
 //! - „Antwort folgt“ (NRC 0x78) wird in [`crate::uds::Uds::request`] abgewartet.
 //! - Abbruch auf Wunsch gilt nur zwischen zwei Blöcken ([`abbruch_anfordern`]).
-//! - Die Spannung wird einmal vor dem Öffnen der Programmiersitzung gelesen, nicht
-//!   während der Übertragung (eine zweite Verbindung würde die Sitzung stören).
+//! - Die Spannung wird einmal vor dem Öffnen der Programmiersitzung geprüft. Zusätzlich
+//!   wird sie zwischen den Blöcken geprüft, aber nur dort, wo der Adapter sie selbst liefert
+//!   (ELM327 `ATRV` über `Backend::adapter_spannung`); eine OBD-Abfrage auf dem Bus würde
+//!   die Übertragung stören, darum gibt es sie während des Laufs nicht. Andere Transporte
+//!   (J2534/SocketCAN/DoIP) liefern keine laufende Spannung — dort bleibt es bei der einen
+//!   Prüfung vor dem Start.
 
 use super::plan::{Block, FlashPlan, Freischaltung, Pruefsumme};
 use super::vorpruefung;
