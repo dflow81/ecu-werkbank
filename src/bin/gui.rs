@@ -61,6 +61,8 @@ mod skript_tab;
 mod datenbank_tab;
 #[path = "gui/reiter.rs"]
 mod reiter;
+#[path = "gui/flash_tab.rs"]
+mod flash_tab;
 #[path = "gui/scope.rs"]
 mod scope;
 #[path = "gui/batterie.rs"]
@@ -421,6 +423,7 @@ enum Tab {
     Fremd,
     Ident,
     Benutzer,
+    Flash,
 }
 
 /// VAG_FILM: nimmt eine Bildfolge auf, während die Demo läuft (für ein bewegtes Video).
@@ -438,6 +441,8 @@ struct FilmState {
 struct App {
     /// Anmeldung, Leerlauf und Kontenverwaltung
     benutzer: benutzer::BenutzerUi,
+    /// Reiter Flashen
+    flash: flash_tab::FlashUi,
     /// Fenster „Eigene Sprache“ offen: eingegebenes Sprachkürzel
     sprachvorlage: Option<String>,
     /// Programm-Update (GitHub)
@@ -1162,6 +1167,7 @@ impl eframe::App for App {
         self.poll_backup(ctx);
         self.poll_check(ctx);
         self.poll_battery(ctx);
+        self.poll_flash(ctx);
         self.poll_readiness(ctx);
         self.check_window(ctx);
         self.connect_window(ctx);
@@ -1383,6 +1389,10 @@ impl eframe::App for App {
                         }
                         // Kontenverwaltung nur für Verwalter
                         if *t == Tab::Benutzer && !self.benutzer.ist_verwalter() {
+                            continue;
+                        }
+                        // Flashen erst ab Stufe Flashen (oder in der Simulation)
+                        if *t == Tab::Flash && flash_tab::tab_sperrgrund(self.backend().ist_simulation()).is_some() && self.tab != *t {
                             continue;
                         }
                         ui.selectable_value(&mut self.tab, *t, ecu_werkbank::i18n::t(name));
@@ -2211,6 +2221,7 @@ const GROUPS: &[(&str, &[(Tab, &str)])] = &[
         (Tab::Datenbank, trn!("Fahrzeug-Datenbank")),
         (Tab::Wissen, trn!("Fehlerbilder & Referenz")),
         (Tab::Service, trn!("Experten: Routine & Stellglied (UDS)")),
+        (Tab::Flash, trn!("Flashen")),
         (Tab::Benutzer, trn!("Benutzer")),
     ]),
 ];

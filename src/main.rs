@@ -123,6 +123,36 @@ enum FallAktion {
 }
 
 #[derive(Subcommand)]
+enum FlashAktion {
+    /// Plan und Vorprüfung anzeigen (nur lesen, schreibt nie)
+    Plan {
+        /// Flash-Datei (BIN/HEX/S19 mit .flash.toml, ODX, PDX)
+        datei: PathBuf,
+        /// Sicherung des Steuergeräts liegt vor
+        #[arg(long)]
+        sicherung: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct FlashLauf {
+    /// Flash-Datei
+    datei: Option<PathBuf>,
+    /// Anfrage-ID des Steuergeräts (muss zum Plan passen)
+    #[arg(long, value_parser = parse_hex)]
+    geraet: Option<u16>,
+    /// Antwort-ID (Standard: aus dem Plan)
+    #[arg(long, value_parser = parse_hex)]
+    rx: Option<u16>,
+    /// Sicherung des Steuergeräts liegt vor
+    #[arg(long)]
+    sicherung: bool,
+    /// Übergehbare Befunde (Identität nicht deklariert, Ladegerät) bestätigen
+    #[arg(long)]
+    bestaetigen: bool,
+}
+
+#[derive(Subcommand)]
 enum PluginAktion {
     /// Alle Plugins mit Funktionen und Decodern (fehlerhafte mit Grund)
     Liste,
@@ -1258,6 +1288,14 @@ enum Command {
         #[arg(long)]
         text: Option<String>,
     },
+    /// Flashen: `flash plan <datei>` zeigt Plan und Vorprüfung (nur lesen); `flash <datei> --geraet <adr>` flasht nur die Simulation (am echten Auto: Oberfläche)
+    #[command(args_conflicts_with_subcommands = true)]
+    Flash {
+        #[command(subcommand)]
+        aktion: Option<FlashAktion>,
+        #[command(flatten)]
+        lauf: FlashLauf,
+    },
     /// Plugins (Ordner mit plugin.toml): auflisten, Funktion starten, Daten übernehmen, Vorlage anlegen
     Plugin {
         #[command(subcommand)]
@@ -1992,6 +2030,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Plugin { aktion } => plugin_cmd(aktion, &be, db),
+        Command::Flash { aktion: Some(FlashAktion::Plan { datei, sicherung }), .. } => flash_plan_cmd(&be, &datei, sicherung),
+        Command::Flash { aktion: None, lauf } => {
+            let datei = lauf.datei.context(tr!("Bitte die Flash-Datei angeben."))?;
+            let geraet = lauf.geraet.context(tr!("Bitte das Steuergerät mit --geraet angeben."))?;
+            flash_cmd(&be, &datei, geraet, lauf.rx, lauf.sicherung, lauf.bestaetigen)
+        }
         Command::Skript { datei } => {
             let code = ecu_werkbank::ablage::lesen(&datei).with_context(|| tr!("{a} lesen", a = datei.display()))?;
             let stopp = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3661,6 +3705,10 @@ use cli_mitschnitt::*;
 mod cli_codierung;
 #[allow(unused_imports)]
 use cli_codierung::*;
+#[path = "cli/flash.rs"]
+mod cli_flash;
+#[allow(unused_imports)]
+use cli_flash::*;
 #[path = "cli/pruefen.rs"]
 mod cli_pruefen;
 #[allow(unused_imports)]
