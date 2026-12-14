@@ -242,7 +242,12 @@ pub fn laden(vehicle: &str) -> Logins {
 }
 
 /// Login für ein Steuergerät (UDS-Anfrage-ID) merken.
-pub fn setzen(vehicle: &str, tx: u16, m: Methode) -> Result<()> {
+/// Hinterlegen ist Stufe Codieren (`sim`: Verbindung ist die Simulation).
+pub fn setzen(vehicle: &str, tx: u16, m: Methode, sim: bool) -> Result<()> {
+    use crate::rechte::Aktion;
+    if !crate::rechte::darf(Aktion::SteuergeraetLogin, sim) {
+        anyhow::bail!(tr!("{a} braucht Stufe „{b}“.", a = Aktion::SteuergeraetLogin.name(), b = Aktion::SteuergeraetLogin.mindeststufe().name()));
+    }
     let mut l = laden(vehicle);
     l.geraete.insert(schluessel(tx), m);
     let d = datei(vehicle);
@@ -327,6 +332,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_hinterlegen_braucht_codieren() {
+        let _w = crate::rechte::sitzung::test_sitzung("Azubi", crate::rechte::Stufe::Lesen);
+        let e = setzen("TEST-LOGIN-STUFE", 0x7E0, Methode::KwpXor { ecu_index: 1 }, false).unwrap_err();
+        assert!(format!("{e:#}").contains(&crate::rechte::Stufe::Codieren.name()), "{e:#}");
+        assert!(fuer("TEST-LOGIN-STUFE", 0x7E0).is_none());
+    }
+
+    #[test]
     fn sa2_bekannte_werte() {
         // Prüfwerte aus bri3d/sa2_seed_key (MIT, © 2022 Brian Ledbetter),
         // Datei tests/test_sa2_seed_key.py — siehe CREDITS.md. Eigene Umsetzung
@@ -377,8 +390,9 @@ mod tests {
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-login-{}", std::process::id()));
         std::env::set_var("VAG_DATA_DIR", &dir);
+        let _w = crate::rechte::sitzung::test_sitzung("Meister", crate::rechte::Stufe::Codieren);
         let m = Methode::Sa2 { level: 3, bytecode: "68 02 4C".into() };
-        setzen("TEST", 0x7E0, m.clone()).unwrap();
+        setzen("TEST", 0x7E0, m.clone(), false).unwrap();
         assert_eq!(fuer("TEST", 0x7E0), Some(m));
         assert_eq!(fuer("TEST", 0x714), None);
         std::env::remove_var("VAG_DATA_DIR");

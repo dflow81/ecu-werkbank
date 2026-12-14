@@ -46,6 +46,25 @@ fn eigene_datei(code: &str) -> std::path::PathBuf {
     crate::history::data_dir().join("sprachen").join(format!("{code}.toml"))
 }
 
+/// Vorlage zum Übersetzen schreiben (Standard: `<Datenordner>/sprachen/<code>.toml`).
+/// Eine vorhandene Datei wird als `.toml.bak` gesichert; ihre Übersetzungen stehen
+/// schon in der Vorlage.
+pub fn vorlage_schreiben(code: &str, datei: Option<std::path::PathBuf>) -> anyhow::Result<std::path::PathBuf> {
+    let c = code.trim().to_lowercase();
+    if !(2..=3).contains(&c.len()) || !c.chars().all(|z| z.is_ascii_lowercase()) || c == "de" {
+        anyhow::bail!(crate::tr!("Sprachkürzel aus 2 oder 3 Buchstaben angeben, z. B. fr (Deutsch ist die Grundsprache)."));
+    }
+    let p = datei.unwrap_or_else(|| eigene_datei(&c));
+    if p.exists() {
+        std::fs::copy(&p, p.with_extension("toml.bak"))?;
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    crate::ablage::schreiben(&p, vorlage(&c))?;
+    Ok(p)
+}
+
 fn einstellung_datei() -> std::path::PathBuf {
     crate::history::data_dir().join("sprache")
 }
@@ -309,6 +328,21 @@ macro_rules! trn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vorlage_schreiben_legt_datei_an_und_sichert() {
+        let d = std::env::temp_dir().join(format!("ecuwb-sprachvorlage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("fr.toml");
+        assert_eq!(vorlage_schreiben("fr", Some(p.clone())).unwrap(), p);
+        assert!(std::fs::read_to_string(&p).unwrap().contains("_name"));
+        vorlage_schreiben("fr", Some(p.clone())).unwrap();
+        assert!(p.with_extension("toml.bak").exists(), "vorhandene Datei gesichert");
+        for falsch in ["", "de", "../x", "fr fr", "x"] {
+            assert!(vorlage_schreiben(falsch, Some(d.join("y.toml"))).is_err(), "{falsch}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn platzhalter_und_rueckfall() {

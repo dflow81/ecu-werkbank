@@ -130,7 +130,7 @@ impl<L: Leitung> Kw1281<L> {
     }
 
     /// Block senden: Länge, Zähler, Titel, Daten (jedes Byte quittiert), Ende 03.
-    pub fn block_senden(&mut self, t: u8, daten: &[u8]) -> Result<()> {
+    fn block_senden(&mut self, t: u8, daten: &[u8]) -> Result<()> {
         let z = self.naechster_zaehler();
         let mut b = vec![(daten.len() + 3) as u8, z, t];
         b.extend_from_slice(daten);

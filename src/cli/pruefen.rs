@@ -40,15 +40,7 @@ pub(super) fn sprache_cmd(setzen: Option<String>, vorlage: Option<String>, datei
         println!("{}", tr!("Sprache: {a}", a = i18n::sprache()));
     }
     if let Some(c) = vorlage {
-        let p = datei.unwrap_or_else(|| ecu_werkbank::history::data_dir().join("sprachen").join(format!("{c}.toml")));
-        if p.exists() {
-            // vorhandene Datei sichern, ihre Übersetzungen stecken schon in der Vorlage
-            std::fs::copy(&p, p.with_extension("toml.bak"))?;
-        }
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        ecu_werkbank::ablage::schreiben(&p, i18n::vorlage(&c))?;
+        let p = i18n::vorlage_schreiben(&c, datei)?;
         let (da, alle) = i18n::abdeckung(&c);
         println!("{}", tr!("Vorlage geschrieben: {a}  ({da} von {alle} Texten übersetzt)", a = p.display(), da = da, alle = alle));
         println!("{}", tr!("Rechts die Übersetzung eintragen; leere Zeilen bleiben deutsch. Wirkt beim nächsten Start."));

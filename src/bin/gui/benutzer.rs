@@ -10,6 +10,8 @@ pub(super) enum Anmeldung {
     Ersteinrichtung,
     /// Kontendatei beschädigt oder unstimmig
     Kaputt(String),
+    /// Kontendatei gerade nicht lesbar (z. B. gesperrt): nicht neu einrichten
+    Unlesbar(String),
     /// Namen wählen
     Auswahl,
     /// Jemand ist angemeldet
@@ -18,6 +20,8 @@ pub(super) enum Anmeldung {
 
 pub(super) fn anmeldung_zustand(geladen: &anyhow::Result<Option<Konten>>, angemeldet: bool) -> Anmeldung {
     match geladen {
+        // Lesefehler (Rechte, Sperre …) heißt nicht „kaputt“: dann kein „Neu einrichten“
+        Err(e) if e.chain().any(|u| u.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() != std::io::ErrorKind::InvalidData)) => Anmeldung::Unlesbar(format!("{e:#}")),
         Err(e) => Anmeldung::Kaputt(format!("{e:#}")),
         Ok(None) => Anmeldung::Ersteinrichtung,
         Ok(Some(_)) if angemeldet => Anmeldung::Angemeldet,
@@ -155,10 +159,10 @@ impl BenutzerUi {
     fn speichern(&mut self, k: Konten) {
         match k.speichern(&rechte::konten_pfad()) {
             Ok(()) => {
-                // eigene Stufe evtl. geändert: Sitzung auffrischen
-                let (name, _, _) = rechte::angemeldet();
-                if let Some(konto) = k.finden(&name) {
-                    rechte::anmelden(konto);
+                // eigene Stufe oder PIN evtl. geändert, Konto evtl. gelöscht
+                rechte::konto_aktualisieren(&k);
+                if !rechte::hat_konto() {
+                    self.angemeldet = false;
                 }
                 self.geladen = Ok(Some(k));
                 self.meldung = tr!("Gespeichert.");
@@ -185,6 +189,7 @@ impl App {
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
         self.pin_dialog(ctx);
+        self.sprachvorlage_fenster(ctx);
         false
     }
 
@@ -236,6 +241,16 @@ impl App {
                         }
                     }
                 }
+                Anmeldung::Unlesbar(text) => {
+                    ui.colored_label(egui::Color32::from_rgb(220, 80, 60), tr!("Die Kontendatei lässt sich gerade nicht lesen:"));
+                    ui.label(&text);
+                    ui.add_space(8.0);
+                    ui.label(tr!("Die Datei ist nicht beschädigt, nur nicht lesbar (z. B. fehlende Rechte). Bitte die Ursache beheben."));
+                    if ui.button(tr!("Erneut versuchen")).clicked() {
+                        b.geladen = Konten::laden(&rechte::konten_pfad());
+                        b.meldung.clear();
+                    }
+                }
                 Anmeldung::Auswahl => {
                     ui.strong(tr!("Wer arbeitet?"));
                     ui.add_space(6.0);
@@ -258,14 +273,14 @@ impl App {
                         let r = ui.add(egui::TextEdit::singleline(&mut b.pin).password(true).desired_width(160.0));
                         r.request_focus();
                         if ui.button(tr!("Anmelden")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                            match b.konten().and_then(|k| k.finden(&n)).cloned() {
-                                Some(k) if k.pin_pruefen(&b.pin) => {
-                                    rechte::anmelden(&k);
+                            match b.konten().and_then(|k| k.finden(&n)).cloned().map(|k| rechte::pin_anmelden(&k, &b.pin)) {
+                                Some(Ok(())) => {
                                     b.angemeldet = true;
                                     b.gewaehlt = None;
                                     b.meldung.clear();
                                 }
-                                _ => b.meldung = tr!("PIN falsch."),
+                                Some(Err(e)) => b.meldung = format!("{e:#}"),
+                                None => b.meldung = tr!("PIN falsch."),
                             }
                             b.pin.clear();
                         }
@@ -297,12 +312,39 @@ impl App {
         if wirksam < konto && ui.button(tr!("🔓 {a}", a = konto.name())).on_hover_text(tr!("Nach Leerlauf: Stufe mit der PIN zurückholen")).clicked() {
             self.benutzer.anheben = Some(String::new());
         }
-        // Hinweis auf die Simulation nur im Tooltip: die obere Leiste ist schmal
-        let mut hilfe = tr!("Angemeldet; wirksame Stufe (nach Leerlauf „Lesen & Werkstatt“)");
+        ui.label(format!("👤 {name} · {}", wirksam.name())).on_hover_text(tr!("Angemeldet; wirksame Stufe (nach Leerlauf „Lesen & Werkstatt“)"));
+        // kurz sichtbar, Erklärung im Tooltip: die obere Leiste ist schmal
         if self.backend().ist_simulation() {
-            hilfe = format!("{hilfe}\n{}", tr!("Simulation – alles bis Codieren erlaubt"));
+            ui.label(egui::RichText::new(tr!("Simulation")).color(egui::Color32::from_rgb(230, 160, 40)).strong())
+                .on_hover_text(tr!("Simulation – alles bis Codieren erlaubt, nichts wird ins Eingriffsprotokoll geschrieben"));
         }
-        ui.label(format!("👤 {name} · {}", wirksam.name())).on_hover_text(hilfe);
+    }
+
+    /// „Eigene Sprache“: Vorlage zum Übersetzen in den Datenordner schreiben.
+    fn sprachvorlage_fenster(&mut self, ctx: &egui::Context) {
+        let Some(mut code) = self.sprachvorlage.take() else { return };
+        let mut offen = true;
+        let mut fertig = false;
+        egui::Window::new(tr!("🌐 Eigene Sprache")).collapsible(false).resizable(false).open(&mut offen).show(ctx, |ui| {
+            ui.label(tr!("Schreibt eine Vorlage mit allen Texten. Rechts die Übersetzung eintragen; leere Zeilen bleiben deutsch. Die Sprache erscheint danach im Menü (nach Neustart vollständig)."));
+            ui.horizontal(|ui| {
+                ui.label(tr!("Sprachkürzel:"));
+                ui.add(egui::TextEdit::singleline(&mut code).hint_text("fr").desired_width(50.0));
+                if ui.button(tr!("Vorlage schreiben")).clicked() {
+                    match ecu_werkbank::i18n::vorlage_schreiben(&code, None) {
+                        Ok(p) => {
+                            let (da, alle) = ecu_werkbank::i18n::abdeckung(&code.trim().to_lowercase());
+                            self.status = tr!("Vorlage geschrieben: {a}  ({da} von {alle} Texten übersetzt)", a = p.display(), da = da, alle = alle);
+                            fertig = true;
+                        }
+                        Err(e) => self.status = format!("{e:#}"),
+                    }
+                }
+            });
+        });
+        if offen && !fertig {
+            self.sprachvorlage = Some(code);
+        }
     }
 
     fn pin_dialog(&mut self, ctx: &egui::Context) {
@@ -469,6 +511,15 @@ mod tests {
         assert!(matches!(anmeldung_zustand(&Err(anyhow::anyhow!("kaputt")), false), Anmeldung::Kaputt(t) if t.contains("kaputt")));
         assert_eq!(anmeldung_zustand(&Ok(Some(k.clone())), false), Anmeldung::Auswahl);
         assert_eq!(anmeldung_zustand(&Ok(Some(k)), true), Anmeldung::Angemeldet);
+    }
+
+    #[test]
+    fn lesefehler_ist_nicht_kaputt() {
+        // z. B. Datei gerade gesperrt: nicht „Neu einrichten“ anbieten
+        let gesperrt = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied)).context("benutzer.toml lesen");
+        assert!(matches!(anmeldung_zustand(&Err(gesperrt), false), Anmeldung::Unlesbar(_)));
+        let kein_text = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::InvalidData));
+        assert!(matches!(anmeldung_zustand(&Err(kein_text), false), Anmeldung::Kaputt(_)), "kein UTF-8 = beschädigt");
     }
 
     #[test]

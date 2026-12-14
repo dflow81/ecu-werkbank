@@ -96,6 +96,7 @@ impl App {
             baud: 38400,
             tab,
             benutzer: super::benutzer::BenutzerUi::laden(),
+            sprachvorlage: None,
             dark: std::env::var("VAG_HELL").is_err(), // VAG_HELL=1: helles Design (Handbuch-Bilder)
             fm_job: None,
             fm_progress: String::new(),

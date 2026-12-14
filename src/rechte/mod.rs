@@ -15,7 +15,7 @@ pub use freigabe::{mit_freigabe, verbindung_ist_sim, verbindung_merken, Freigabe
 pub use konten::{konten_pfad, Konten, Konto};
 pub use netz::{ist_gesperrt, netz_pruefen, Protokoll};
 pub use protokoll::protokoll_lesen;
-pub use sitzung::{abmelden, angemeldet, anheben, anmelden, darf, fahrzeug_setzen, hat_konto, kommandozeile, leerlauf};
+pub use sitzung::{abmelden, angemeldet, anheben, anmelden, darf, fahrzeug_setzen, hat_konto, kommandozeile, konto_aktualisieren, leerlauf, pin_anmelden};
 
 /// Was ein Konto am Auto darf. Jede Stufe darf alles, was die darunter darf.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug, Hash)]

@@ -9,7 +9,7 @@ use super::{Aktion, Konto, Stufe};
 use crate::tr;
 use anyhow::{bail, Result};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Gibt es schon einen Flash-Ablauf? Bis dahin ist Flashen immer gesperrt.
 pub const FLASH_ABLAUF_VORHANDEN: bool = false;
@@ -24,11 +24,15 @@ pub struct Sitzung {
     pub wirksam: Stufe,
     /// Schlüssel des aktuellen Fahrzeugs (Ordnername), falls bekannt
     pub fahrzeug: Option<String>,
+    /// Falsche PINs in Folge (bleibt über An- und Abmelden erhalten)
+    fehl: u32,
+    /// Bis wann nach zu vielen falschen PINs keine PIN geprüft wird
+    gesperrt_bis: Option<Instant>,
 }
 
 impl Default for Sitzung {
     fn default() -> Self {
-        Sitzung { name: "Kommandozeile".into(), konto: None, konto_stufe: Stufe::Lesen, wirksam: Stufe::Lesen, fahrzeug: None }
+        Sitzung { name: "Kommandozeile".into(), konto: None, konto_stufe: Stufe::Lesen, wirksam: Stufe::Lesen, fahrzeug: None, fehl: 0, gesperrt_bis: None }
     }
 }
 
@@ -55,16 +59,16 @@ fn mit<R>(f: impl FnOnce(&mut Sitzung) -> R) -> R {
 /// Anmelden (die PIN prüft der Aufrufer mit [`Konto::pin_pruefen`]).
 pub fn anmelden(konto: &Konto) {
     mit(|s| {
-        let fahrzeug = s.fahrzeug.take();
-        *s = Sitzung { name: konto.name.clone(), konto: Some(konto.clone()), konto_stufe: konto.stufe, wirksam: konto.stufe, fahrzeug };
+        let alt = std::mem::take(s);
+        *s = Sitzung { name: konto.name.clone(), konto: Some(konto.clone()), konto_stufe: konto.stufe, wirksam: konto.stufe, ..alt };
     });
 }
 
 /// Abmelden: zurück zur Sitzung ohne Konto (Stufe Lesen).
 pub fn abmelden() {
     mit(|s| {
-        let fahrzeug = s.fahrzeug.take();
-        *s = Sitzung { fahrzeug, ..Sitzung::default() };
+        let alt = std::mem::take(s);
+        *s = Sitzung { fahrzeug: alt.fahrzeug, fehl: alt.fehl, gesperrt_bis: alt.gesperrt_bis, ..Sitzung::default() };
     });
 }
 
@@ -83,16 +87,65 @@ pub fn hat_konto() -> bool {
     mit(|s| s.konto.is_some())
 }
 
+/// Wartezeit nach `fehl` falschen PINs in Folge: die ersten zwei frei, dann
+/// 5 s, 10 s, 20 s … höchstens 5 Minuten.
+pub fn wartezeit(fehl: u32) -> Duration {
+    if fehl < 3 {
+        return Duration::ZERO;
+    }
+    let faktor = 1u64.checked_shl(fehl - 3).unwrap_or(u64::MAX);
+    Duration::from_secs(5u64.saturating_mul(faktor).min(300))
+}
+
+/// PIN-Prüfung mit Wartezeit nach Fehlversuchen.
+fn pin_gedrosselt(s: &mut Sitzung, pruefen: impl FnOnce() -> bool) -> Result<()> {
+    if let Some(bis) = s.gesperrt_bis {
+        let jetzt = Instant::now();
+        if jetzt < bis {
+            bail!(tr!("Zu viele falsche PINs — bitte {a} s warten.", a = (bis - jetzt).as_secs() + 1));
+        }
+    }
+    if pruefen() {
+        s.fehl = 0;
+        s.gesperrt_bis = None;
+        return Ok(());
+    }
+    s.fehl = s.fehl.saturating_add(1);
+    let w = wartezeit(s.fehl);
+    s.gesperrt_bis = (!w.is_zero()).then(|| Instant::now() + w);
+    bail!(tr!("PIN falsch."))
+}
+
+/// Mit PIN anmelden (mit Wartezeit nach Fehlversuchen).
+pub fn pin_anmelden(konto: &Konto, pin: &str) -> Result<()> {
+    mit(|s| pin_gedrosselt(s, || konto.pin_pruefen(pin)))?;
+    anmelden(konto);
+    Ok(())
+}
+
 /// Nach Leerlauf die wirksame Stufe wieder auf die des Kontos heben.
 pub fn anheben(pin: &str) -> Result<()> {
-    mit(|s| match &s.konto {
-        Some(k) if k.pin_pruefen(pin) => {
-            s.wirksam = s.konto_stufe;
-            Ok(())
-        }
-        Some(_) => bail!(tr!("PIN falsch.")),
-        None => bail!(tr!("Niemand angemeldet.")),
+    mit(|s| {
+        let Some(k) = s.konto.clone() else { bail!(tr!("Niemand angemeldet.")) };
+        pin_gedrosselt(s, || k.pin_pruefen(pin))?;
+        s.wirksam = s.konto_stufe;
+        Ok(())
     })
+}
+
+/// Angemeldetes Konto nach einer Änderung der Kontendatei nachführen: neue PIN
+/// und Stufe gelten sofort; ist das Konto weg, wird abgemeldet.
+pub fn konto_aktualisieren(konten: &super::Konten) {
+    let Some(name) = mit(|s| s.konto.as_ref().map(|k| k.name.clone())) else { return };
+    match konten.finden(&name) {
+        None => abmelden(),
+        Some(neu) => mit(|s| {
+            let voll = s.wirksam >= s.konto_stufe;
+            s.konto = Some(neu.clone());
+            s.konto_stufe = neu.stufe;
+            s.wirksam = if voll { neu.stufe } else { s.wirksam.min(neu.stufe) };
+        }),
+    }
 }
 
 /// Leerlauf melden: ab `grenze` fällt die wirksame Stufe auf Lesen,
@@ -202,6 +255,52 @@ mod tests {
         drop(f);
         leerlauf(Duration::from_secs(5000), Duration::from_secs(900));
         assert_eq!(angemeldet().2, Stufe::Lesen);
+    }
+
+    #[test]
+    fn falsche_pins_sperren_eine_weile() {
+        assert_eq!(wartezeit(2), Duration::ZERO);
+        assert_eq!(wartezeit(3), Duration::from_secs(5));
+        assert_eq!(wartezeit(4), Duration::from_secs(10));
+        assert_eq!(wartezeit(40), Duration::from_secs(300));
+        let _w = test_sitzung("Meister", Stufe::Codieren);
+        leerlauf(Duration::from_secs(901), Duration::from_secs(900));
+        for _ in 0..3 {
+            assert!(anheben("0000").is_err());
+        }
+        let e = anheben("4711").unwrap_err();
+        assert_eq!(angemeldet().2, Stufe::Lesen, "auch die richtige PIN wartet: {e:#}");
+    }
+
+    #[test]
+    fn pin_anmelden_prueft_und_zaehlt() {
+        let _w = test_sitzung("Gast", Stufe::Lesen);
+        let k = super::super::Konten::erstes_anlegen("Meister", "4711").unwrap();
+        let m = k.finden("Meister").unwrap();
+        assert!(pin_anmelden(m, "0000").is_err());
+        assert_eq!(angemeldet().0, "Gast");
+        pin_anmelden(m, "4711").unwrap();
+        assert_eq!(angemeldet(), ("Meister".into(), Stufe::Codieren, Stufe::Codieren));
+    }
+
+    #[test]
+    fn konto_folgt_der_kontendatei() {
+        let _w = test_sitzung("Meister", Stufe::Codieren);
+        // neue PIN für Meister
+        let mut k = super::super::Konten::erstes_anlegen("Verwalter", "4711").unwrap();
+        k.anlegen("Meister", Stufe::Codieren, false, Some("9999")).unwrap();
+        konto_aktualisieren(&k);
+        leerlauf(Duration::from_secs(901), Duration::from_secs(900));
+        assert!(anheben("4711").is_err(), "alte PIN gilt nicht mehr");
+        anheben("9999").unwrap();
+        // auf Lesen gesetzt
+        k.stufe_setzen("Meister", Stufe::Lesen).unwrap();
+        konto_aktualisieren(&k);
+        assert_eq!(angemeldet().2, Stufe::Lesen);
+        // gelöscht: abgemeldet
+        k.loeschen("Meister").unwrap();
+        konto_aktualisieren(&k);
+        assert!(!hat_konto());
     }
 
     #[test]

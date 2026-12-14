@@ -768,14 +768,14 @@ mod tests {
         assert!(matches!(&r[0].ausgang, Ausgang::Abgelehnt(t) if t.contains("Login")), "{r:?}");
         // mit hinterlegtem SA2-Login: klappt
         let bytecode = crate::backup::hex(&crate::sim::DEMO_SA2);
-        crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode }).unwrap();
+        crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode }, true).unwrap();
         let r = erg(zurueckschreiben(&be, &s, &g, &[did], true));
         assert_eq!(r[0].ausgang, Ausgang::Bestaetigt, "{r:?}");
         let p = pruefen(&be, &g, "TEST", |_, _| {}).unwrap();
         assert_eq!(p[0].zustand, Zustand::Gleich);
         // falscher Bytecode: Login scheitert, Schreiben wird abgelehnt
         crate::sim::reset();
-        crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode: "68 02 4C".into() }).unwrap();
+        crate::login::setzen("TEST", 0x7E0, crate::login::Methode::Sa2 { level: 3, bytecode: "68 02 4C".into() }, true).unwrap();
         let r = erg(zurueckschreiben(&be, &s, &g, &[did], true));
         assert!(matches!(r[0].ausgang, Ausgang::Abgelehnt(_)), "{r:?}");
         std::env::remove_var("VAG_DATA_DIR");

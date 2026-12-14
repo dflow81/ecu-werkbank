@@ -717,6 +717,7 @@ impl App {
 
     fn ui_anp_zurueck(&mut self, ui: &mut egui::Ui, alle: &[(PathBuf, anpassung::Sicherung)]) {
         let be = self.backend();
+        let sim = be.ist_simulation();
         let m = &mut self.motor;
         let busy = m.anp_job.is_some();
         ui.label(tr!("Schreibt gesicherte Werte zurück ins Steuergerät, z. B. nach dem Tausch. Erst vergleichen (nur lesen), dann die gewünschten Werte anhaken. Kilometerstand, Messwerte und Werte mit anderer Länge werden nie geschrieben. Zündung an, Motor aus, Ladegerät empfohlen."));
@@ -774,7 +775,7 @@ impl App {
                     match ecu_werkbank::backup::parse_hex(&m.anp_login_bc) {
                         Some(b) if !b.is_empty() => {
                             let level = m.anp_login_level.trim().parse::<u8>().unwrap_or(3);
-                            let r = ecu_werkbank::login::setzen(&s.vehicle, g.tx, ecu_werkbank::login::Methode::Sa2 { level, bytecode: ecu_werkbank::backup::hex(&b) });
+                            let r = ecu_werkbank::login::setzen(&s.vehicle, g.tx, ecu_werkbank::login::Methode::Sa2 { level, bytecode: ecu_werkbank::backup::hex(&b) }, sim);
                             m.anp_erg = vec![match r {
                                 Ok(()) => tr!("Login gespeichert ({a} Byte, Level {b}).", a = b.len(), b = level),
                                 Err(e) => tr!("Login: {e}", e = format!("{e:#}")),
@@ -793,7 +794,7 @@ impl App {
                 }
                 ui.label(tr!("Ältere Geräte (TP 2.0) nutzen einen festen Login — kein Bytecode nötig. Einschalten und testen."));
                 if ui.button(tr!("KWP-Login (XorKey) aktivieren")).clicked() {
-                    let r = ecu_werkbank::login::setzen(&s.vehicle, id, ecu_werkbank::login::Methode::KwpXor { ecu_index: ecu_werkbank::login::KWP_ECU_INDEX_STANDARD });
+                    let r = ecu_werkbank::login::setzen(&s.vehicle, id, ecu_werkbank::login::Methode::KwpXor { ecu_index: ecu_werkbank::login::KWP_ECU_INDEX_STANDARD }, sim);
                     m.anp_erg = vec![match r {
                         Ok(()) => tr!("KWP-Login aktiviert (Index {a}).", a = ecu_werkbank::login::KWP_ECU_INDEX_STANDARD),
                         Err(e) => tr!("Login: {e}", e = format!("{e:#}")),

@@ -94,9 +94,14 @@ pub fn verbindung_ist_sim() -> bool {
     VERBINDUNG_SIM.with(|v| v.get())
 }
 
+/// id aus Sekunde, Prozess und Zähler: Oberfläche und Kommandozeile, die in
+/// derselben Sekunde schreiben, bekommen verschiedene ids.
+fn id_aus(sek: u64, pid: u32, n: u64) -> u64 {
+    (sek << 20) | ((u64::from(pid) & 0xFF) << 12) | (n & 0xFFF)
+}
+
 fn neue_id() -> u64 {
-    let t = crate::report::unix_now();
-    (t << 20) | (NAECHSTE_ID.fetch_add(1, Ordering::Relaxed) & 0xF_FFFF)
+    id_aus(crate::report::unix_now(), std::process::id(), NAECHSTE_ID.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Erlaubnis für einen Eingriff. Gilt, solange das Objekt lebt, nur in diesem Thread.
@@ -251,6 +256,14 @@ impl Drop for Freigabe {
 mod tests {
     use super::*;
     use crate::rechte::{protokoll, sitzung::test_sitzung, Aktion, Stufe};
+
+    #[test]
+    fn ids_zweier_programme_in_derselben_sekunde_verschieden() {
+        // Oberfläche und Kommandozeile zählen beide ab 1
+        assert_ne!(id_aus(1_800_000_000, 4711, 1), id_aus(1_800_000_000, 4712, 1));
+        assert_ne!(id_aus(1_800_000_000, 4711, 1), id_aus(1_800_000_000, 4711, 2));
+        assert!(id_aus(1_800_000_001, 0, 0) > id_aus(1_800_000_000, u32::MAX, u64::MAX), "Zeit zuerst");
+    }
 
     #[test]
     fn freigabe_schreibt_eintrag_mit_name_und_ergebnis() {

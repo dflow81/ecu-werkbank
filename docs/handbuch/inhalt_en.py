@@ -143,8 +143,8 @@ tabelle(["Area", "Pages"], [
 ], [32, 138])
 h2("Language")
 p("At the top right you choose the language (field with the globe). German and English are built in. You create "
-  "another language with the terminal program built from source (<font face='DV-M'>ecu-werkbank sprache --vorlage fr</font>, "
-  "chapter 15): the file contains all texts, "
+  "another language in the same menu with <b>“➕ Own language…”</b>: enter a code (e.g. fr), “Write template”. The file "
+  "in the data folder (subfolder <font face='DV-M'>sprachen</font>) contains all texts, "
   "you enter the translation on the right. Empty lines stay German. On the next start the language can be chosen.")
 h2("Try it without a car")
 p("At the top choose <b>Demo vehicle</b> as the connection type. Next to it you can choose the model: "
@@ -168,12 +168,15 @@ tabelle(["Level", "What it allows"], [
     ["Flashing", "Prepared, no function yet"],
 ], [32, 138])
 p("Buttons your level is not enough for are greyed out; their hint names the level needed. On the demo vehicle and "
-  "on virtual CAN everything up to “Coding” is allowed.")
+  "on virtual CAN everything up to “Coding” is allowed; the top right then shows “Simulation”. ECUWerkbank "
+  "recognises virtual CAN by name: every interface whose name starts with <font face='DV-M'>vcan</font> — a real "
+  "adapter must never be named like that.")
 p("<b>Manage:</b> accounts with the “Manage” tick see the page <b>Users</b> under Tools: create and delete accounts, "
   "change level and PIN, set the idle time. Managing needs a PIN, and one manager always remains. While a change is "
   "running (e.g. an actuator), the user cannot be switched.")
 p("<b>Idle:</b> after 15 minutes without input (adjustable) only “Read &amp; workshop” applies. 🔓 then appears at the "
-  "top right; the PIN brings the level straight back. Never while something is being written.")
+  "top right; the PIN brings the level straight back. From the third wrong PIN in a row, input "
+  "waits briefly (5 seconds, then twice as long each time, at most 5 minutes). Never while something is being written.")
 p("<b>Change log:</b> every write to the car — who, when, which control unit, old and new value, result — and every "
   "blocked attempt is recorded in the vehicle folder (<font face='DV-M'>eingriffe.jsonl</font>, append-only). You see "
   "it under History &amp; trends, in the repair report (changes between the before and after scan) and in the vehicle "

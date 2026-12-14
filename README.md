@@ -50,7 +50,8 @@ Oben rechts in der GUI: Auswahl **🌐 Sprache** (wird gemerkt). Im Terminal:
 `ecu-werkbank --sprache en …` für einen Aufruf oder `ecu-werkbank sprache --setzen en` dauerhaft.
 Ohne Wahl gilt die Systemsprache (`LANG`), sonst Deutsch. `VAG_SPRACHE=en` überschreibt alles.
 
-**Neue Sprache hinzufügen (ohne Programmieren, ohne neu zu bauen):**
+**Neue Sprache hinzufügen (ohne Programmieren, ohne neu zu bauen):** in der Oberfläche im Sprachmenü
+„➕ Eigene Sprache…“, Kürzel eingeben (z. B. `fr`), „Vorlage schreiben“ — oder im Terminal:
 
 ```
 ecu-werkbank sprache --vorlage fr          # schreibt <Datenordner>/sprachen/fr.toml mit allen Texten
@@ -124,8 +125,10 @@ beim allerersten Start legt man das erste Konto an.
   „Benutzer wechseln“ ist gesperrt, solange ein Eingriff läuft.
 - Nach 15 Minuten ohne Eingabe (einstellbar, 1–240) gilt nur noch „Lesen & Werkstatt“; 🔓 oben rechts
   und die PIN holen die Stufe zurück. Während eines Schreibvorgangs wird nie zurückgestuft.
-- Am Demo-Fahrzeug und an virtuellem CAN (`vcan…`) ist alles bis „Codieren“ erlaubt; das wird nicht
-  protokolliert.
+- Ab dem dritten falschen PIN in Folge wartet die Anmeldung (5 s, dann doppelt so lange, höchstens 5 Minuten).
+- Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt; das wird nicht
+  protokolliert, und oben rechts steht „Simulation“. Virtuelles CAN erkennt das Programm **am Namen**:
+  jedes Interface, das mit `vcan` beginnt. Ein echter Adapter darf deshalb nie so heißen.
 - **Eingriffsprotokoll:** Jeder Schreibvorgang am Auto und jeder gesperrte Versuch steht in
   `fahrzeuge/<Fahrzeug>/eingriffe.jsonl` (nur ergänzt) und erscheint in der Historie, im
   Reparaturbericht und in der Fahrzeugakte. Lässt es sich nicht schreiben, wird nicht ans Auto geschrieben.

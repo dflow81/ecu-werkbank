@@ -52,7 +52,8 @@ Top right in the GUI: **🌐 Language** selector (remembered). In the terminal:
 Without a choice the system language (`LANG`) applies, otherwise German. `VAG_SPRACHE=en`
 overrides everything.
 
-**Adding a new language (no programming, no rebuild):**
+**Adding a new language (no programming, no rebuild):** in the program, language menu
+“➕ Own language…”, enter a code (e.g. `fr`), “Write template” — or in the terminal:
 
 ```
 ecu-werkbank sprache --vorlage fr          # writes <data folder>/sprachen/fr.toml with all texts
@@ -126,7 +127,10 @@ start you create the first account.
   “Switch user” is locked while a change is running.
 - After 15 minutes without input (adjustable, 1–240) only “Read & workshop” applies; 🔓 at the top
   right and the PIN bring the level back. Never during a write.
-- On the demo vehicle and on virtual CAN (`vcan…`) everything up to “Coding” is allowed and not logged.
+- From the third wrong PIN in a row, login waits (5 s, then twice as long each time, at most 5 minutes).
+- On the demo vehicle and on virtual CAN everything up to “Coding” is allowed and not logged; the top
+  right shows “Simulation”. Virtual CAN is recognised **by name**: every interface whose name starts
+  with `vcan`. A real adapter must therefore never be named like that.
 - **Change log:** every write to the car and every blocked attempt goes into
   `fahrzeuge/<vehicle>/eingriffe.jsonl` (append-only) and shows up in the history, the repair report
   and the vehicle file. If it cannot be written, nothing is written to the car.

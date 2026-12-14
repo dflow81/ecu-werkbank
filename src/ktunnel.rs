@@ -134,7 +134,7 @@ impl<I: CanIo> KTunnel<I> {
     }
 
     /// Nachricht senden: Frames zu 7 Byte, `2n` … `3n`.
-    pub fn senden_nachricht(&mut self, daten: &[u8]) -> Result<()> {
+    fn senden_nachricht(&mut self, daten: &[u8]) -> Result<()> {
         let teile: Vec<&[u8]> = if daten.is_empty() { vec![&[][..]] } else { daten.chunks(7).collect() };
         for (i, t) in teile.iter().enumerate() {
             let op = if i + 1 == teile.len() { 0x30 } else { 0x20 };

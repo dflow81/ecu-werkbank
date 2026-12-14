@@ -438,6 +438,8 @@ struct FilmState {
 struct App {
     /// Anmeldung, Leerlauf und Kontenverwaltung
     benutzer: benutzer::BenutzerUi,
+    /// Fenster „Eigene Sprache“ offen: eingegebenes Sprachkürzel
+    sprachvorlage: Option<String>,
     /// Programm-Update (GitHub)
     upd: aktualisieren::UpdZustand,
     labels_dir: PathBuf,
@@ -1347,6 +1349,10 @@ impl eframe::App for App {
                             if ui.selectable_label(*c == aktuell, n).clicked() && *c != aktuell {
                                 ecu_werkbank::i18n::set_sprache(c, true);
                             }
+                        }
+                        ui.separator();
+                        if ui.selectable_label(false, tr!("➕ Eigene Sprache…")).clicked() {
+                            self.sprachvorlage = Some(String::new());
                         }
                     });
                     self.benutzer.rechts_breite = ui.min_rect().width() + 8.0;

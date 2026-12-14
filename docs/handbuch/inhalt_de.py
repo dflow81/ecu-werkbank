@@ -141,8 +141,8 @@ tabelle(["Bereich", "Unterseiten"], [
 ], [32, 138])
 h2("Sprache")
 p("Oben rechts wählst du die Sprache (Feld mit der Weltkugel). Eingebaut sind Deutsch und Englisch. Eine weitere Sprache legst du "
-  "mit dem Terminal-Programm aus dem Quellcode an (<font face='DV-M'>ecu-werkbank sprache --vorlage fr</font>, "
-  "Kapitel 15): Die Datei enthält alle Texte, rechts trägst du die "
+  "im selben Menü mit <b>„➕ Eigene Sprache…“</b> an: Kürzel eingeben (z. B. fr), „Vorlage schreiben“. Die Datei "
+  "im Datenordner (Unterordner <font face='DV-M'>sprachen</font>) enthält alle Texte, rechts trägst du die "
   "Übersetzung ein. Leere Zeilen bleiben deutsch. Beim nächsten Start steht die Sprache zur Wahl.")
 h2("Ohne Auto ausprobieren")
 p("Oben bei der Verbindungsart <b>Demo-Fahrzeug</b> wählen. Daneben kannst du das Modell wählen: "
@@ -167,12 +167,15 @@ tabelle(["Stufe", "Was sie erlaubt"], [
     ["Flashen", "Vorbereitet, noch ohne Funktion"],
 ], [32, 138])
 p("Knöpfe, für die deine Stufe nicht reicht, sind ausgegraut; der Hinweis daran nennt die nötige Stufe. Am "
-  "Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt.")
+  "Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt; oben rechts steht dann „Simulation“. "
+  "Virtuelles CAN erkennt ECUWerkbank am Namen: jedes Interface, das mit <font face='DV-M'>vcan</font> beginnt — ein "
+  "echter Adapter darf nie so heißen.")
 p("<b>Verwalten:</b> Wer den Haken „Verwalten“ hat, sieht unter Werkzeuge die Seite <b>Benutzer</b>: Konten anlegen "
   "und löschen, Stufe und PIN ändern, die Leerlaufzeit einstellen. Wer verwaltet, braucht eine PIN, und ein Verwalter "
   "bleibt immer übrig. Solange ein Eingriff läuft (z. B. ein Stellglied), lässt sich der Benutzer nicht wechseln.")
 p("<b>Leerlauf:</b> Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &amp; Werkstatt“. Oben rechts "
-  "erscheint dann 🔓; mit der PIN ist die Stufe sofort zurück. Während ein Schreibvorgang läuft, wird nie "
+  "erscheint dann 🔓; mit der PIN ist die Stufe sofort zurück. Ab dem dritten falschen PIN in Folge "
+  "wartet die Eingabe kurz (5 Sekunden, dann jeweils doppelt so lange, höchstens 5 Minuten). Während ein Schreibvorgang läuft, wird nie "
   "zurückgestuft.")
 p("<b>Eingriffsprotokoll:</b> Jeder Schreibvorgang am Auto — wer, wann, welches Steuergerät, alter und neuer Wert, "
   "Ergebnis — und jeder gesperrte Versuch wird im Fahrzeugordner festgehalten (<font face='DV-M'>eingriffe.jsonl</font>, "

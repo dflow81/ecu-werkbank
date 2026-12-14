@@ -412,15 +412,15 @@ pub(super) fn login_cmd(be: &Backend, geraet: Option<u16>, sa2: Option<String>, 
         return Ok(());
     }
     if kwp {
-        login::setzen(&v.key, id, Methode::KwpXor { ecu_index: index })?;
+        login::setzen(&v.key, id, Methode::KwpXor { ecu_index: index }, be.ist_simulation())?;
         println!("{}", tr!("KWP-Login (XorKey, Index {b}) für {a} hinterlegt.", a = format!("{id:#05x}"), b = index));
     } else if let Some(bc) = sa2 {
         let roh = ecu_werkbank::backup::parse_hex(&bc).context(tr!("SA2-Bytecode ist kein gültiges Hex"))?;
-        login::setzen(&v.key, id, Methode::Sa2 { level, bytecode: ecu_werkbank::backup::hex(&roh) })?;
+        login::setzen(&v.key, id, Methode::Sa2 { level, bytecode: ecu_werkbank::backup::hex(&roh) }, be.ist_simulation())?;
         println!("{}", tr!("SA2-Login für {a} hinterlegt (Level {b}, {c} Byte).", a = format!("{id:#05x}"), b = level, c = roh.len()));
     } else if let Some(k) = key {
         let roh = ecu_werkbank::backup::parse_hex(&k).context(tr!("Key ist kein gültiges Hex"))?;
-        login::setzen(&v.key, id, Methode::FesterKey { level, key: ecu_werkbank::backup::hex(&roh) })?;
+        login::setzen(&v.key, id, Methode::FesterKey { level, key: ecu_werkbank::backup::hex(&roh) }, be.ist_simulation())?;
         println!("{}", tr!("Fester-Key-Login für {a} hinterlegt (Level {b}).", a = format!("{id:#05x}"), b = level));
     }
     if test {

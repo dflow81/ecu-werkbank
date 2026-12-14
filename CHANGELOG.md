@@ -22,8 +22,12 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Sicherheitsnetz:** Schreibende Dienste (UDS, KWP2000, TP 2.0, K-Leitung) gehen nur mit einer Freigabe
   hinaus; ohne kommt „Gesperrt: … nichts gesendet“. Flash-Dienste sind gesperrt, bis es einen Flash-Ablauf
   gibt. Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt und wird nicht protokolliert.
+  Virtuelles CAN wird am Namen erkannt (Interface beginnt mit `vcan`); oben rechts steht dann „Simulation“.
 - **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
-  neu einrichten.
+  neu einrichten. Ab dem dritten falschen PIN in Folge wartet die Eingabe (5 s, verdoppelt, höchstens 5 Minuten).
+  Ändert ein Verwalter die eigene PIN oder Stufe, gilt das sofort; ein gelöschtes Konto wird abgemeldet.
+  Ist die Kontendatei nur nicht lesbar (z. B. Rechte), wird nicht „Neu einrichten“ angeboten.
+- **Eigene Sprache in der Oberfläche:** Sprachmenü → „➕ Eigene Sprache…“ schreibt die Vorlage zum Übersetzen.
 
 ### Geändert
 - **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur
