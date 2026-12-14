@@ -88,6 +88,7 @@ pub mod fremd;
 pub mod login;
 pub mod notfall;
 pub mod sim;
+pub mod sim_flash;
 pub mod spurexport;
 pub mod swinfo;
 pub mod systems;

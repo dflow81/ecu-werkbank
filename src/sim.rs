@@ -399,6 +399,10 @@ pub fn apply_spec(spec: &str) -> Result<()> {
             set_aus(Some(g));
             continue;
         }
+        if k.trim().eq_ignore_ascii_case("flash") {
+            crate::sim_flash::setze_fehler(crate::sim_flash::Fehler::parse(v)?);
+            continue;
+        }
         if k.trim().eq_ignore_ascii_case("kauf") {
             set_manipuliert(v.trim().eq_ignore_ascii_case("manipuliert"));
             continue;
@@ -463,6 +467,8 @@ fn demo_module() -> Module {
             uds(0x01, 0x7E0, "Motor", "8K0907115B", "1.4l R4 TSI", vec![([0x01, 0x01, 0x08], 0x2F), ([0x03, 0x00, 0x00], 0x24)], vec![0x00, 0x1A, 0x07]),
             uds(0x02, 0x7E1, "Getriebe", "0B5300036", "DSG DQ200", vec![([0x07, 0x30, 0x00], 0x28)], vec![0x01, 0x00]),
             uds(0x03, 0x7E2, "Bremsen (ABS)", "8K0614517", "ESP MK100", vec![], vec![0x11, 0x00, 0x07]),
+            // Bootloader-Testgerät: Dienste kommen aus sim_flash
+            uds(0x0F, crate::sim_flash::TX, "Flash-Testgerät", "5Q0000000T", "Bootloader", vec![], vec![]),
         ],
         vec![
             kwp(0x01, Ident::Demo { part: "03G906016", name: "MOTORELEKTRONIK" }, vec![(16684, 0x23)]),
@@ -488,6 +494,8 @@ fn golf6_module() -> Module {
         // Radio: VW-Fehlernummer 0x100006 = 1048582 (das echte RNS 310 nennt
         // sein Format nicht — Herstelleradresse), aktuell + gespeichert
         u(0x76C, 0x7D6, "Radio/Navigation", "3C0035270", "0450", "RNS310", vec![([0x10, 0x00, 0x06], 0x09)]),
+        // Bootloader-Testgerät: Dienste kommen aus sim_flash
+        u(crate::sim_flash::TX, crate::sim_flash::RX, "Flash-Testgerät", "5Q0000000T", "0001", "Bootloader", vec![]),
     ];
     let k = |addr: u8, tx: u16, ident: Ident, dtcs: Vec<(u16, u8)>| KwpModule { tester_tx: Some(tx), ..kwp(addr, ident, dtcs) };
     let mut motor = k(0x01, 0x740, Ident::Vag { teil: "03C906016", sw: *b"5049", name: "MED17.5.5       G" }, vec![(8851, 0x20)]);
@@ -546,6 +554,7 @@ pub fn loeschanfragen() -> usize {
 
 /// Demo-Fahrzeug in den Ausgangszustand (Fehlerspeicher, Codierung, Muster).
 pub fn reset() {
+    crate::sim_flash::zuruecksetzen();
     *car().lock().unwrap() = Car::new();
     if let Some(a) = aufnahme_aktiv() {
         a.zuruecksetzen();
@@ -867,6 +876,10 @@ fn obd_pid(l: &Live, dtc_count: usize, pid: u8, manip: bool) -> Option<Vec<u8>> 
 pub fn uds_response(tx: u16, req: &[u8]) -> Option<Vec<u8>> {
     if let Some(a) = aufnahme_aktiv() {
         return a.uds_antwort(tx, req);
+    }
+    if tx == crate::sim_flash::TX {
+        // leere Antwort = das Gerät schweigt
+        return Some(crate::sim_flash::antwort(req)).filter(|r| !r.is_empty());
     }
     let tx = if tx == 0x7DF { 0x7E0 } else { tx }; // OBD-Funktionsadresse → Motor
     let mut c = car().lock().unwrap();
@@ -1677,8 +1690,8 @@ mod tests {
         let gw = crate::kwp::gateway_verbauliste(&crate::transport::Backend::Demo);
         set_modell(Modell::Demo);
         let r = r.unwrap();
-        // wie am 28.10.2026 am echten Golf 6: 17 Steuergeräte, 5 Fehler
-        assert_eq!(r.modules.len(), 17, "{:?}", r.modules.iter().map(|m| m.title()).collect::<Vec<_>>());
+        // wie am 28.10.2026 am echten Golf 6: 17 Steuergeräte plus Flash-Testgerät, 5 Fehler
+        assert_eq!(r.modules.len(), 18, "{:?}", r.modules.iter().map(|m| m.title()).collect::<Vec<_>>());
         assert_eq!(r.total_dtcs(), 5);
         let motor = r.modules.iter().find(|m| m.protocol == "TP 2.0" && m.address == Some(0x01)).unwrap();
         assert_eq!(motor.dtcs.as_ref().unwrap()[0].code, "08851");

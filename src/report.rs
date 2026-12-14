@@ -1279,7 +1279,7 @@ mod tests {
         let voll = scan_voll(&be, &db, true, |_| {}).unwrap();
         assert_eq!(voll.offen(), 0, "{}", voll.abdeckung_kurz());
         let tp = voll.modules.iter().find(|m| m.protocol == "TP 2.0" && !matches!(m.address, Some(0x1F | 0x01))).and_then(|m| m.address).expect("TP-2.0-Gerät");
-        let uds = voll.modules.iter().find(|m| m.protocol == "UDS" && !m.can.starts_with("0x7e0")).map(|m| m.can.clone()).expect("UDS-Gerät");
+        let uds = voll.modules.iter().find(|m| m.protocol == "UDS" && !m.can.starts_with("0x7e0") && !m.can.starts_with("0x7e5")).map(|m| m.can.clone()).expect("UDS-Gerät");
         let uds_tx = crate::profil::parse_can(&uds).unwrap().0;
         // ein Gerät aus, eins mit unlesbarem Fehlerspeicher
         crate::sim::set_aus(Some(tp));

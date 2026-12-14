@@ -1,0 +1,417 @@
+//! Simuliertes Steuergerät mit Flash-Bootloader (CAN-ID 0x7E5, Antwort 0x7ED).
+//! Gegenstelle für die Flash-Funktion: Sitzungen, Freischaltung per SA2, Löschen,
+//! Download, Prüfsumme. Fehlerbilder kommen aus `flash=` (siehe `Fehler`).
+
+use std::sync::Mutex;
+
+/// Test-Freischaltprogramm: rotieren, addieren, XOR. Selbst geschriebenes Gerüst für die
+/// Simulation, KEIN Verfahren eines Herstellers.
+pub const TEST_PROGRAMM: &[u8] = &[0x81, 0x93, 0x13, 0x57, 0x9B, 0xDF, 0x87, 0xA5, 0x5A, 0xC3, 0x3C];
+
+/// CAN-ID, auf die der Bootloader hört, und die seiner Antworten.
+pub const TX: u16 = 0x7E5;
+pub const RX: u16 = 0x7ED;
+
+/// Fehlerbilder aus `flash=abbruch:<n>,crc,freischaltung,bootloader,pending`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fehler {
+    /// Nach dem n-ten Datenblock antwortet das Gerät einmal nicht und fällt in den Bootloader.
+    pub abbruch: Option<usize>,
+    /// Prüfsummen-Routine meldet „nicht in Ordnung“.
+    pub crc: bool,
+    /// Key wird immer abgelehnt.
+    pub freischaltung: bool,
+    /// Nach dem Reset bleibt das Gerät im Bootloader.
+    pub bootloader: bool,
+    /// Löschen meldet erst „Antwort folgt“ (0x78).
+    pub pending: bool,
+}
+
+impl Fehler {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        let mut f = Fehler::default();
+        for t in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let (k, v) = t.split_once(':').unwrap_or((t, ""));
+            match k.to_lowercase().as_str() {
+                "abbruch" => f.abbruch = Some(v.trim().parse().map_err(|_| anyhow::anyhow!("flash=abbruch:<n> erwartet eine Zahl")).and_then(|n: usize| if n == 0 { Err(anyhow::anyhow!("flash=abbruch:<n> ab 1")) } else { Ok(n) })?),
+                "crc" => f.crc = true,
+                "freischaltung" => f.freischaltung = true,
+                "bootloader" => f.bootloader = true,
+                "pending" => f.pending = true,
+                _ => anyhow::bail!("flash={t}: unbekannt (abbruch:<n>, crc, freischaltung, bootloader, pending)"),
+            }
+        }
+        Ok(f)
+    }
+}
+
+/// Von außen sichtbarer Zustand (für Tests).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimFlashZustand {
+    pub sitzung: u8,
+    pub entsperrt: bool,
+    pub speicher_crc: u32,
+    pub software: String,
+    pub im_bootloader: bool,
+    pub bloecke_empfangen: usize,
+}
+
+struct Sim {
+    fehler: Fehler,
+    sitzung: u8,
+    entsperrt: bool,
+    seed: Option<u32>,
+    seed_zaehler: u32,
+    daten: Vec<u8>,
+    bloecke: usize,
+    zaehler: u8,
+    download: bool,
+    software: String,
+    neue_software: String,
+    erwartete_crc: Option<u32>,
+    geprueft_ok: bool,
+    im_bootloader: bool,
+    stumm_einmal: bool,
+    nachgereicht: Option<Vec<u8>>,
+}
+
+impl Sim {
+    fn neu() -> Self {
+        Self {
+            fehler: Fehler::default(),
+            sitzung: 1,
+            entsperrt: false,
+            seed: None,
+            seed_zaehler: 0,
+            daten: Vec::new(),
+            bloecke: 0,
+            zaehler: 1,
+            download: false,
+            software: "0001".into(),
+            neue_software: "0002".into(),
+            erwartete_crc: None,
+            geprueft_ok: false,
+            im_bootloader: false,
+            stumm_einmal: false,
+            nachgereicht: None,
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn zelle() -> &'static Mutex<Sim> {
+    static S: std::sync::OnceLock<Mutex<Sim>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(Sim::neu()))
+}
+
+#[cfg(test)]
+fn zelle() -> &'static Mutex<Sim> {
+    thread_local!(static S: &'static Mutex<Sim> = Box::leak(Box::new(Mutex::new(Sim::neu()))));
+    S.with(|c| *c)
+}
+
+/// Alles zurück in den Auslieferungszustand (auch die Fehlerbilder).
+pub fn zuruecksetzen() {
+    *zelle().lock().unwrap() = Sim::neu();
+}
+
+/// Fehlerbilder setzen (`flash=`).
+pub fn setze_fehler(f: Fehler) {
+    zelle().lock().unwrap().fehler = f;
+}
+
+/// Software-Stand, den das Gerät nach erfolgreichem Flash und Reset meldet (aus dem Plan).
+pub fn setze_neue_software(s: &str) {
+    zelle().lock().unwrap().neue_software = s.to_string();
+}
+
+/// Prüfsumme, die die Routine 0x0202 erwartet (CRC32 aus dem Plan). Ohne Angabe gilt jede.
+pub fn setze_erwartete_crc(c: Option<u32>) {
+    zelle().lock().unwrap().erwartete_crc = c;
+}
+
+pub fn zustand() -> SimFlashZustand {
+    let s = zelle().lock().unwrap();
+    SimFlashZustand {
+        sitzung: s.sitzung,
+        entsperrt: s.entsperrt,
+        speicher_crc: crate::zip::crc32(&s.daten),
+        software: s.software.clone(),
+        im_bootloader: s.im_bootloader,
+        bloecke_empfangen: s.bloecke,
+    }
+}
+
+/// Zweite Antwort nach einem „Antwort folgt“ (0x78), falls eine ansteht.
+pub fn nachgereicht() -> Option<Vec<u8>> {
+    zelle().lock().unwrap().nachgereicht.take()
+}
+
+fn neg(sid: u8, nrc: u8) -> Vec<u8> {
+    vec![0x7F, sid, nrc]
+}
+
+/// Antwort auf `req`. Leer = das Gerät antwortet nicht.
+pub fn antwort(req: &[u8]) -> Vec<u8> {
+    let mut s = zelle().lock().unwrap();
+    if s.stumm_einmal {
+        s.stumm_einmal = false;
+        return Vec::new();
+    }
+    let Some(&sid) = req.first() else { return Vec::new() };
+    let r = s.verarbeite(sid, req);
+    // Abbruch nach dem n-ten Block: dieser wird noch beantwortet, danach schweigt das Gerät
+    // einmal (Reset) und landet im Bootloader.
+    if sid == 0x36 && r.first() == Some(&0x76) && s.fehler.abbruch == Some(s.bloecke) {
+        s.stumm_einmal = true;
+        s.sitzung = 1;
+        s.entsperrt = false;
+        s.seed = None;
+        s.download = false;
+        s.im_bootloader = true;
+        s.fehler.abbruch = None;
+    }
+    r
+}
+
+impl Sim {
+    fn schreibbar(&self, sid: u8) -> Option<Vec<u8>> {
+        if self.sitzung != 2 {
+            return Some(neg(sid, 0x7F));
+        }
+        if !self.entsperrt {
+            return Some(neg(sid, 0x33));
+        }
+        None
+    }
+
+    fn verarbeite(&mut self, sid: u8, req: &[u8]) -> Vec<u8> {
+        match sid {
+            0x10 => {
+                let sub = req.get(1).copied().unwrap_or(0) & 0x7F;
+                if !(1..=3).contains(&sub) {
+                    return neg(sid, 0x12);
+                }
+                if self.im_bootloader && sub != 2 {
+                    return neg(sid, 0x22);
+                }
+                if sub != self.sitzung {
+                    self.entsperrt = false;
+                    self.seed = None;
+                }
+                self.sitzung = sub;
+                vec![0x50, sub, 0x00, 0x32, 0x01, 0xF4]
+            }
+            0x27 => {
+                if self.sitzung != 2 {
+                    return neg(sid, 0x7F);
+                }
+                match req.get(1) {
+                    Some(0x11) => {
+                        self.seed_zaehler += 1;
+                        let seed = 0x1357_9BDFu32 ^ self.seed_zaehler.wrapping_mul(0x9E37_79B1);
+                        self.seed = Some(seed);
+                        [vec![0x67, 0x11], seed.to_be_bytes().to_vec()].concat()
+                    }
+                    Some(0x12) => {
+                        let Some(seed) = self.seed.take() else { return neg(sid, 0x24) };
+                        let key = req.get(2..6).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                        let soll = crate::flash::sa2::sa2_key(TEST_PROGRAMM, seed).ok();
+                        if self.fehler.freischaltung || key.is_none() || key != soll {
+                            return neg(sid, 0x35);
+                        }
+                        self.entsperrt = true;
+                        vec![0x67, 0x12]
+                    }
+                    _ => neg(sid, 0x12),
+                }
+            }
+            0x34 => {
+                if let Some(n) = self.schreibbar(sid) {
+                    return n;
+                }
+                self.download = true;
+                self.zaehler = 1;
+                self.geprueft_ok = false;
+                vec![0x74, 0x20, 0x04, 0x02]
+            }
+            0x36 => {
+                if let Some(n) = self.schreibbar(sid) {
+                    return n;
+                }
+                let Some(&z) = req.get(1) else { return neg(sid, 0x13) };
+                if !self.download || z != self.zaehler {
+                    return neg(sid, 0x73);
+                }
+                self.daten.extend_from_slice(&req[2..]);
+                self.bloecke += 1;
+                self.zaehler = self.zaehler.wrapping_add(1);
+                vec![0x76, z]
+            }
+            0x37 => {
+                if let Some(n) = self.schreibbar(sid) {
+                    return n;
+                }
+                self.download = false;
+                vec![0x77]
+            }
+            0x31 => self.routine(req),
+            0x2E => {
+                if req.get(1..3) == Some(&[0xF1, 0x5A]) {
+                    vec![0x6E, 0xF1, 0x5A]
+                } else {
+                    neg(sid, 0x31)
+                }
+            }
+            0x22 => {
+                let did = req.get(1..3).map(|b| u16::from_be_bytes([b[0], b[1]]));
+                let wert: Vec<u8> = match did {
+                    Some(0xF187) => b"5Q0000000T".to_vec(),
+                    Some(0xF191) => b"H01".to_vec(),
+                    Some(0xF189) => self.software.clone().into_bytes(),
+                    _ => return neg(sid, 0x31),
+                };
+                [vec![0x62], req[1..3].to_vec(), wert].concat()
+            }
+            0x11 => {
+                // Reset: nach erfolgreichem Flash gilt der neue Software-Stand
+                if self.geprueft_ok {
+                    self.software = self.neue_software.clone();
+                    self.geprueft_ok = false;
+                }
+                self.sitzung = 1;
+                self.entsperrt = false;
+                self.seed = None;
+                self.download = false;
+                self.im_bootloader = self.fehler.bootloader;
+                vec![0x51, req.get(1).copied().unwrap_or(1)]
+            }
+            0x28 => vec![0x68, req.get(1).copied().unwrap_or(0)],
+            0x85 => vec![0xC5, req.get(1).copied().unwrap_or(0)],
+            0x3E => vec![0x7E, 0x00],
+            // Fehlerspeicher: leer (damit der Scan das Gerät als lesbar führt)
+            0x19 => vec![0x59, req.get(1).copied().unwrap_or(2), 0xFF],
+            0x14 => vec![0x54],
+            _ => neg(sid, 0x11),
+        }
+    }
+
+    fn routine(&mut self, req: &[u8]) -> Vec<u8> {
+        if req.get(1) != Some(&0x01) || req.len() < 4 {
+            return neg(0x31, 0x12);
+        }
+        let id = u16::from_be_bytes([req[2], req[3]]);
+        let kopf = vec![0x71, 0x01, req[2], req[3]];
+        match id {
+            0xFF00 => {
+                if let Some(n) = self.schreibbar(0x31) {
+                    return n;
+                }
+                self.daten.clear();
+                self.bloecke = 0;
+                if self.fehler.pending {
+                    self.nachgereicht = Some(kopf);
+                    return neg(0x31, 0x78);
+                }
+                kopf
+            }
+            0x0202 => {
+                if self.sitzung != 2 {
+                    return neg(0x31, 0x7F);
+                }
+                let crc = crate::zip::crc32(&self.daten);
+                let ok = !self.fehler.crc && self.erwartete_crc.is_none_or(|e| e == crc);
+                self.geprueft_ok = ok;
+                [kopf, vec![if ok { 0x00 } else { 0x01 }]].concat()
+            }
+            0xFF01 => {
+                if self.sitzung != 2 {
+                    return neg(0x31, 0x7F);
+                }
+                kopf
+            }
+            _ => neg(0x31, 0x31),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flash::sa2::sa2_key;
+
+    fn frisch() {
+        zuruecksetzen();
+    }
+
+    fn entsperren() {
+        assert_eq!(antwort(&[0x10, 0x02])[0], 0x50);
+        let r = antwort(&[0x27, 0x11]);
+        assert_eq!(&r[..2], &[0x67, 0x11]);
+        let seed = u32::from_be_bytes([r[2], r[3], r[4], r[5]]);
+        let key = sa2_key(TEST_PROGRAMM, seed).unwrap();
+        assert_eq!(antwort(&[vec![0x27, 0x12], key.to_be_bytes().to_vec()].concat()), vec![0x67, 0x12]);
+    }
+
+    #[test]
+    fn bootloader_normalablauf() {
+        frisch();
+        let daten = [0xAAu8; 8];
+        setze_erwartete_crc(Some(crate::zip::crc32(&[daten, daten].concat())));
+        setze_neue_software("0002");
+        assert_eq!(antwort(&[0x22, 0xF1, 0x89]), [vec![0x62, 0xF1, 0x89], b"0001".to_vec()].concat());
+        entsperren();
+        assert_eq!(antwort(&[0x2E, 0xF1, 0x5A, 1, 2, 3]), vec![0x6E, 0xF1, 0x5A]);
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00]), vec![0x71, 0x01, 0xFF, 0x00]);
+        assert_eq!(antwort(&[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 0, 0x10]), vec![0x74, 0x20, 0x04, 0x02]);
+        assert_eq!(antwort(&[vec![0x36, 0x01], daten.to_vec()].concat()), vec![0x76, 0x01]);
+        assert_eq!(antwort(&[vec![0x36, 0x03], daten.to_vec()].concat()), vec![0x7F, 0x36, 0x73]);
+        assert_eq!(antwort(&[vec![0x36, 0x02], daten.to_vec()].concat()), vec![0x76, 0x02]);
+        assert_eq!(antwort(&[0x37]), vec![0x77]);
+        assert_eq!(antwort(&[0x31, 0x01, 0x02, 0x02]), vec![0x71, 0x01, 0x02, 0x02, 0x00]);
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x01]), vec![0x71, 0x01, 0xFF, 0x01]);
+        assert_eq!(antwort(&[0x11, 0x01]), vec![0x51, 0x01]);
+        assert_eq!(antwort(&[0x22, 0xF1, 0x89]), [vec![0x62, 0xF1, 0x89], b"0002".to_vec()].concat());
+        let z = zustand();
+        assert_eq!((z.bloecke_empfangen, z.im_bootloader, z.speicher_crc), (2, false, crate::zip::crc32(&[daten, daten].concat())));
+    }
+
+    #[test]
+    fn ohne_freischaltung_kein_download() {
+        frisch();
+        // ohne Programmiersitzung: allgemeine Ablehnung
+        assert_eq!(antwort(&[0x34, 0x00, 0x44]), vec![0x7F, 0x34, 0x7F]);
+        assert_eq!(antwort(&[0x10, 0x02])[0], 0x50);
+        assert_eq!(antwort(&[0x34, 0x00, 0x44]), vec![0x7F, 0x34, 0x33]);
+        // falscher Key
+        let _ = antwort(&[0x27, 0x11]);
+        assert_eq!(antwort(&[0x27, 0x12, 0, 0, 0, 0]), vec![0x7F, 0x27, 0x35]);
+        assert!(!zustand().entsperrt);
+    }
+
+    #[test]
+    fn abbruch_laesst_bootloader() {
+        frisch();
+        setze_fehler(Fehler::parse("abbruch:2").unwrap());
+        entsperren();
+        assert_eq!(antwort(&[0x34, 0x00, 0x44]), vec![0x74, 0x20, 0x04, 0x02]);
+        assert_eq!(antwort(&[0x36, 0x01, 1, 2]), vec![0x76, 0x01]);
+        assert_eq!(antwort(&[0x36, 0x02, 3, 4]), vec![0x76, 0x02]);
+        assert!(antwort(&[0x36, 0x03, 5, 6]).is_empty(), "nach Block 2 keine Antwort");
+        assert_eq!(antwort(&[0x10, 0x01]), vec![0x7F, 0x10, 0x22]);
+        assert!(zustand().im_bootloader);
+        assert_eq!(antwort(&[0x10, 0x02])[0], 0x50);
+    }
+
+    #[test]
+    fn fehlerbilder_parsen_und_pending() {
+        assert!(Fehler::parse("quatsch").is_err());
+        let f = Fehler::parse("abbruch:2,pending").unwrap();
+        assert_eq!((f.abbruch, f.pending), (Some(2), true));
+        frisch();
+        setze_fehler(f);
+        entsperren();
+        assert_eq!(antwort(&[0x31, 0x01, 0xFF, 0x00]), vec![0x7F, 0x31, 0x78]);
+        assert_eq!(nachgereicht(), Some(vec![0x71, 0x01, 0xFF, 0x00]));
+    }
+}
