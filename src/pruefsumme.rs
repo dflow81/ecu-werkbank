@@ -395,4 +395,79 @@ mod tests {
         assert_eq!(befund.erwartet, 0x11);
         assert!(befund.ok);
     }
+
+    /// CRC-16/ARC-Profil über die 9 ASCII-Bytes "123456789" (bekannter
+    /// Testvektor, siehe `crc16_arc_bekannter_vektor`: Ergebnis 0xBB3D),
+    /// Summenfeld (2 Byte) direkt dahinter bei Index 9.
+    fn crc16_profil(summe_bei: u32, big_endian: bool) -> Profil {
+        Profil {
+            name: "test".to_string(),
+            bereiche: vec![(0, 9)],
+            algorithmus: Algorithmus::Crc16 { poly: 0x8005, init: 0x0000, refin: true, refout: true, xorout: 0x0000 },
+            summe_bei,
+            breite: 16,
+            big_endian,
+        }
+    }
+
+    #[test]
+    fn rundlauf_16_bit_big_endian_schreibt_hochbyte_zuerst() {
+        let mut bild = b"123456789".to_vec();
+        bild.extend_from_slice(&[0x00, 0x00]); // Platzhalter fürs Summenfeld
+        let p = crc16_profil(9, true);
+
+        let geaendert = korrigieren(&mut bild, &p).expect("korrigieren darf hier nicht scheitern");
+        assert!(geaendert);
+        // 0xBB3D big-endian: Hochbyte (0xBB) zuerst, dann Tiefbyte (0x3D).
+        assert_eq!(bild[9], 0xBB);
+        assert_eq!(bild[10], 0x3D);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert!(befund.ok);
+        assert_eq!(befund.erwartet, 0xBB3D);
+        assert_eq!(befund.gefunden, 0xBB3D);
+    }
+
+    #[test]
+    fn rundlauf_16_bit_little_endian_schreibt_tiefbyte_zuerst() {
+        let mut bild = b"123456789".to_vec();
+        bild.extend_from_slice(&[0x00, 0x00]);
+        let p = crc16_profil(9, false);
+
+        let geaendert = korrigieren(&mut bild, &p).expect("korrigieren darf hier nicht scheitern");
+        assert!(geaendert);
+        // 0xBB3D little-endian: Tiefbyte (0x3D) zuerst, dann Hochbyte (0xBB) —
+        // also genau umgekehrt zur big-endian-Variante.
+        assert_eq!(bild[9], 0x3D);
+        assert_eq!(bild[10], 0xBB);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert!(befund.ok);
+        assert_eq!(befund.erwartet, 0xBB3D);
+        assert_eq!(befund.gefunden, 0xBB3D);
+    }
+
+    #[test]
+    fn rundlauf_32_bit_big_endian() {
+        // CRC-32/ISO-HDLC-Testvektor "123456789" → 0xCBF43926 (siehe
+        // crc32_iso_hdlc_bekannter_vektor).
+        let mut bild = b"123456789".to_vec();
+        bild.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        let p = Profil {
+            name: "test".to_string(),
+            bereiche: vec![(0, 9)],
+            algorithmus: Algorithmus::Crc32 { poly: 0x04C1_1DB7, init: 0xFFFF_FFFF, refin: true, refout: true, xorout: 0xFFFF_FFFF },
+            summe_bei: 9,
+            breite: 32,
+            big_endian: true,
+        };
+
+        let geaendert = korrigieren(&mut bild, &p).expect("korrigieren darf hier nicht scheitern");
+        assert!(geaendert);
+        assert_eq!(&bild[9..13], &[0xCB, 0xF4, 0x39, 0x26]);
+
+        let befund = pruefen(&bild, &p).expect("pruefen darf hier nicht scheitern");
+        assert!(befund.ok);
+        assert_eq!(befund.erwartet, 0xCBF4_3926);
+    }
 }
