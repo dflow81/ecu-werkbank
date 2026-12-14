@@ -35,6 +35,7 @@ pub mod canmonitor;
 pub mod db;
 pub mod dbc;
 pub mod firmenkopf;
+pub mod flash;
 pub mod dpf;
 pub mod doip;
 pub mod dtc_db;
