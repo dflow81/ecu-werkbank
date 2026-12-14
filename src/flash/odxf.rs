@@ -194,28 +194,39 @@ fn pruefsumme(c: Node) -> Option<(u32, Pruefsumme)> {
 /// Freischaltung aus den SECURITY-Elementen. `None` = Datei verlangt keine.
 fn freischaltung(sec: &[Node], hinweise: &mut Vec<String>) -> Freischaltung {
     let mut unbekannt = false;
+    let mut gefunden: Option<Freischaltung> = None;
     for s in sec {
         let Some(m) = nachfahren(*s, "SECURITY-METHOD").next() else { continue };
         let typ = m.attribute("TYPE").map(str::to_string).unwrap_or_else(|| m.text().unwrap_or("").split_whitespace().next().unwrap_or("").to_string());
         if typ.eq_ignore_ascii_case("SA2") {
             let text = m.text().unwrap_or("").trim();
             let rest = if m.attribute("TYPE").is_some() { text } else { text.get(typ.len()..).unwrap_or("") };
-            if let Ok(daten) = hex_bytes_lose(rest) {
-                if !daten.is_empty() {
+            match hex_bytes_lose(rest) {
+                Ok(daten) if !daten.is_empty() => {
                     let stufe = m.attribute("LEVEL").and_then(|l| methode(l).ok()).unwrap_or(STUFE_STANDARD);
-                    return Freischaltung::Verfahren { stufe, art: VerfahrenArt::Sa2, daten };
+                    let f = Freischaltung::Verfahren { stufe, art: VerfahrenArt::Sa2, daten };
+                    match &gefunden {
+                        None => gefunden = Some(f),
+                        Some(g) if *g == f => {}
+                        Some(_) => {
+                            hinweise.push(tr!("Mehrere verschiedene SA2-Verfahren in der Datei."));
+                            unbekannt = true;
+                        }
+                    }
+                    continue;
                 }
+                _ => hinweise.push(tr!("SA2-Verfahren ohne lesbare Bytes.")),
             }
-            hinweise.push(tr!("SA2-Verfahren ohne lesbare Bytes."));
         } else {
             hinweise.push(tr!("Verfahren unbekannt: {m}", m = typ));
         }
         unbekannt = true;
     }
-    if unbekannt {
-        Freischaltung::Unbekannt
-    } else {
-        Freischaltung::Keine
+    // Jeder unbekannte Eintrag macht den Plan unausführbar, auch neben einem lesbaren SA2.
+    match (unbekannt, gefunden) {
+        (false, Some(f)) => f,
+        (false, None) => Freischaltung::Keine,
+        (true, _) => Freischaltung::Unbekannt,
     }
 }
 
@@ -457,6 +468,17 @@ mod tests {
         let plan = sessions(&p).unwrap().remove(0).plan;
         assert_eq!(plan.freischaltung, Freischaltung::Verfahren { stufe: 0x11, art: VerfahrenArt::Sa2, daten: vec![0x81, 0x02, 0xAB] });
         assert!(plan.ausfuehrbar().is_ok());
+    }
+
+    #[test]
+    fn odxf_sa2_plus_unbekanntes_verfahren_ist_unbekannt() {
+        let db = datablock("DB1", "BINARY", &intern("01020304"), &segment("0x1000", 4, None));
+        let sec = r#"<SECURITYS><SECURITY><SECURITY-METHOD TYPE="SA2">81 02 AB</SECURITY-METHOD></SECURITY><SECURITY><SECURITY-METHOD>XYZ</SECURITY-METHOD></SECURITY></SECURITYS></SESSION>"#;
+        let p = tmp("g.odx", odx(&SESSION.replace("</SESSION>", sec), &db, "").as_bytes());
+        let s = sessions(&p).unwrap().remove(0);
+        assert_eq!(s.plan.freischaltung, Freischaltung::Unbekannt);
+        assert!(!s.hinweise.is_empty());
+        assert!(s.plan.ausfuehrbar().is_err());
     }
 
     #[test]
