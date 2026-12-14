@@ -2,6 +2,7 @@
 //! (BIN, Intel-HEX, Motorola-S19) mit `.flash.toml`-Beschreibung.
 
 pub mod ablauf;
+pub mod auslesen;
 pub mod frei;
 pub mod odxf;
 pub mod plan;

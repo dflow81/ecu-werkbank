@@ -106,7 +106,12 @@ fn grund(e: &anyhow::Error) -> String {
 /// Bereich lesen. `fortschritt(gelesen, gesamt)` nach jedem Block.
 pub fn lesen(be: &Backend, a: &Auftrag, fortschritt: impl FnMut(u32, u32)) -> Result<Auszug> {
     use crate::rechte::{mit_freigabe, Aktion, Ziel};
-    mit_freigabe(Aktion::SpeicherLesen, Ziel::uds(a.tx), be.ist_simulation(), false, |_| lesen_ohne_freigabe(be, a, fortschritt))
+    mit_freigabe(Aktion::SpeicherLesen, Ziel::uds(a.tx), be.ist_simulation(), false, |_| {
+        let mut f = fortschritt;
+        // Lehnt das Gerät 0x23 ganz ab (typisch: Bootloader), bleibt RequestUpload (0x35).
+        // Geht auch das nicht, gilt die ursprüngliche Fehlermeldung.
+        lesen_ohne_freigabe(be, a, &mut f).or_else(|e| lesen_upload(be, a, &mut f).map_err(|_| e))
+    })
 }
 
 /// Wie [`lesen`]; braucht eine aktive Freigabe `SpeicherLesen`.
@@ -154,6 +159,39 @@ fn lesen_ohne_freigabe(be: &Backend, a: &Auftrag, mut fortschritt: impl FnMut(u3
         let g = z.luecken[0].2.clone();
         bail!(tr!("Nichts lesbar: {a}", a = g));
     }
+    Ok(z)
+}
+
+/// Lesen per RequestUpload (0x35/0x36/0x37) für Geräte, die 0x23 ablehnen. Braucht eine
+/// aktive Freigabe `SpeicherLesen`.
+fn lesen_upload(be: &Backend, a: &Auftrag, mut fortschritt: impl FnMut(u32, u32)) -> Result<Auszug> {
+    if a.laenge == 0 {
+        bail!(tr!("Länge und Blockgröße müssen größer als 0 sein."));
+    }
+    let tp = be.open(a.tx, a.rx)?;
+    let uds = Uds::new(&*tp);
+    uds.diagnostic_session(a.sitzung.unwrap_or(crate::uds::SESSION_DEFAULT)).context(tr!("Steuergerät antwortet nicht (Zündung an?)"))?;
+    // Antwortlänge enthält SID und Blockzähler
+    let max = uds.request_transfer(false, a.von, a.laenge, 0x00).context(tr!("Upload (0x35) abgelehnt"))?;
+    if max <= 2 {
+        bail!(tr!("Upload (0x35) abgelehnt"));
+    }
+    let mut z = Auszug { tx: a.tx, rx: a.rx, von: a.von, laenge: a.laenge, erstellt: crate::report::now_local(), ..Default::default() };
+    let mut zaehler: u8 = 1;
+    let mut adr = a.von;
+    let ende = a.von.saturating_add(a.laenge);
+    while adr < ende {
+        let d = uds.transfer_data(zaehler, &[]).with_context(|| tr!("Upload bei {a} abgebrochen", a = format!("{adr:#010x}")))?;
+        if d.is_empty() {
+            bail!(tr!("Upload bei {a} abgebrochen", a = format!("{adr:#010x}")));
+        }
+        let n = d.len().min((ende - adr) as usize);
+        z.stuecke.push((adr, d[..n].to_vec()));
+        adr += n as u32;
+        zaehler = zaehler.wrapping_add(1);
+        fortschritt(adr - a.von, a.laenge);
+    }
+    uds.transfer_exit()?;
     Ok(z)
 }
 

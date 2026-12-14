@@ -49,6 +49,13 @@ impl Fehler {
     }
 }
 
+/// Inhalt des Bootloader-Speichers an `adresse` beim Auslesen per RequestUpload (0x35/0x36).
+/// Deterministisch, damit Tests das Ergebnis nachrechnen können. Das Gerät lehnt 0x23 ab
+/// (Dienst nicht unterstützt) und liefert Speicher nur über den Upload.
+pub fn upload_byte(adresse: u32) -> u8 {
+    (adresse.wrapping_mul(31).wrapping_add(7) >> 1) as u8 ^ 0x5A
+}
+
 /// Von außen sichtbarer Zustand (für Tests).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimFlashZustand {
@@ -70,6 +77,8 @@ struct Sim {
     bloecke: usize,
     zaehler: u8,
     download: bool,
+    /// Upload läuft: nächste Adresse und Rest in Bytes
+    upload: Option<(u32, u32)>,
     software: String,
     neue_software: String,
     erwartete_crc: Option<u32>,
@@ -92,6 +101,7 @@ impl Sim {
             bloecke: 0,
             zaehler: 1,
             download: false,
+            upload: None,
             software: "0001".into(),
             neue_software: "0002".into(),
             erwartete_crc: None,
@@ -241,6 +251,27 @@ impl Sim {
                 self.geprueft_ok = false;
                 vec![0x74, 0x20, 0x04, 0x02]
             }
+            0x35 => {
+                // Format 00, Adress-/Längenformat 0x44, 4 Byte Adresse, 4 Byte Länge
+                let (Some(a), Some(l)) = (req.get(3..7), req.get(7..11)) else { return neg(sid, 0x13) };
+                let adr = u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
+                let len = u32::from_be_bytes([l[0], l[1], l[2], l[3]]);
+                self.upload = Some((adr, len));
+                self.zaehler = 1;
+                // höchste Blocklänge 0x42 = 2 Byte SID/Zähler + 64 Byte Daten
+                vec![0x75, 0x20, 0x00, 0x42]
+            }
+            0x36 if self.upload.is_some() => {
+                let Some(&z) = req.get(1) else { return neg(sid, 0x13) };
+                let (adr, rest) = self.upload.unwrap_or_default();
+                if z != self.zaehler || rest == 0 {
+                    return neg(sid, 0x73);
+                }
+                let n = rest.min(64);
+                self.upload = Some((adr + n, rest - n));
+                self.zaehler = self.zaehler.wrapping_add(1);
+                [vec![0x76, z], (0..n).map(|i| upload_byte(adr + i)).collect()].concat()
+            }
             0x36 => {
                 if let Some(n) = self.schreibbar(sid) {
                     return n;
@@ -253,6 +284,10 @@ impl Sim {
                 self.bloecke += 1;
                 self.zaehler = self.zaehler.wrapping_add(1);
                 vec![0x76, z]
+            }
+            0x37 if self.upload.is_some() => {
+                self.upload = None;
+                vec![0x77]
             }
             0x37 => {
                 if let Some(n) = self.schreibbar(sid) {
@@ -291,6 +326,7 @@ impl Sim {
                 self.entsperrt = false;
                 self.seed = None;
                 self.download = false;
+                self.upload = None;
                 self.im_bootloader = self.fehler.bootloader;
                 vec![0x51, req.get(1).copied().unwrap_or(1)]
             }

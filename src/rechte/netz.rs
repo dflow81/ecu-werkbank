@@ -95,7 +95,10 @@ fn erlaubt(aktion: Aktion, p: Protokoll, req: &[u8], login: bool) -> bool {
         Protokoll::Kwp => matches!(sid, 0x34..=0x37 | 0x3D) || (sid == 0x10 && sub == Some(0x85)),
     };
     if flash {
-        return aktion == Flashen;
+        // RequestUpload (0x35) samt Datenabruf (0x36) und Ende (0x37) liest nur: Auslesen
+        // darf es, wenn das Gerät 0x23 ablehnt. Schreiben (0x34) bleibt beim Flashen.
+        let upload = p == Protokoll::Uds && matches!(sid, 0x35..=0x37);
+        return aktion == Flashen || (upload && aktion == SpeicherLesen);
     }
     match p {
         Protokoll::Uds => match sid {
