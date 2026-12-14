@@ -582,6 +582,7 @@ mod tests {
 
     #[test]
     fn flash_tab_nur_ab_flashen() {
+        let _s = benutzer::ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         let azubi: Konto = toml::from_str("name = \"Azubi\"\nstufe = \"Lesen\"\nverwalten = false\n").unwrap();
         ecu_werkbank::rechte::anmelden(&azubi);
         let g = tab_sperrgrund(false).expect("Lese-Konto am echten Auto: gesperrt");

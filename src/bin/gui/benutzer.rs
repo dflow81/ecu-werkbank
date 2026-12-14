@@ -462,6 +462,11 @@ impl App {
     }
 }
 
+/// Nur Tests: die Anmeldung ist prozessweit. Tests, die `rechte::anmelden` rufen, nehmen
+/// diese Sperre, sonst meldet ein parallel laufender Test ein anderes Konto an.
+#[cfg(test)]
+pub(super) static ANMELDE_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,6 +493,7 @@ mod tests {
     #[test]
     fn sperrgrund_nach_stufe_und_simulation() {
         use ecu_werkbank::rechte::{Aktion, Konto};
+        let _s = ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         let azubi: Konto = toml::from_str("name = \"Azubi\"\nstufe = \"Lesen\"\nverwalten = false\n").unwrap();
         ecu_werkbank::rechte::anmelden(&azubi);
         assert_eq!(sperrgrund(Aktion::FehlerLoeschen, false), None, "Lesen & Werkstatt darf löschen");
@@ -520,6 +526,7 @@ mod tests {
 
     #[test]
     fn fotomodus_meldet_vorfuehrung_an_ausser_anmeldung_gewuenscht() {
+        let _s = ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         let (g, an) = startzustand(Ok(None), true, false);
         assert!(an);
         assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Angemeldet);
