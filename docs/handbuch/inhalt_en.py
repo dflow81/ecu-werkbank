@@ -143,7 +143,7 @@ tabelle(["Area", "Pages"], [
 ], [32, 138])
 h2("Language")
 p("At the top right you choose the language (field with the globe). German and English are built in. You create "
-  "another language in the same menu with <b>“➕ Own language…”</b>: enter a code (e.g. fr), “Write template”. The file "
+  "another language in the same menu with <b>“Own language…”</b>: enter a code (e.g. fr), “Write template”. The file "
   "in the data folder (subfolder <font face='DV-M'>sprachen</font>) contains all texts, "
   "you enter the translation on the right. Empty lines stay German. On the next start the language can be chosen.")
 h2("Try it without a car")

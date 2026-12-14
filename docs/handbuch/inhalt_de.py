@@ -141,7 +141,7 @@ tabelle(["Bereich", "Unterseiten"], [
 ], [32, 138])
 h2("Sprache")
 p("Oben rechts wählst du die Sprache (Feld mit der Weltkugel). Eingebaut sind Deutsch und Englisch. Eine weitere Sprache legst du "
-  "im selben Menü mit <b>„➕ Eigene Sprache…“</b> an: Kürzel eingeben (z. B. fr), „Vorlage schreiben“. Die Datei "
+  "im selben Menü mit <b>„Eigene Sprache…“</b> an: Kürzel eingeben (z. B. fr), „Vorlage schreiben“. Die Datei "
   "im Datenordner (Unterordner <font face='DV-M'>sprachen</font>) enthält alle Texte, rechts trägst du die "
   "Übersetzung ein. Leere Zeilen bleiben deutsch. Beim nächsten Start steht die Sprache zur Wahl.")
 h2("Ohne Auto ausprobieren")
