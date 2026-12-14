@@ -1446,8 +1446,6 @@ mod tests {
 
     #[test]
     fn paket_mit_simulation() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::SpeicherLesen)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();

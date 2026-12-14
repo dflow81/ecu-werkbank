@@ -609,6 +609,17 @@ pub fn kurzcodierung_daten(raw_9b: &[u8], neu: u32) -> Option<Vec<u8>> {
 /// Kurzcodierung eines TP-2.0-Steuergeräts schreiben und zur Kontrolle neu
 /// lesen. Gibt (alter Wert, danach gelesener Wert, Bordspannung vorher) zurück.
 pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu: u32) -> Result<(u32, u32, Option<f64>)> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::Codieren, Ziel::tp20(adresse), be.ist_simulation(), false, |f| {
+        let r = kurzcodierung_schreiben_ohne_freigabe(be, adresse, neu)?;
+        f.werte(&format!("{:07}", r.0), &format!("{:07}", r.1));
+        Ok(r)
+    })
+}
+
+/// Wie [`kurzcodierung_schreiben`]; braucht eine aktive Freigabe `Codieren`.
+
+fn kurzcodierung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, neu: u32) -> Result<(u32, u32, Option<f64>)> {
     // vor dem TP-2.0-Kanal (OBD-Abfrage sperrt den Golf-6-Motor kurz für TP 2.0)
     let spannung = crate::spannung::vor_dem_schreiben(be)?;
     let mut ch = open_session(be, adresse)?;
@@ -711,6 +722,22 @@ pub fn langcodierung_lesen(k: &mut Kwp) -> Option<(LangArt, Vec<u8>)> {
 /// lesen. Am echten Auto nur ein Probelauf, solange der Weg nicht mit einem
 /// Mitschnitt bestätigt ist ([`LANGCODIERUNG_GEPRUEFT`]).
 pub fn langcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu: &[u8]) -> Result<Schreiben> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::Codieren, Ziel::tp20(adresse), be.ist_simulation(), false, |f| {
+        let s = langcodierung_schreiben_ohne_freigabe(be, adresse, neu)?;
+        if let Schreiben::Probelauf { .. } = &s {
+            f.ergebnis(&tr!("Probelauf — nichts gesendet"));
+        }
+        if let Schreiben::Geschrieben { alt, danach } = &s {
+            f.werte(&umgebung_hex(alt), &umgebung_hex(danach));
+        }
+        Ok(s)
+    })
+}
+
+/// Wie [`langcodierung_schreiben`]; braucht eine aktive Freigabe `Codieren`.
+
+fn langcodierung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, neu: &[u8]) -> Result<Schreiben> {
     if darf_senden(be, LANGCODIERUNG_GEPRUEFT || GATEWAY_CODIERUNG_GEPRUEFT) {
         werkstattcode_fuer(be)?; // ohne Werkstattcode gar nicht erst anfangen
         crate::spannung::vor_dem_schreiben(be)?;
@@ -1211,6 +1238,22 @@ fn anpass_warten(k: &mut Kwp) -> Result<Vec<u8>> {
 /// Kontrolle neu lesen. Am echten Auto nur ein Probelauf (liest den alten
 /// Wert, zeigt die Anfrage), solange [`ANPASSUNG_SCHREIBEN_GEPRUEFT`] `false` ist.
 pub fn anpassung_schreiben(be: &crate::transport::Backend, adresse: u8, kanal: u8, wert: u16) -> Result<Schreiben> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::Anpassen, Ziel::tp20(adresse), be.ist_simulation(), false, |f| {
+        let s = anpassung_schreiben_ohne_freigabe(be, adresse, kanal, wert)?;
+        if let Schreiben::Probelauf { .. } = &s {
+            f.ergebnis(&tr!("Probelauf — nichts gesendet"));
+        }
+        if let Schreiben::Geschrieben { alt, danach } = &s {
+            f.werte(&tr!("Kanal {k}: {a}", k = kanal, a = umgebung_hex(alt)), &umgebung_hex(danach));
+        }
+        Ok(s)
+    })
+}
+
+/// Wie [`anpassung_schreiben`]; braucht eine aktive Freigabe `Anpassen`.
+
+fn anpassung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, kanal: u8, wert: u16) -> Result<Schreiben> {
     if darf_senden(be, ANPASSUNG_SCHREIBEN_GEPRUEFT) {
         werkstattcode_fuer(be)?; // ohne Werkstattcode gar nicht erst anfangen
     }
@@ -1343,7 +1386,14 @@ pub const BAUTEIL_ENDE: u16 = 1195;
 /// ACHTUNG: dabei werden Bauteile am Auto wirklich angesteuert.
 /// `steuer` bekommt jeden neuen Stand und sagt, wie es weitergeht; es wird
 /// etwa alle 150 ms gefragt (hält zugleich die Verbindung offen).
-pub fn stellglieddiagnose(be: &crate::transport::Backend, adresse: u8, mut steuer: impl FnMut(Option<&StellSchritt>) -> StellBefehl) -> Result<()> {
+pub fn stellglieddiagnose(be: &crate::transport::Backend, adresse: u8, steuer: impl FnMut(Option<&StellSchritt>) -> StellBefehl) -> Result<()> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::Stellglied, Ziel::tp20(adresse), be.ist_simulation(), false, |_| stellglieddiagnose_ohne_freigabe(be, adresse, steuer))
+}
+
+/// Wie [`stellglieddiagnose`]; braucht eine aktive Freigabe `Stellglied`.
+
+fn stellglieddiagnose_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, mut steuer: impl FnMut(Option<&StellSchritt>) -> StellBefehl) -> Result<()> {
     let mut ch = open_session(be, adresse)?;
     let mut k = Kwp::new(&mut ch);
     k.request(0x31, &[0xB8, 0x01, 0x02])?;

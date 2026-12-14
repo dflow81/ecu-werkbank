@@ -209,6 +209,9 @@ pub struct Regler {
     fehler_in_folge: u32,
     /// letzte Spannungsmessung (alle `spannung::ZWISCHEN_S` Sekunden)
     spannung_zuletzt: Instant,
+    /// Freigabe für die ganze Laufzeit (Stellglied bzw. Grundeinstellung).
+    /// Wird erst nach `stop()` freigegeben (Felder fallen nach `Drop::drop`).
+    _freigabe: crate::rechte::Freigabe,
 }
 
 impl Regler {
@@ -220,6 +223,9 @@ impl Regler {
         if f.min >= f.max {
             bail!(tr!("Sicherheitsgrenzen ungültig (min ≥ max)"));
         }
+        let aktion = if f.art == "uds-io" { crate::rechte::Aktion::Stellglied } else { crate::rechte::Aktion::Grundeinstellung };
+        let mut freigabe = crate::rechte::Freigabe::holen(aktion, crate::rechte::Ziel::uds(f.tx), be.ist_simulation())?;
+        freigabe.werte("", &tr!("{n}, {a}–{b}", n = f.name, a = f.min, b = f.max));
         let tp = be.open(f.tx, f.rx)?;
         {
             let uds = Uds::new(&*tp);
@@ -232,7 +238,8 @@ impl Regler {
             uds.diagnostic_session(crate::uds::SESSION_EXTENDED)
                 .context(tr!("Erweiterte Sitzung abgelehnt — evtl. Zugriffsberechtigung nötig"))?;
         }
-        Ok(Self { tp, f, start: Instant::now(), aktiv: true, fehler_in_folge: 0, spannung_zuletzt: Instant::now() })
+        freigabe.ergebnis("ok");
+        Ok(Self { tp, f, start: Instant::now(), aktiv: true, fehler_in_folge: 0, spannung_zuletzt: Instant::now(), _freigabe: freigabe })
     }
 
     pub fn laufzeit(&self) -> f64 {
@@ -370,8 +377,6 @@ mod tests {
 
     #[test]
     fn demo_regler_holds_and_releases() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Stellglied)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_muster(crate::sim::Param::Geschwindigkeit, Some(Muster::Halten(0.0)));
         let mut r = Regler::start(&Backend::Demo, demo_stellfunktion()).unwrap();

@@ -11,7 +11,7 @@ pub mod sitzung;
 use crate::tr;
 use serde::{Deserialize, Serialize};
 
-pub use freigabe::{verbindung_ist_sim, verbindung_merken, Freigabe, Ziel};
+pub use freigabe::{mit_freigabe, verbindung_ist_sim, verbindung_merken, Freigabe, Ziel};
 pub use konten::{konten_pfad, Konten, Konto};
 pub use netz::{ist_gesperrt, netz_pruefen, Protokoll};
 pub use protokoll::protokoll_lesen;

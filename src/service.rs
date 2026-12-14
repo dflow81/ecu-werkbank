@@ -462,6 +462,17 @@ pub struct Rueckstellung {
 /// Service zurückstellen: alte Inhalte sichern, Rückstellwerte schreiben, nachlesen.
 /// Schreibt etwas ins Kombi — nur nach Bestätigung durch den Nutzer aufrufen.
 pub fn zuruecksetzen(be: &Backend, c: &Config, sicherung_ordner: Option<&std::path::Path>) -> Result<Rueckstellung> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::ServiceReset, Ziel::uds(c.tx), be.ist_simulation(), false, |f| {
+        let r = zuruecksetzen_ohne_freigabe(be, c, sicherung_ordner)?;
+        f.ergebnis(&if r.ok { "ok".to_string() } else { r.zeilen.join("; ") });
+        Ok(r)
+    })
+}
+
+/// Wie [`zuruecksetzen`]; braucht eine aktive Freigabe `ServiceReset`.
+
+fn zuruecksetzen_ohne_freigabe(be: &Backend, c: &Config, sicherung_ordner: Option<&std::path::Path>) -> Result<Rueckstellung> {
     let werte: Vec<&Wert> = c.werte.iter().filter(|w| w.schreibt()).collect();
     if werte.is_empty() {
         bail!(tr!("Keine Rückstellwerte eingetragen — erst mit „service merken“ und „service vergleich“ lernen"));
@@ -556,6 +567,13 @@ pub fn zuruecksetzen(be: &Backend, c: &Config, sicherung_ordner: Option<&std::pa
 
 /// Alte Inhalte aus einer Sicherung zurückschreiben (macht eine Rückstellung rückgängig).
 pub fn sicherung_zurueck(be: &Backend, c: &Config, pfad: &std::path::Path) -> Result<Vec<String>> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::ServiceReset, Ziel::uds(c.tx), be.ist_simulation(), false, |_| sicherung_zurueck_ohne_freigabe(be, c, pfad))
+}
+
+/// Wie [`sicherung_zurueck`]; braucht eine aktive Freigabe `ServiceReset`.
+
+fn sicherung_zurueck_ohne_freigabe(be: &Backend, c: &Config, pfad: &std::path::Path) -> Result<Vec<String>> {
     let s = laden(pfad)?;
     for did in s.keys() {
         crate::km::schreiben_erlaubt(*did, c.tx)?;
@@ -679,7 +697,12 @@ pub fn config_fuer(be: &Backend, v: Option<&crate::vehicle::Vehicle>) -> Config 
 
 /// Die Einstellungen des Fahrzeugs in die Fahrzeug-Datenbank übernehmen (für
 /// alle Kombis mit derselben Teilenummer).
+/// Anlernen ist Stufe Codieren (damit ließen sich sonst beliebige Kennungen schreiben).
 pub fn in_datenbank(v: &crate::vehicle::Vehicle, c: &Config) -> Result<String> {
+    use crate::rechte::{darf, Aktion};
+    if !darf(Aktion::ServiceAnlernen, false) {
+        bail!(tr!("{a} braucht Stufe „{b}“.", a = Aktion::ServiceAnlernen.name(), b = Aktion::ServiceAnlernen.mindeststufe().name()));
+    }
     let teil = kombi_teilenummer(v).context(tr!("Kombi-Teilenummer unbekannt — erst einen Scan oder „Softwarestände“ lesen."))?;
     crate::db::eigen::mit_db(|d| d.service_speichern(&teil, crate::trs!("Kombiinstrument"), Some(KOMBI_ADRESSE), c))?;
     datenbank_neu_laden();
@@ -801,8 +824,6 @@ mod tests {
 
     #[test]
     fn demo_einrichten_aus_suche_und_zuruecksetzen() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::ServiceReset)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         crate::sim::reset();
@@ -854,8 +875,6 @@ mod tests {
 
     #[test]
     fn demo_lesen_zuruecksetzen_und_rueckgaengig() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::ServiceReset)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         crate::sim::reset();
@@ -900,6 +919,8 @@ mod tests {
 
     #[test]
     fn rueckstellung_ueber_die_datenbank_fuer_gleiches_kombi() {
+        // Anlernen braucht Stufe Codieren
+        let _w = crate::rechte::sitzung::test_sitzung("Meister", crate::rechte::Stufe::Codieren);
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("ecuwb-svdb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -940,4 +961,25 @@ mod tests {
         datenbank_neu_laden();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn service_anlernen_braucht_codieren() {
+        use crate::rechte::{sitzung::test_sitzung, Stufe};
+        let _w = test_sitzung("Azubi", Stufe::Lesen);
+        let v = crate::vehicle::Vehicle { key: "TEST-ANLERNEN".into(), ..Default::default() };
+        let e = in_datenbank(&v, &demo_config()).unwrap_err();
+        assert!(format!("{e:#}").contains(&crate::rechte::Stufe::Codieren.name()), "{e:#}");
+    }
+
+    #[test]
+    fn lese_konto_setzt_in_der_simulation_zurueck() {
+        use crate::rechte::{protokoll, sitzung::test_sitzung, Stufe};
+        let _w = test_sitzung("Azubi", Stufe::Lesen);
+        let p = protokoll::test_ordner();
+        crate::sim::reset();
+        let r = zuruecksetzen(&Backend::Demo, &demo_config(), None).unwrap();
+        assert!(r.ok, "{:?}", r.zeilen);
+        assert!(!p.ohne_fahrzeug().exists(), "Simulation kommt nicht ins Protokoll");
+    }
+
 }

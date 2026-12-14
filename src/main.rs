@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use ecu_werkbank::labels::LabelDb;
 use ecu_werkbank::transport::Backend;
 use ecu_werkbank::uds::Uds;
+use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
 use ecu_werkbank::kwp::{self, Kwp};
 use ecu_werkbank::{format_value, format_value_fuer, service, tp20};
 
@@ -1638,6 +1639,8 @@ fn programm_update(installieren: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Kommandozeile ohne Konten: am echten Auto nur Stufe Lesen, gegen die Simulation bis Codieren
+    ecu_werkbank::rechte::kommandozeile();
     if let Some(s) = &cli.sprache {
         ecu_werkbank::i18n::set_sprache(s, false);
     }
@@ -1853,8 +1856,10 @@ fn main() -> Result<()> {
         }
         Command::ObdDtc { tx, rx } => obd_dtc(&be, tx, rx),
         Command::ObdClear { tx, rx } => {
-            let tp = be.open(tx, rx)?;
-            ecu_werkbank::obd::Obd::new(&*tp).clear()?;
+            mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(tx), be.ist_simulation(), false, |_| {
+                let tp = be.open(tx, rx)?;
+                ecu_werkbank::obd::Obd::new(&*tp).clear()
+            })?;
             println!("{}", tr!("OBD-Fehlercodes und Readiness gelöscht. Readiness muss jetzt neu erfahren werden."));
             Ok(())
         }
@@ -2783,10 +2788,13 @@ fn main() -> Result<()> {
                 println!("{}", tr!("Bordspannung {a} V — in Ordnung.", a = format!("{v:.1}")));
             }
             println!("{}", tr!("Sende: {a}", a = plan));
-            let tp = be.open(tx, rx)?;
-            let uds = Uds::new(&*tp);
-            uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
-            uds.write_data_by_id(did, &raw)?;
+            mit_freigabe(Aktion::Codieren, Ziel::uds(tx), be.ist_simulation(), false, |f| {
+                f.werte("", &bytes);
+                let tp = be.open(tx, rx)?;
+                let uds = Uds::new(&*tp);
+                uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
+                uds.write_data_by_id(did, &raw)
+            })?;
             println!("{}", tr!("Codierung/Anpassung {did} geschrieben ({a} Byte).", did = format!("{:#06x}", did), a = raw.len()));
             Ok(())
         }
@@ -2811,10 +2819,13 @@ fn main() -> Result<()> {
                 println!("{}", tr!("Bordspannung {a} V — in Ordnung.", a = format!("{v:.1}")));
             }
             println!("{}", tr!("Sende: {a}", a = plan));
-            let tp = be.open(tx, rx)?;
-            let uds = Uds::new(&*tp);
-            uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
-            let resp = uds.routine_control(sub, id, &raw)?;
+            let resp = mit_freigabe(Aktion::Experte, Ziel::uds(tx), be.ist_simulation(), false, |f| {
+                f.werte("", &plan);
+                let tp = be.open(tx, rx)?;
+                let uds = Uds::new(&*tp);
+                uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
+                uds.routine_control(sub, id, &raw)
+            })?;
             let hex: Vec<String> = resp.iter().map(|b| format!("{b:02X}")).collect();
             println!("{}", tr!("RoutineControl {id} sub={sub}: Antwort [{a}]", id = format!("{:#06x}", id), sub = sub, a = hex.join(" ")));
             Ok(())
@@ -2839,10 +2850,13 @@ fn main() -> Result<()> {
                 println!("{}", tr!("Bordspannung {a} V — in Ordnung.", a = format!("{v:.1}")));
             }
             println!("{}", tr!("Sende: {a}", a = plan));
-            let tp = be.open(tx, rx)?;
-            let uds = Uds::new(&*tp);
-            uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
-            let resp = uds.io_control(did, control, &raw)?;
+            let resp = mit_freigabe(Aktion::Experte, Ziel::uds(tx), be.ist_simulation(), false, |f| {
+                f.werte("", &plan);
+                let tp = be.open(tx, rx)?;
+                let uds = Uds::new(&*tp);
+                uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED)?;
+                uds.io_control(did, control, &raw)
+            })?;
             let hex: Vec<String> = resp.iter().map(|b| format!("{b:02X}")).collect();
             println!("{}", tr!("IOControl {did} ctrl={control}: Antwort [{a}]", did = format!("{:#06x}", did), control = format!("{:#04x}", control), a = hex.join(" ")));
             Ok(())
@@ -3450,10 +3464,12 @@ fn read_dtc(be: &Backend, tx: u16, rx: u16, mask: u8, db: &LabelDb) -> Result<()
 }
 
 fn clear_dtc(be: &Backend, tx: u16, rx: u16) -> Result<()> {
-    let tp = be.open(tx, rx)?;
-    let uds = Uds::new(&*tp);
-    uds.diagnostic_session(0x01)?;
-    uds.clear_dtcs()?;
+    mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(tx), be.ist_simulation(), false, |_| {
+        let tp = be.open(tx, rx)?;
+        let uds = Uds::new(&*tp);
+        uds.diagnostic_session(0x01)?;
+        uds.clear_dtcs()
+    })?;
     println!("{}", tr!("Fehlercodes gelöscht."));
     Ok(())
 }
@@ -3469,8 +3485,10 @@ fn ecu_reset(be: &Backend, tx: u16, rx: u16, art: u8, ja: bool) -> Result<()> {
         println!("{}", tr!("Würde Steuergerät {a} neu starten ({b}). Nur am stehenden Auto — dann mit --ja.", a = format!("{tx:#05x}"), b = name));
         return Ok(());
     }
-    let tp = be.open(tx, rx)?;
-    Uds::new(&*tp).ecu_reset(art)?;
+    mit_freigabe(Aktion::Neustart, Ziel::uds(tx), be.ist_simulation(), false, |_| {
+        let tp = be.open(tx, rx)?;
+        Uds::new(&*tp).ecu_reset(art)
+    })?;
     println!("{}", tr!("Steuergerät {a} startet neu ({b}).", a = format!("{tx:#05x}"), b = name));
     Ok(())
 }

@@ -20,11 +20,13 @@ pub struct Ziel {
     /// UDS-Anfrage-ID („0x7E0“), TP-2.0-Adresse („01“) o. ä.
     pub adresse: String,
     pub teilenummer: Option<String>,
+    /// Fahrzeug (Ordnername) fürs Protokoll; sonst das der Sitzung
+    pub fahrzeug: Option<String>,
 }
 
 impl Ziel {
     pub fn neu(adresse: impl Into<String>) -> Ziel {
-        Ziel { adresse: adresse.into(), teilenummer: None }
+        Ziel { adresse: adresse.into(), teilenummer: None, fahrzeug: None }
     }
 
     pub fn uds(tx: u16) -> Ziel {
@@ -33,6 +35,11 @@ impl Ziel {
 
     pub fn tp20(adresse: u8) -> Ziel {
         Ziel::neu(format!("{adresse:02X}"))
+    }
+
+    pub fn im_fahrzeug(mut self, key: &str) -> Ziel {
+        self.fahrzeug = Some(key.to_string()).filter(|k| !k.trim().is_empty());
+        self
     }
 
     pub fn mit_teilenummer(mut self, tn: Option<String>) -> Ziel {
@@ -119,7 +126,7 @@ impl Freigabe {
     /// `sim`: das Ziel ist die Simulation ([`crate::transport::Backend::ist_simulation`]).
     pub fn holen(aktion: Aktion, ziel: Ziel, sim: bool) -> Result<Freigabe> {
         let (name, _, stufe) = sitzung::angemeldet();
-        let fahrzeug = sitzung::fahrzeug();
+        let fahrzeug = ziel.fahrzeug.clone().or_else(sitzung::fahrzeug);
         let mut e = Eintrag {
             id: neue_id(),
             zeit: crate::report::unix_now(),
@@ -200,6 +207,21 @@ impl Freigabe {
     }
 }
 
+/// Freigabe holen, `f` ausführen und das Ergebnis ins Protokoll eintragen
+/// (`Ok` → „ok“, sofern `f` nichts anderes eingetragen hat; `Err` → Fehlertext).
+/// `login`: der Eingriff darf sich am Steuergerät anmelden (Verfahren hinterlegt).
+pub fn mit_freigabe<T>(aktion: Aktion, ziel: Ziel, sim: bool, login: bool, f: impl FnOnce(&mut Freigabe) -> Result<T>) -> Result<T> {
+    let mut fr = Freigabe::holen(aktion, ziel, sim)?;
+    if login {
+        fr.mit_login();
+    }
+    let r = f(&mut fr);
+    if r.is_err() || fr.ergebnis.is_none() {
+        fr.ergebnis_aus(&r);
+    }
+    r
+}
+
 impl Drop for Freigabe {
     fn drop(&mut self) {
         let id = self.id;
@@ -235,7 +257,7 @@ mod tests {
         let _w = test_sitzung("Meister", Stufe::Codieren);
         let p = protokoll::test_ordner();
         {
-            let mut f = Freigabe::holen(Aktion::Codieren, Ziel { adresse: "0x714".into(), teilenummer: Some("5K0 920 871".into()) }, false).unwrap();
+            let mut f = Freigabe::holen(Aktion::Codieren, Ziel { adresse: "0x714".into(), teilenummer: Some("5K0 920 871".into()), fahrzeug: None }, false).unwrap();
             f.werte("0001", "0003");
             f.ergebnis("ok");
         }
@@ -318,6 +340,30 @@ mod tests {
         assert!(!aktive()[0].login);
         f.mit_login();
         assert!(aktive()[0].login);
+    }
+
+    #[test]
+    fn mit_freigabe_traegt_ergebnis_und_fahrzeug_ein() {
+        let _w = test_sitzung("Meister", Stufe::Codieren);
+        let p = protokoll::test_ordner();
+        let ziel = Ziel::uds(0x714).im_fahrzeug("B-XY-123");
+        let r: anyhow::Result<u8> = mit_freigabe(Aktion::Codieren, ziel.clone(), false, false, |f| {
+            f.werte("01", "03");
+            assert_eq!(aktive().len(), 1);
+            Ok(7)
+        });
+        assert_eq!(r.unwrap(), 7);
+        assert!(aktive().is_empty());
+        let e = protokoll::lesen_datei(&p.fahrzeug("B-XY-123")).unwrap();
+        assert_eq!(e.len(), 2, "Beginn und Ende");
+        assert_eq!((e[1].ergebnis.as_str(), e[1].ziel.as_str(), e[1].neu.as_deref()), ("ok", "0x714", Some("03")));
+        let r: anyhow::Result<()> = mit_freigabe(Aktion::Codieren, ziel, false, true, |_| {
+            assert!(aktive()[0].login);
+            anyhow::bail!("NRC 0x33")
+        });
+        assert!(r.is_err());
+        let e = protokoll::lesen_datei(&p.fahrzeug("B-XY-123")).unwrap();
+        assert_eq!(e.last().unwrap().ergebnis, "NRC 0x33");
     }
 
     #[test]

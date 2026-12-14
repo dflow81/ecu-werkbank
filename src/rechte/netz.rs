@@ -71,9 +71,9 @@ pub fn kwp_nur_lesen(req: &[u8]) -> bool {
 }
 
 /// Wie [`kwp_nur_lesen`], dazu Anpassung *lesen* (wie `kwp::anpassung_lesen`):
-/// `31 B8 01 03`, `31 BA 01 03`, `31 B9 01 03 <Kanal>`. Mit Wert ist es Schreiben.
+/// `31 B8 01 03`, `31 BA 01 03`, `31 B9 01 03 <Kanal>`, Ende `32 B8 01 03`. Mit Wert ist es Schreiben.
 fn kwp_lesen_mit_anpassung(req: &[u8]) -> bool {
-    kwp_nur_lesen(req) || matches!(req, [0x31, 0xB8 | 0xBA, 0x01, 0x03] | [0x31, 0xB9, 0x01, 0x03, _])
+    kwp_nur_lesen(req) || matches!(req, [0x31 | 0x32, 0xB8, 0x01, 0x03] | [0x31, 0xBA, 0x01, 0x03] | [0x31, 0xB9, 0x01, 0x03, _])
 }
 
 /// Erlaubt die Aktion diesen (schreibenden) Dienst?
@@ -258,6 +258,7 @@ mod tests {
         assert!(netz_pruefen(Protokoll::Kwp, &[0x31, 0xBA, 0x01, 0x03], None).is_ok());
         assert!(netz_pruefen(Protokoll::Kwp, &[0x31, 0xB9, 0x01, 0x03, 0x02], None).is_ok());
         assert!(netz_pruefen(Protokoll::Kwp, &[0x31, 0xB9, 0x01, 0x03, 0x00, 0x05], None).is_err());
+        assert!(netz_pruefen(Protokoll::Kwp, &[0x32, 0xB8, 0x01, 0x03], None).is_ok(), "Ende der Leseroutine");
         assert!(netz_pruefen(Protokoll::Kwp, &[0x31, 0xB8, 0x01, 0x02], None).is_err(), "Stellglieddiagnose");
     }
 

@@ -504,6 +504,13 @@ pub fn scan(be: &Backend, db: &LabelDb, mut fortschritt: impl FnMut(&str)) -> Re
 /// reinen OBD-Geräten Mode 04 — setzt dort auch die Readiness zurück).
 /// Schreibt ins Steuergerät — nur nach Bestätigung aufrufen.
 pub fn loeschen(be: &Backend, tx: u32, rx: u32, protokoll: &str) -> Result<()> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::FehlerLoeschen, Ziel::neu(format!("0x{tx:X}")), be.ist_simulation(), false, |_| loeschen_ohne_freigabe(be, tx, rx, protokoll))
+}
+
+/// Wie [`loeschen`]; braucht eine aktive Freigabe `FehlerLoeschen`.
+
+fn loeschen_ohne_freigabe(be: &Backend, tx: u32, rx: u32, protokoll: &str) -> Result<()> {
     let tp = be.open_id(tx, rx)?;
     if protokoll == "OBD" {
         return crate::obd::Obd::new(&*tp).clear();

@@ -549,10 +549,13 @@ pub(crate) mod tests {
 
     /// Schreibt über den Simulator einen Wert (zählt als Schreibanfrage).
     fn sim_schreiben(be: &Backend) -> anyhow::Result<()> {
-        let tp = be.open(0x7E0, 0x7E8)?;
-        let u = Uds::new(&*tp);
-        let _ = u.diagnostic_session(0x03);
-        u.write_data_by_id(ecu_werkbank::sim::DEMO_SERVICE_DID, &[0x12, 0x34])
+        use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
+        mit_freigabe(Aktion::ServiceReset, Ziel::uds(0x7E0), be.ist_simulation(), false, |_| {
+            let tp = be.open(0x7E0, 0x7E8)?;
+            let u = Uds::new(&*tp);
+            let _ = u.diagnostic_session(0x03);
+            u.write_data_by_id(ecu_werkbank::sim::DEMO_SERVICE_DID, &[0x12, 0x34])
+        })
     }
 
     #[test]

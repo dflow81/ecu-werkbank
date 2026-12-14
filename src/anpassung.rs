@@ -514,6 +514,37 @@ impl Zurueckgeschrieben {
 /// geschrieben) → schreiben und zur Kontrolle lesen. Kennungen, die die Prüfung
 /// nicht bestehen, werden übersprungen (mit Grund im Ergebnis).
 pub fn zurueckschreiben(be: &Backend, s: &Sicherung, g: &Geraet, dids: &[u16], ohne_abgleich: bool) -> Result<Zurueckgeschrieben> {
+    use crate::rechte::mit_freigabe;
+    let login = crate::login::fuer(&s.vehicle, login_id(g)).is_some();
+    mit_freigabe(crate::rechte::Aktion::Anpassen, ziel(s, g), be.ist_simulation(), login, |f| {
+        let z = zurueckschreiben_ohne_freigabe(be, s, g, dids, ohne_abgleich)?;
+        let soll = g.schnappschuss();
+        let (alt, neu): (Vec<String>, Vec<String>) = z
+            .ergebnisse
+            .iter()
+            .filter(|e| !matches!(e.ausgang, Ausgang::SchonSo | Ausgang::NichtGesendet(_)))
+            .map(|e| (format!("{:04X}={}", e.did, crate::backup::hex(&e.vorher)), format!("{:04X}={}", e.did, soll.get(&e.did).map(|w| crate::backup::hex(w)).unwrap_or_default())))
+            .unzip();
+        if !alt.is_empty() {
+            f.werte(&alt.join("; "), &neu.join("; "));
+        }
+        f.ergebnis(&z.zusammenfassung());
+        Ok(z)
+    })
+}
+
+/// Steuergerät fürs Eingriffsprotokoll.
+fn ziel(s: &Sicherung, g: &Geraet) -> crate::rechte::Ziel {
+    let z = match g.tp20 {
+        Some(a) => crate::rechte::Ziel::tp20(a),
+        None => crate::rechte::Ziel::uds(g.tx),
+    };
+    z.mit_teilenummer(Some(g.teil.clone())).im_fahrzeug(&s.vehicle)
+}
+
+/// Wie [`zurueckschreiben`]; braucht eine aktive Freigabe `Anpassen`.
+
+fn zurueckschreiben_ohne_freigabe(be: &Backend, s: &Sicherung, g: &Geraet, dids: &[u16], ohne_abgleich: bool) -> Result<Zurueckgeschrieben> {
     let vehicle = s.vehicle.as_str();
     crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(None, vehicle).as_deref(), ohne_abgleich)?;
     // Spannung am Anfang und — bei vielen Kennungen — zwischendurch prüfen
@@ -598,6 +629,21 @@ fn login_id(g: &Geraet) -> u16 {
 /// und dann mit denselben Schutzprüfungen wie [`zurueckschreiben`]: VIN-Abgleich,
 /// Teilenummer, gesperrte Kennungen (Kilometerstand), Bordspannung, Sicherung des Werts.
 pub fn schreibtest(be: &Backend, s: &Sicherung, g: &Geraet, did: u16, wirklich: bool, ohne_abgleich: bool) -> Result<Geschrieben> {
+    if !wirklich {
+        return schreibtest_ohne_freigabe(be, s, g, did, false, ohne_abgleich);
+    }
+    let login = crate::login::fuer(&s.vehicle, login_id(g)).is_some();
+    crate::rechte::mit_freigabe(crate::rechte::Aktion::Anpassen, ziel(s, g), be.ist_simulation(), login, |f| {
+        let r = schreibtest_ohne_freigabe(be, s, g, did, true, ohne_abgleich)?;
+        f.werte(&crate::backup::hex(&r.vorher), &crate::backup::hex(&r.vorher));
+        f.ergebnis(&r.text());
+        Ok(r)
+    })
+}
+
+/// Wie [`schreibtest`]; mit `wirklich` braucht es eine aktive Freigabe `Anpassen`.
+
+fn schreibtest_ohne_freigabe(be: &Backend, s: &Sicherung, g: &Geraet, did: u16, wirklich: bool, ohne_abgleich: bool) -> Result<Geschrieben> {
     let vehicle = s.vehicle.as_str();
     if wirklich {
         if gesperrt(g, did, vehicle) {
@@ -707,8 +753,6 @@ mod tests {
 
     #[test]
     fn demo_login_schreiben() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-login-{}", std::process::id()));
@@ -742,8 +786,6 @@ mod tests {
 
     #[test]
     fn demo_zurueckschreiben() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-zur-{}", std::process::id()));

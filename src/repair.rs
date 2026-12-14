@@ -12,34 +12,38 @@ use anyhow::{Context, Result};
 /// Fehlerspeicher aller Steuergeräte eines Scans löschen (+ OBD-II).
 /// Liefert je Steuergerät (Name, Ergebnis).
 pub fn clear_all(be: &Backend, r: &ScanReport) -> Vec<(String, Result<(), String>)> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    let sim = be.ist_simulation();
     let mut out = Vec::new();
     for m in r.modules.iter().filter(|m| m.dtc_count() > 0) {
         let res = if m.protocol == "UDS" {
             let ids: Vec<u16> = m.can.split('/').filter_map(|x| u16::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).collect();
             match ids.as_slice() {
-                [tx, rx] => (|| -> Result<()> {
+                [tx, rx] => mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(*tx).im_fahrzeug(&r.vehicle), sim, false, |_| {
                     let tp = be.open(*tx, *rx)?;
                     let uds = crate::uds::Uds::new(&*tp);
                     uds.diagnostic_session(crate::uds::SESSION_DEFAULT)?;
                     uds.clear_dtcs()
-                })()
+                })
                 .map_err(|e| format!("{e:#}")),
                 _ => Err("CAN-IDs unbekannt".into()),
             }
         } else {
             match m.address {
-                Some(a) => crate::kwp::open_session(be, a as u8)
-                    .and_then(|mut ch| crate::kwp::Kwp::new(&mut ch).clear_dtcs())
-                    .map_err(|e| format!("{e:#}")),
+                Some(a) => mit_freigabe(Aktion::FehlerLoeschen, Ziel::tp20(a as u8).im_fahrzeug(&r.vehicle), sim, false, |_| {
+                    crate::kwp::open_session(be, a as u8).and_then(|mut ch| crate::kwp::Kwp::new(&mut ch).clear_dtcs())
+                })
+                .map_err(|e| format!("{e:#}")),
                 None => Err("Adresse unbekannt".into()),
             }
         };
         out.push((m.title(), res));
     }
     // OBD-II zusätzlich (setzt auch Readiness zurück)
-    if let Ok(tp) = be.open(crate::obd::DEFAULT_TX, crate::obd::DEFAULT_RX) {
-        let _ = crate::obd::Obd::new(&*tp).clear();
-    }
+    let _ = mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(crate::obd::DEFAULT_TX).im_fahrzeug(&r.vehicle), sim, false, |_| {
+        let tp = be.open(crate::obd::DEFAULT_TX, crate::obd::DEFAULT_RX)?;
+        crate::obd::Obd::new(&*tp).clear()
+    });
     out
 }
 
@@ -287,8 +291,6 @@ mod tests {
 
     #[test]
     fn clear_and_report_on_demo() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let be = Backend::Demo;
         let db = crate::labels::LabelDb::default();
@@ -375,8 +377,6 @@ mod tests {
 
     #[test]
     fn nach_fahrzeugwechsel_wird_nichts_geloescht() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let be = Backend::Demo;
         let db = crate::labels::LabelDb::default();

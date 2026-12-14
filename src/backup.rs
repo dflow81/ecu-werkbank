@@ -273,6 +273,18 @@ pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<Codi
 /// `ohne_abgleich` erlaubt das Schreiben nur, wenn eine Seite fehlt — nie bei
 /// einer Abweichung.
 pub fn restore(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&crate::login::Methode>, ohne_abgleich: bool) -> Result<Vec<u8>> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    let ziel = Ziel::uds(e.tx).mit_teilenummer(Some(e.part.clone())).im_fahrzeug(&b.vehicle);
+    mit_freigabe(Aktion::Codieren, ziel, be.ist_simulation(), login.is_some(), |f| {
+        let vorher = restore_ohne_freigabe(be, b, e, login, ohne_abgleich)?;
+        f.werte(&hex(&vorher), &e.data_hex);
+        Ok(vorher)
+    })
+}
+
+/// Wie [`restore`]; braucht eine aktive Freigabe `Codieren`.
+
+fn restore_ohne_freigabe(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&crate::login::Methode>, ohne_abgleich: bool) -> Result<Vec<u8>> {
     if !e.can_restore() {
         bail!(tr!("{a}: Zurückschreiben ist für diesen Eintrag nicht möglich", a = e.title()));
     }
@@ -323,8 +335,6 @@ mod tests {
 
     #[test]
     fn backup_compare_restore_on_demo() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let be = Backend::Demo;
         let db = LabelDb::default();
         let a = backup(&be, &db, true, |_| {}).unwrap();
@@ -352,8 +362,6 @@ mod tests {
 
     #[test]
     fn restore_nur_ans_richtige_auto_und_steuergeraet() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let be = Backend::Demo;
@@ -388,8 +396,6 @@ mod tests {
 
     #[test]
     fn restore_mit_login_auf_geschuetzter_did() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let be = Backend::Demo;

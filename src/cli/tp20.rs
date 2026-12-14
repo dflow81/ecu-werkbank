@@ -80,8 +80,10 @@ pub(super) fn kwp_dtc(be: &Backend, address: u8, db: &LabelDb) -> Result<()> {
 }
 
 pub(super) fn kwp_clear(be: &Backend, address: u8) -> Result<()> {
-    let mut ch = kwp_open(be, address)?;
-    Kwp::new(&mut ch).clear_dtcs()?;
+    ecu_werkbank::rechte::mit_freigabe(ecu_werkbank::rechte::Aktion::FehlerLoeschen, ecu_werkbank::rechte::Ziel::tp20(address), be.ist_simulation(), false, |_| {
+        let mut ch = kwp_open(be, address)?;
+        Kwp::new(&mut ch).clear_dtcs()
+    })?;
     println!("{}", tr!("Fehlerspeicher von {address} gelöscht.", address = format!("{:#04x}", address)));
     Ok(())
 }
@@ -424,7 +426,8 @@ pub(super) fn login_cmd(be: &Backend, geraet: Option<u16>, sa2: Option<String>, 
     if test {
         let m = login::fuer(&v.key, id).with_context(|| tr!("Für {a} ist kein Login hinterlegt.", a = format!("{id:#05x}")))?;
         println!("{}", tr!("Teste Login an {a} ({b}) — es wird nur angemeldet, nichts geschrieben …", a = format!("{id:#05x}"), b = m.beschreibung()));
-        let erg = if ist_tp20 {
+        let ziel = if ist_tp20 { ecu_werkbank::rechte::Ziel::tp20(id as u8) } else { ecu_werkbank::rechte::Ziel::uds(id) }.im_fahrzeug(&v.key);
+        let erg = ecu_werkbank::rechte::mit_freigabe(ecu_werkbank::rechte::Aktion::SteuergeraetLogin, ziel, be.ist_simulation(), true, |_| if ist_tp20 {
             let mut ch = kwp_open(be, id as u8)?;
             login::anmelden_kwp(&mut ecu_werkbank::kwp::Kwp::new(&mut ch), &m)
         } else {
@@ -432,7 +435,7 @@ pub(super) fn login_cmd(be: &Backend, geraet: Option<u16>, sa2: Option<String>, 
             let uds = ecu_werkbank::uds::Uds::new(&*tp);
             uds.diagnostic_session(ecu_werkbank::uds::SESSION_EXTENDED).context(tr!("erweiterte Diagnosesitzung (0x03) abgelehnt"))?;
             login::anmelden_uds(&uds, &m)
-        };
+        });
         match erg {
             Ok(()) => println!("{}", tr!("Login erfolgreich ✓ — das Steuergerät erlaubt jetzt das Schreiben.")),
             Err(e) => println!("{}", tr!("Login fehlgeschlagen: {e}", e = format!("{e:#}"))),

@@ -275,6 +275,22 @@ pub fn ausfuehren(
     a: &Ablauf,
     gruppe: u8,
     stop: &std::sync::atomic::AtomicBool,
+    melden: impl FnMut(Meldung),
+) -> Result<()> {
+    use crate::rechte::{mit_freigabe, Aktion, Ziel};
+    mit_freigabe(Aktion::Grundeinstellung, Ziel::tp20(a.adresse), be.ist_simulation(), false, |f| {
+        f.werte("", &tr!("Gruppe {g}", g = gruppe));
+        ausfuehren_ohne_freigabe(be, a, gruppe, stop, melden)
+    })
+}
+
+/// Wie [`ausfuehren`]; braucht eine aktive Freigabe `Grundeinstellung`.
+
+fn ausfuehren_ohne_freigabe(
+    be: &crate::transport::Backend,
+    a: &Ablauf,
+    gruppe: u8,
+    stop: &std::sync::atomic::AtomicBool,
     mut melden: impl FnMut(Meldung),
 ) -> Result<()> {
     use std::sync::atomic::Ordering;

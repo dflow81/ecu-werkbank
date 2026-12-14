@@ -1784,8 +1784,6 @@ mod tests {
 
     #[test]
     fn tp20_schreiben_in_der_simulation() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren), crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         use crate::kwp::{self, Schreiben};
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_modell(Modell::Golf6);
@@ -1839,8 +1837,6 @@ mod tests {
 
     #[test]
     fn stellglieddiagnose_in_der_simulation() {
-        // Sicherheitsnetz: Test schreibt ohne Konto
-        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Stellglied)];
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_modell(Modell::Golf6);
         let mut gesehen = Vec::new();
