@@ -23,6 +23,8 @@ miniz_oxide = "0.8"
 rhai = { version = "1.27.0", features = ["sync"] }
 qrcode = { version = "0.14", default-features = false }
 nusb = "0.2"
+argon2 = { version = "0.5", features = ["std"] }
+password-hash = { version = "0.5", features = ["getrandom"] }
 
 # Direkter CAN-Zugang nur unter Linux (Windows: siehe src/can.rs)
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -47,3 +49,9 @@ path = "src/bin/mockecu.rs"
 # der Build-Ordner war auf 12 GB gewachsen. Fehlermeldungen zeigen weiter Datei:Zeile.
 [profile.dev]
 debug = "line-tables-only"
+
+# PIN-Prüfung (Argon2) auch im Test-Build schnell
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
