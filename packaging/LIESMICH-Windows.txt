@@ -40,12 +40,12 @@ liegen in der Fahrzeug-Datenbank (fahrzeugdaten.sqlite) im Ordner
   %APPDATA%\ecu-werkbank
 (im Explorer in die Adresszeile eingeben).
 
-Terminal-Programm
------------------
-In der Eingabeaufforderung im entpackten Ordner, z. B.:
-  ecu-werkbank.exe --help
-  ecu-werkbank.exe -t elm327 --port COM3 scan
-  ecu-werkbank.exe -t demo scan
+Benutzer und Stufen
+-------------------
+Beim ersten Start legst du das erste Konto an (Stufe „Codieren“, mit PIN,
+darf Konten verwalten). Die Konten stehen in benutzer.toml im selben
+Ordner. PIN vergessen: ein anderer Verwalter setzt sie neu, oder
+benutzer.toml löschen und neu einrichten.
 
 Handbuch: ecu-werkbank-Handbuch.pdf (beschreibt die Linux-Version; die
 Oberfläche ist dieselbe).

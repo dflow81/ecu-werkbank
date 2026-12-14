@@ -18,7 +18,7 @@ story += [Paragraph("Contents", S["h1"]), toc, PageBreak()]
 h1("1  What is ECUWerkbank?")
 p("ECUWerkbank is a diagnostic program for vehicles of the VW Group. It reads fault memories, measured values, "
   "mileage, software and coding versions from all control units — via a cheap CAN adapter at the OBD socket. "
-  "There is a graphical interface with windows (GUI) and commands for the terminal.")
+  "It is used through a graphical interface with windows (GUI); several people can use it with their own accounts.")
 h2("What it can do")
 liste(
     "Find all control units, including older ones with the <b>TP 2.0</b> protocol (about 2004–2010) and newer ones with <b>UDS</b>.",
@@ -128,7 +128,8 @@ kasten("Adapter DSD TECH SH-C31x starts in update mode",
 # ---------------------------------------------------------------- 4
 h1("4  The interface")
 p("Always at the very top: the <b>connection type</b> (real adapter or simulation), the <b>active vehicle</b>, "
-  "the buttons <b>Connection</b>, <b>Quick check</b>, <b>Fault PDF</b>, the language and the light/dark switch. "
+  "the buttons <b>Connection</b>, <b>Quick check</b>, <b>Fault PDF</b>, the language, the light/dark switch "
+  "and the name and level of the signed-in account with <b>Switch user</b>. "
   "Below them the five areas:")
 tabelle(["Area", "Pages"], [
     ["Start", "Vehicle at a glance"],
@@ -142,7 +143,8 @@ tabelle(["Area", "Pages"], [
 ], [32, 138])
 h2("Language")
 p("At the top right you choose the language (field with the globe). German and English are built in. You create "
-  "another language with <font face='DV-M'>ecu-werkbank sprache --vorlage fr</font>: the file contains all texts, "
+  "another language with the terminal program built from source (<font face='DV-M'>ecu-werkbank sprache --vorlage fr</font>, "
+  "chapter 15): the file contains all texts, "
   "you enter the translation on the right. Empty lines stay German. On the next start the language can be chosen.")
 h2("Try it without a car")
 p("At the top choose <b>Demo vehicle</b> as the connection type. Next to it you can choose the model: "
@@ -154,6 +156,32 @@ p("<b>“Polo 6R (2013, from recording)”</b> answers like a real Polo 6R did d
   "the folder or the ZIP of a diagnostic package. It answers the way the car answered during the recording; "
   "anything never asked there gets the control unit's usual rejection. In the terminal: "
   "<font face='DV-M'>-t polo6r</font> or <font face='DV-M'>-t aufnahme:&lt;file&gt;</font>.")
+h2("Users and levels")
+p("Several people can use ECUWerkbank on one PC. At start you pick your name (with a PIN if the account has one). "
+  "On the very first start you create the first account: it has the level <b>Coding</b>, a PIN (at least 4 "
+  "characters) and may manage accounts.")
+tabelle(["Level", "What it allows"], [
+    ["Read &amp; workshop", "Reading and measuring everything, clearing faults, resetting the service display, actuator "
+                            "test and basic setting from the database"],
+    ["Coding", "Additionally coding, adaptation, restoring backups, control-unit login, reading memory, restarting a "
+               "control unit, teaching a service reset and the free page “Expert: routine &amp; actuator”. Needs a PIN."],
+    ["Flashing", "Prepared, no function yet"],
+], [32, 138])
+p("Buttons your level is not enough for are greyed out; their hint names the level needed. On the demo vehicle and "
+  "on virtual CAN everything up to “Coding” is allowed.")
+p("<b>Manage:</b> accounts with the “Manage” tick see the page <b>Users</b> under Tools: create and delete accounts, "
+  "change level and PIN, set the idle time. One manager always remains.")
+p("<b>Idle:</b> after 15 minutes without input (adjustable) only “Read &amp; workshop” applies. 🔓 then appears at the "
+  "top right; the PIN brings the level straight back. Never while something is being written.")
+p("<b>Change log:</b> every write to the car — who, when, which control unit, old and new value, result — and every "
+  "blocked attempt is recorded in the vehicle folder (<font face='DV-M'>eingriffe.jsonl</font>, append-only). You see "
+  "it under History &amp; trends, in the repair report (changes between the before and after scan) and in the vehicle "
+  "file. If the log cannot be written, ECUWerkbank does not write to the car either. Nothing done on the simulation "
+  "is logged.")
+kasten("Forgot the PIN?",
+       "Another manager sets a new PIN under Tools → Users. If there is none, delete the file "
+       "<font face='DV-M'>benutzer.toml</font> in the data folder (chapter 9, “Where are the files?”) and set up again on "
+       "the next start. Vehicles, scans and logs are kept.", GELB)
 
 # ---------------------------------------------------------------- 5
 h1("5  Start page: the vehicle at a glance")
@@ -452,7 +480,9 @@ p("Since version 0.4 all details, scans, backups and settings are stored in <b>o
   "Only documents (PDF, CSV recordings, captures) remain separate files in the vehicle folders.")
 code("~/.local/share/ecu-werkbank/",
      "    fahrzeugdaten.sqlite   vehicles, scans, backups, own labels and texts",
+     "    benutzer.toml          accounts and levels (PIN only as a hash)",
      "    fahrzeuge/<VIN>/berichte/   PDFs and logs",
+     "    fahrzeuge/<VIN>/eingriffe.jsonl   change log",
      "    vor-datenbank/         the files from before version 0.4 (just to be safe)")
 p("Vehicle → Vehicles &amp; maintenance → <b>Data backup</b> writes everything as a ZIP with readable files, e.g. to a "
   "USB stick, and restores it too. <b>🔍 View backup</b> first shows per vehicle whether it is new here, the same "
@@ -605,6 +635,9 @@ kasten("Caution",
        "(except basic settings that require something else), battery well charged — connect a charger if the battery "
        "is weak. ECUWerkbank backs up automatically beforehand and <b>always asks first</b>. In the terminal, writing "
        "commands without <font face='DV-M'>--ja</font> only show what they would do.", ROT)
+p("Clearing faults, resetting the service display and actuators and basic settings from the database work with "
+  "“Read &amp; workshop”; everything else needs the level “Coding” (chapter 4, “Users and levels”). Every change "
+  "goes into the change log.")
 tabelle(["Function", "Where", "Note"], [
     ["Clear faults (one control unit)", "Diagnostics → Control units", "Note the faults first or save them as PDF."],
     ["Clear all faults", "Diagnostics → Control units", "Also clears the OBD readiness. Then several drives are needed "
@@ -683,6 +716,9 @@ tabelle(["Problem", "Cause and solution"], [
 
 # ---------------------------------------------------------------- 15
 h1("15  Commands for the terminal")
+p("The terminal program <font face='DV-M'>ecu-werkbank</font> is a development and test tool: it is not in any "
+  "package, you build it from source. It has no accounts — on a real car it only allows “Read &amp; workshop”, "
+  "on the simulation up to “Coding”.")
 p("Everything from the GUI also works in the terminal. Without an adapter: add <font face='DV-M'>-t demo</font> or "
   "<font face='DV-M'>-t golf6</font>. Help for every command: <font face='DV-M'>ecu-werkbank &lt;command&gt; --help</font>. "
   "Command names and options are German; <font face='DV-M'>--sprache en</font> switches the output to English.")

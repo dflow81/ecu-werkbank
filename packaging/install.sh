@@ -38,9 +38,10 @@ if [[ $UNINSTALL == 1 ]]; then
 fi
 
 echo "Baue ecu-werkbank (Release)…"
-cargo build --release --bins
+cargo build --release --bin ecu-werkbank-gui --bin mockecu
 
-install -Dm755 target/release/ecu-werkbank     "$BIN/ecu-werkbank"
+# Das Terminal-Programm gehört nicht mehr zur Installation: alte Kopie entfernen
+rm -f "$BIN/ecu-werkbank"
 install -Dm755 target/release/ecu-werkbank-gui "$BIN/ecu-werkbank-gui"
 install -Dm755 target/release/mockecu      "$BIN/mockecu"
 install -Dm644 packaging/ecu-werkbank.desktop  "$APPS/ecu-werkbank.desktop"

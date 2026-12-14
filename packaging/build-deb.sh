@@ -8,9 +8,8 @@ VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 ARCH=$(dpkg --print-architecture)
 STAGE=target/deb/ecu-werkbank_${VERSION}_${ARCH}
 
-cargo build --release --bins
+cargo build --release --bin ecu-werkbank-gui --bin mockecu
 rm -rf "$STAGE"
-install -Dm755 target/release/ecu-werkbank          "$STAGE/usr/bin/ecu-werkbank"
 install -Dm755 target/release/ecu-werkbank-gui      "$STAGE/usr/bin/ecu-werkbank-gui"
 install -Dm755 target/release/mockecu           "$STAGE/usr/bin/ecu-werkbank-mockecu"
 install -Dm644 packaging/ecu-werkbank.desktop       "$STAGE/usr/share/applications/ecu-werkbank.desktop"

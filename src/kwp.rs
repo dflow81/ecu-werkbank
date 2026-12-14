@@ -618,7 +618,6 @@ pub fn kurzcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu:
 }
 
 /// Wie [`kurzcodierung_schreiben`]; braucht eine aktive Freigabe `Codieren`.
-
 fn kurzcodierung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, neu: u32) -> Result<(u32, u32, Option<f64>)> {
     // vor dem TP-2.0-Kanal (OBD-Abfrage sperrt den Golf-6-Motor kurz für TP 2.0)
     let spannung = crate::spannung::vor_dem_schreiben(be)?;
@@ -736,7 +735,6 @@ pub fn langcodierung_schreiben(be: &crate::transport::Backend, adresse: u8, neu:
 }
 
 /// Wie [`langcodierung_schreiben`]; braucht eine aktive Freigabe `Codieren`.
-
 fn langcodierung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, neu: &[u8]) -> Result<Schreiben> {
     if darf_senden(be, LANGCODIERUNG_GEPRUEFT || GATEWAY_CODIERUNG_GEPRUEFT) {
         werkstattcode_fuer(be)?; // ohne Werkstattcode gar nicht erst anfangen
@@ -1252,7 +1250,6 @@ pub fn anpassung_schreiben(be: &crate::transport::Backend, adresse: u8, kanal: u
 }
 
 /// Wie [`anpassung_schreiben`]; braucht eine aktive Freigabe `Anpassen`.
-
 fn anpassung_schreiben_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, kanal: u8, wert: u16) -> Result<Schreiben> {
     if darf_senden(be, ANPASSUNG_SCHREIBEN_GEPRUEFT) {
         werkstattcode_fuer(be)?; // ohne Werkstattcode gar nicht erst anfangen
@@ -1392,7 +1389,6 @@ pub fn stellglieddiagnose(be: &crate::transport::Backend, adresse: u8, steuer: i
 }
 
 /// Wie [`stellglieddiagnose`]; braucht eine aktive Freigabe `Stellglied`.
-
 fn stellglieddiagnose_ohne_freigabe(be: &crate::transport::Backend, adresse: u8, mut steuer: impl FnMut(Option<&StellSchritt>) -> StellBefehl) -> Result<()> {
     let mut ch = open_session(be, adresse)?;
     let mut k = Kwp::new(&mut ch);

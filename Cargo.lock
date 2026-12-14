@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "ecu-werkbank"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "argon2",

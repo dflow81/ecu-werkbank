@@ -6,8 +6,8 @@
 #   ./packaging/build-appimage.sh --nur-appdir   → nur target/appimage/AppDir, nicht packen
 #
 # Start:  ./ecu-werkbank-<version>-x86_64.AppImage                 → Oberfläche
-#         ./ecu-werkbank-<version>-x86_64.AppImage ecu-werkbank scan    → Terminal-Programm
 #         ./ecu-werkbank-<version>-x86_64.AppImage mockecu can0     → Test-Steuergerät
+# (Das Terminal-Programm ist ein Entwicklungs- und Testwerkzeug und nicht im Paket.)
 #
 # Das Pack-Werkzeug appimagetool wird beim ersten Mal von der offiziellen
 # AppImage-Seite geladen (github.com/AppImage/appimagetool) und unter
@@ -25,11 +25,10 @@ AUSGABE=target/ecu-werkbank-$VERSION-$ARCH.AppImage
 WERKZEUG=target/werkzeuge/appimagetool-$ARCH.AppImage
 
 echo "Baue ecu-werkbank $VERSION (Release)…"
-cargo build --release --bins
+cargo build --release --bin ecu-werkbank-gui --bin mockecu
 
 echo "Stelle AppDir zusammen…"
 rm -rf "$APPDIR"
-install -Dm755 target/release/ecu-werkbank     "$APPDIR/usr/bin/ecu-werkbank"
 install -Dm755 target/release/ecu-werkbank-gui "$APPDIR/usr/bin/ecu-werkbank-gui"
 install -Dm755 target/release/mockecu      "$APPDIR/usr/bin/mockecu"
 
@@ -63,13 +62,9 @@ fi
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 # ecu-werkbank AppImage: ohne Argument die Oberfläche,
-# „ecu-werkbank …“ bzw. „mockecu …“ starten die Terminal-Programme.
+# „mockecu …“ startet das Test-Steuergerät.
 HIER="$(dirname "$(readlink -f "$0")")"
-case "$(basename "${ARGV0:-$0}")" in
-  ecu-werkbank) exec "$HIER/usr/bin/ecu-werkbank" "$@" ;;
-esac
 case "${1:-}" in
-  ecu-werkbank) shift; exec "$HIER/usr/bin/ecu-werkbank" "$@" ;;
   mockecu)  shift; exec "$HIER/usr/bin/mockecu" "$@" ;;
   *)        exec "$HIER/usr/bin/ecu-werkbank-gui" "$@" ;;
 esac

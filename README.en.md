@@ -108,6 +108,33 @@ check, used car check, vehicle record). Everything else is sorted into four grou
 Always reachable at the top: connection type, active vehicle, 🔌 connection,
 ✅ quick check, 📄 fault PDF, light/dark.
 
+## Users and levels
+
+Several people can use ECUWerkbank on one PC. At start you pick your name; on the very first
+start you create the first account.
+
+| Level | allows |
+|---|---|
+| Read & workshop | all reading, clearing faults, resetting the service display, actuator test and basic setting from the database |
+| Coding | additionally coding, adaptation, restoring backups, control-unit login, reading memory, restarting a control unit, teaching a service reset, the free expert panel (routine & actuator) |
+| Flashing | prepared, no function yet |
+
+- From “Coding” upward an account needs a PIN (at least 4 characters, stored only as an Argon2 hash).
+- **Manage** is a tick on the account: managers create accounts and change levels and PINs
+  (Tools → Users). The first account is a manager with level “Coding”; one manager always remains.
+- After 15 minutes without input (adjustable, 1–240) only “Read & workshop” applies; 🔓 at the top
+  right and the PIN bring the level back. Never during a write.
+- On the demo vehicle and on virtual CAN (`vcan…`) everything up to “Coding” is allowed and not logged.
+- **Change log:** every write to the car and every blocked attempt goes into
+  `fahrzeuge/<vehicle>/eingriffe.jsonl` (append-only) and shows up in the history, the repair report
+  and the vehicle file. If it cannot be written, nothing is written to the car.
+- **Safety net:** writing services only go out with a permit, otherwise “Blocked: … nothing sent”.
+  Flash services are blocked.
+- **Forgotten PIN:** another manager sets a new one, or delete `benutzer.toml` in the data folder and
+  set up again.
+- The terminal program `ecu-werkbank` is a development and test tool without accounts (not in the
+  packages): only “Read & workshop” on a real car, up to “Coding” on the simulation.
+
 ## Try it without an adapter (demo vehicle)
 
 A simulated vehicle is built in (UDS, TP 2.0/KWP2000 and OBD-II; values change like on a
@@ -137,8 +164,8 @@ From source:
 ```
 
 **AppImage:** a single file, runs without installation. Without an argument the GUI
-starts, `… .AppImage ecu-werkbank scan` runs the terminal program, `… .AppImage mockecu can0`
-the test control unit. Licences, credits and the manual are inside the AppImage under
+starts, `… .AppImage mockecu can0` the test control unit. The terminal program `ecu-werkbank`
+is a development and test tool and is not in any package (see “Users and levels”). Licences, credits and the manual are inside the AppImage under
 `usr/share/doc/ecu-werkbank/`. It needs at least the glibc of the build machine (built on
 Debian 13: glibc 2.39 → Ubuntu 24.04, Linux Mint 22 and newer). The packing tool
 `appimagetool` is downloaded by the script on first use from github.com/AppImage/appimagetool;

@@ -53,7 +53,7 @@ Status: ✅ erledigt · 🟡 teilweise · ⏳ offen
 | 34 | J2534 Pass-Thru-Adapter (Windows) | ODIS, Xentry | hoch | hoch | mittel | mittel | 2.0 | 🟡 `j2534.rs` (Windows, J2534-1 04.04): Adapter aus der Registry, DLL laden, ISO-15765-Kanal mit Flow-Control-Filter; Transport `-t j2534 --port <Name/DLL>`, GUI-Auswahl; für Windows kompiliert — an einem echten Adapter nicht geprüft (nur 64-Bit-DLLs) |
 | 35 | Weitere Marken: Basis-Diagnose Opel/Ford/Mercedes/BMW über UDS + OBD | Autel | hoch | hoch | mittel | mittel | 2.0 | 🟡 `fremd.rs` findet Steuergeräte mit 11 und 29 Bit (ISO 15765-4), löst die VW-Sammeladresse auf, OBD-Rückfall; Marke aus der Fahrgestellnummer (`marken.rs`) mit Hinweis je Marke. BMW/Mini-Adressierung (Tester 0x6F1, Adressbyte im ersten Datenbyte, ISO 15765-2 erweiterte Adressierung) in ISO-TP und Suche (nur SocketCAN), `mockecu` mit `VAG_MOCK_BMW=1`; an echten Fremdfahrzeugen noch nicht geprüft |
 | 36 | ECU-Sicherung (Speicher auslesen, wo erlaubt) | Autel, Flash-Tools | mittel | mittel | mittel | mittel | 2.0 | 🟡 `speicher-lesen` (UDS 0x23, nur lesen): Bereich in Blöcken, Lücken mit Grund, Abbild .bin + Beschreibung; Simulation geprüft, echtes Steuergerät offen |
-| 37 | Flash-Ablauf (siehe Abschnitt Flashing) | ODIS, E-Sys, Xentry | hoch | hoch | **hoch** | niedrig | Vision | ⏳ |
+| 37 | Flash-Ablauf (siehe Abschnitt Flashing) | ODIS, E-Sys, Xentry | hoch | hoch | **hoch** | niedrig | Vision | ⏳ Voraussetzung 0 erfüllt (1.10): Stufe „Flashen“ und Freigabe `Flashen`, Flash-Dienste vom Sicherheitsnetz gesperrt |
 | 38 | Spannungsüberwachung während langer Abläufe | ODIS, ISTA+ | hoch | niedrig | niedrig | hoch | 1.0 | ✅ Prüfung vor jedem Schreiben (≥ 12,0 V) und Spannungswächter bei langen Abläufen (Anpassungen zurückschreiben: vor jedem weiteren Schreiben höchstens alle 10 s; Steuergerät stellt Wert: alle 10 s, sonst Kontrolle zurück) — beim Motor selbst keine Zwischenmessung (gleiche OBD-IDs / TP-2.0-Sperre) |
 | 39 | REST-Schnittstelle (lokal, mit Schlüssel) | – | mittel | mittel | mittel | mittel | 2.0 | ✅ `ecu-werkbank api` (Datenbank, nur lesen); mit `--live` auch Live-Werte vom Auto (`/api/v1/live/obd?pids=0C,0D`, OBD-II, nur lesen) |
 | 40 | Skripte (Lua oder Rhai, eingebettet) | – | mittel | mittel | mittel | niedrig | 2.0 | ✅ Rhai: `skript`, GUI Werkzeuge → Skripte; nur lesende Funktionen |
@@ -82,7 +82,7 @@ Plan siehe unten „Plan: Fahrzeug-Datenbank“. Baut auf Punkt 20 (Herstellerda
 | 56 | REST-Schnittstelle auf die Datenbank (lesen) | – | mittel | mittel | mittel | mittel | 2.0 | ✅ `db::api`; ODX/PDX-Zeilen werden nie ausgegeben |
 | 57 | ODX-Import (selbst gekaufte Daten, bleiben lokal) | ODIS | hoch | hoch | mittel | mittel | 2.0 | 🟡 `db odx`: Steuergeräte, Fehler, 0x22-DIDs mit Umrechnung (IDENTICAL, LINEAR, SCALE-LINEAR mit gleichen Koeffizienten) und Einheit, Texttabellen als Wertetexte (11.12.2026), Codierbits aus 0x2E-Diensten (1 Bit, ganzes Byte, auch in STRUCTURE); nicht Abbildbares wird beim Import genannt; Teilenummer, Adresse und Anfrage-ID muss man nachtragen (ODX nennt sie nicht — aus Variantenmuster lesen, sobald eine echte Datei zum Prüfen da ist); mit echter Datei noch nicht geprüft |
 | 58 | PDX-Import (ODX-Paket als ZIP) | ODIS | mittel | mittel | mittel | niedrig | 2.0 | ✅ `db odx` erkennt PDX (gespeichert/deflate) |
-| 59 | ~~Rollen und Rechte (lesen, codieren, flashen, verwalten)~~ | ODIS | – | – | – | **gestrichen** | – | ❌ nicht gebraucht (Entscheidung 18.11.2026); Ein-Personen-Programm, Schnittstelle nur lesend |
+| 59 | Rollen und Rechte (lesen, codieren, flashen, verwalten) | ODIS | hoch | mittel | mittel | hoch | 1.10 | ✅ wieder aufgenommen (14.12.2026; am 18.11. gestrichen, jetzt für mehrere Nutzer und als Vorbereitung fürs Flashen): Konten am PC mit drei Stufen (Lesen & Werkstatt, Codieren, Flashen vorbereitet), Verwalten als Haken, PIN ab Codieren (Argon2), Rückstufung nach Leerlauf, Freigabe je Eingriff und Sicherheitsnetz an UDS, KWP, TP 2.0 und K-Tunnel, Eingriffsprotokoll je Fahrzeug (Historie, Reparaturbericht, Fahrzeugakte); Handy-Anzeige bleibt nur lesend |
 | 60 | Plugin-Ordner `plugins/` (Hersteller, Importer, Decoder, Codierer, Flasher, Analyse) | – | mittel | hoch | mittel | niedrig | Vision | ✅ Ordner `<Datenordner>/plugins/<name>/plugin.toml`: Daten (Hersteller/Datenpakete/DBC über den normalen Import), Analyse-Funktionen, Decoder ✅; Codierer und Flasher werden bewusst abgelehnt (erst mit „Plan: Flashing“); eigene Importer-Formate ✅ (`[[importer]]`, Rhai → Datenpaket, 1.3.3) |
 | 61 | Farben der PDF-Berichte einstellbar (Kopfbalken, Überschriften, Ampelfarben) — passend zum eigenen Firmenlogo | – | mittel | niedrig | niedrig | mittel | 2.0 | ✅ Hausfarbe im Firmenkopf (GUI-Farbwähler, „🎨 aus dem Logo“, `firmenkopf --farbe`): Titelbalken, Überschriften, Tabellenstreifen; bei heller Farbe dunkle Schrift. Ampelfarben bleiben bewusst fest (Bedeutung) |
 | 62 | Scan-Abdeckung je Steuergerät („gelesen“, „Fehlerspeicher nicht lesbar“, „keine Antwort“), Wiederholung nur der offenen Geräte ergänzt den vorhandenen Scan | – | hoch | mittel | niedrig | hoch | 2.0 | ✅ Abdeckung in Bericht, PDF und Historie; „keine Antwort“ nur bei Steuergeräten aus dem Profil (die Verbauliste des Gateways nennt auch reine UDS-Kanäle); `report --nachholen` und Historie → „🔁 Offene erneut prüfen“ ergänzen den gespeicherten Scan, nur nach VIN-Prüfung; am Auto noch nicht geprüft |
@@ -108,7 +108,7 @@ Prüfstein: Polo 6R und Golf 6 komplett ohne Werkstattgerät diagnostizierbar.
 
 **Langfristige Vision:** 37 (Flashen), 41, 42, 45, 60.
 
-**Fahrzeug-Datenbank:** 51–54 zu 1.0, 55–58 zu 2.0, 60 Vision (59 gestrichen).
+**Fahrzeug-Datenbank:** 51–54 zu 1.0, 55–58 zu 2.0, 59 in 1.10, 60 Vision.
 
 ## Plan: Herstellerdaten (Punkt 20)
 
@@ -132,6 +132,10 @@ manufacturers/
 Bewusst zuletzt — ein Fehler macht ein Steuergerät unbrauchbar. Voraussetzungen, bevor
 überhaupt ein Byte geschrieben wird:
 
+0. Nur Konten mit Stufe „Flashen“, jeder Ablauf mit Freigabe `Flashen` und Eintrag im
+   Eingriffsprotokoll (Punkt 59, ✅ 1.10). Bis es einen Flash-Ablauf gibt, ist die Stufe
+   gesperrt, und das Sicherheitsnetz lässt die Flash-Dienste (UDS 34–37, 3D, 28, 85,
+   Programmiersitzung 10 02; KWP 34–37, 3D, 10 85) nicht durch.
 1. Spannung laufend prüfen (≥ 12,5 V, Ladegerät Pflicht), Abbruch unter Grenzwert.
 2. VIN, Teilenummer, Hardware- und Softwarestand gegen die Flash-Datei prüfen.
 3. Vorher vollständige Sicherung (Codierung, Anpassungen, Identifikation).
@@ -190,7 +194,7 @@ erDiagram
 Tabellen wie im Vorschlag: `manufacturer`, `vehicle_model`, `vehicle_variant`, `ecu`,
 `did`, `dtc`, `uds_service`, `diagnostic_session`, `security_access`, `routine`,
 `coding_item`, `measurement`, `flash_container`, `can_message`, `can_signal`,
-`data_source` (die Tabelle `permission` steht noch im Schema 1, wird aber nicht genutzt — Punkt 59 gestrichen). **Ergänzungen:**
+`data_source` (die Tabelle `permission` steht noch im Schema 1, wird aber nicht genutzt — die Konten von Punkt 59 stehen in `benutzer.toml`, nicht in der Datenbank). **Ergänzungen:**
 
 | Ergänzung | Warum |
 |---|---|

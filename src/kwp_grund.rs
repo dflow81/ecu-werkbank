@@ -285,7 +285,6 @@ pub fn ausfuehren(
 }
 
 /// Wie [`ausfuehren`]; braucht eine aktive Freigabe `Grundeinstellung`.
-
 fn ausfuehren_ohne_freigabe(
     be: &crate::transport::Backend,
     a: &Ablauf,

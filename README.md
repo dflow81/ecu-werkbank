@@ -106,6 +106,34 @@ Fahrzeugakte). Alles Weitere ist in vier Gruppen sortiert:
 Oben immer erreichbar: Verbindungsart, aktives Fahrzeug, 🔌 Verbindung,
 ✅ Schnell-Check, 📄 Fehler-PDF, Hell/Dunkel.
 
+## Benutzer und Stufen
+
+Mehrere Personen können ECUWerkbank an einem PC nutzen. Beim Start wählt man seinen Namen;
+beim allerersten Start legt man das erste Konto an.
+
+| Stufe | erlaubt |
+|---|---|
+| Lesen & Werkstatt | alles Lesen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieddiagnose und Grundeinstellung aus der Datenbank |
+| Codieren | zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login, Speicher lesen, Steuergerät neu starten, Service-Rückstellung anlernen, freier Experten-Bereich (Routine & Stellglied) |
+| Flashen | vorbereitet, noch ohne Funktion |
+
+- Ab „Codieren“ braucht ein Konto eine PIN (mindestens 4 Zeichen, gespeichert nur als Argon2-Hash).
+- **Verwalten** ist ein Haken am Konto: Verwalter legen Konten an, ändern Stufen und PINs
+  (Werkzeuge → Benutzer). Das erste Konto ist Verwalter mit Stufe „Codieren“; ein Verwalter bleibt immer.
+- Nach 15 Minuten ohne Eingabe (einstellbar, 1–240) gilt nur noch „Lesen & Werkstatt“; 🔓 oben rechts
+  und die PIN holen die Stufe zurück. Während eines Schreibvorgangs wird nie zurückgestuft.
+- Am Demo-Fahrzeug und an virtuellem CAN (`vcan…`) ist alles bis „Codieren“ erlaubt; das wird nicht
+  protokolliert.
+- **Eingriffsprotokoll:** Jeder Schreibvorgang am Auto und jeder gesperrte Versuch steht in
+  `fahrzeuge/<Fahrzeug>/eingriffe.jsonl` (nur ergänzt) und erscheint in der Historie, im
+  Reparaturbericht und in der Fahrzeugakte. Lässt es sich nicht schreiben, wird nicht ans Auto geschrieben.
+- **Sicherheitsnetz:** Schreibende Dienste gehen nur mit einer Freigabe hinaus, sonst „Gesperrt: … nichts
+  gesendet“. Flash-Dienste sind gesperrt.
+- **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
+  neu einrichten.
+- Das Terminal-Programm `ecu-werkbank` ist ein Entwicklungs- und Testwerkzeug ohne Konten (nicht in den
+  Paketen): am echten Auto nur „Lesen & Werkstatt“, an der Simulation bis „Codieren“.
+
 ## Ohne Adapter ausprobieren (Demo-Fahrzeug)
 
 Ein simuliertes Fahrzeug ist eingebaut (UDS, TP 2.0/KWP2000 und OBD-II; Werte
@@ -135,8 +163,9 @@ Aus dem Quellcode:
 ```
 
 **AppImage:** eine einzelne Datei, läuft ohne Installation. Ohne Argument startet die
-Oberfläche, `… .AppImage ecu-werkbank scan` das Terminal-Programm, `… .AppImage mockecu can0`
-das Test-Steuergerät. Lizenzen, Credits und Handbuch liegen im AppImage unter
+Oberfläche, `… .AppImage mockecu can0` das Test-Steuergerät. Das Terminal-Programm
+`ecu-werkbank` ist ein Entwicklungs- und Testwerkzeug und liegt keinem Paket bei (siehe
+„Benutzer und Stufen“). Lizenzen, Credits und Handbuch liegen im AppImage unter
 `usr/share/doc/ecu-werkbank/`. Es braucht mindestens die glibc des Bau-Rechners (gebaut
 unter Debian 13: glibc 2.39 → Ubuntu 24.04, Linux Mint 22 und neuer). Das Pack-Werkzeug
 `appimagetool` lädt das Skript beim ersten Mal von github.com/AppImage/appimagetool;

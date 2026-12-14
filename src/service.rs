@@ -471,7 +471,6 @@ pub fn zuruecksetzen(be: &Backend, c: &Config, sicherung_ordner: Option<&std::pa
 }
 
 /// Wie [`zuruecksetzen`]; braucht eine aktive Freigabe `ServiceReset`.
-
 fn zuruecksetzen_ohne_freigabe(be: &Backend, c: &Config, sicherung_ordner: Option<&std::path::Path>) -> Result<Rueckstellung> {
     let werte: Vec<&Wert> = c.werte.iter().filter(|w| w.schreibt()).collect();
     if werte.is_empty() {
@@ -572,7 +571,6 @@ pub fn sicherung_zurueck(be: &Backend, c: &Config, pfad: &std::path::Path) -> Re
 }
 
 /// Wie [`sicherung_zurueck`]; braucht eine aktive Freigabe `ServiceReset`.
-
 fn sicherung_zurueck_ohne_freigabe(be: &Backend, c: &Config, pfad: &std::path::Path) -> Result<Vec<String>> {
     let s = laden(pfad)?;
     for did in s.keys() {

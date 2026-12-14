@@ -509,7 +509,6 @@ pub fn loeschen(be: &Backend, tx: u32, rx: u32, protokoll: &str) -> Result<()> {
 }
 
 /// Wie [`loeschen`]; braucht eine aktive Freigabe `FehlerLoeschen`.
-
 fn loeschen_ohne_freigabe(be: &Backend, tx: u32, rx: u32, protokoll: &str) -> Result<()> {
     let tp = be.open_id(tx, rx)?;
     if protokoll == "OBD" {

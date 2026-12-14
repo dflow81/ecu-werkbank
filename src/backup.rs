@@ -283,7 +283,6 @@ pub fn restore(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&c
 }
 
 /// Wie [`restore`]; braucht eine aktive Freigabe `Codieren`.
-
 fn restore_ohne_freigabe(be: &Backend, b: &CodingBackup, e: &CodingEntry, login: Option<&crate::login::Methode>, ohne_abgleich: bool) -> Result<Vec<u8>> {
     if !e.can_restore() {
         bail!(tr!("{a}: Zurückschreiben ist für diesen Eintrag nicht möglich", a = e.title()));

@@ -106,6 +106,7 @@ Hintergrund nicht dazwischenfunkt).
 |---|---|
 | Hardware/Transport | `can`, `isotp`, `tp20`, `elm327`, `transport`, `bus`, `connect`, `erkennung` |
 | Protokolle | `uds`, `kwp`, `obd`, `login` |
+| Rechte | `rechte` (`konten`, `sitzung`, `freigabe`, `netz`, `protokoll`) |
 | Diagnose | `report`, `check`, `autotest`, `swinfo`, `verbauliste`, `systems`, `profil`, `fremd`, `readiness`, `guide`, `dtc_db`, `fehlergeruest` |
 | Codierung/Anpassung | `backup`, `anpassung`, `codiertexte`, `kennungstexte`, `service`, `km`, `retrofit`, `kwp_grund`, `grundeinstellung` |
 | Messen | `motorcheck`, `rekorder`, `mixture`, `dpf`, `battery`, `control`, `csvlog`, `chart`, `limits`, `trend`, `favoriten`, `messwerttexte`, `mwvorschlag` |
@@ -122,7 +123,9 @@ Hintergrund nicht dazwischenfunkt).
   der Datenbank, Tabelle `ablage`, Schlüssel = früherer Pfad (`src/ablage.rs` — gleiche
   Aufrufe wie `std::fs`; Pfade außerhalb des Datenordners gehen weiter aufs Dateisystem).
   Dokumente (PDF, CSV, Mitschnitte) bleiben Dateien je Fahrzeugordner. Sprache und eigene
-  Sprachdateien bleiben Dateien (werden auch ohne Datenbank gebraucht). Beim ersten Start
+  Sprachdateien bleiben Dateien (werden auch ohne Datenbank gebraucht), ebenso die Konten
+  `benutzer.toml` (bei vergessener PIN löscht man sie) und die Eingriffsprotokolle
+  `fahrzeuge/<Schlüssel>/eingriffe.jsonl`. Beim ersten Start
   werden alte Daten-Dateien übernommen und nach `vor-datenbank/` verschoben. Sicherungen
   und ZIP-Exporte schreiben die Einträge wieder als lesbare TOML-Dateien.
 - **Eigene Labels und Texte**: in der Fahrzeug-Datenbank (Quelle „Eigene Labels“, Tabelle `eigener_text`). Der frühere Label-Ordner (`~/.config/…/labels`) und die Text-Dateien werden einmal übernommen (`db::labels`, `db::eigen`) und danach nicht mehr gelesen. Nie fremde Label-Dateien.
@@ -137,6 +140,30 @@ Hintergrund nicht dazwischenfunkt).
   Auto nur als **Probelauf** (`kwp::LANGCODIERUNG_GEPRUEFT` usw.).
 - Kilometerstand wird nie geschrieben (`km.rs`, Test `kilometerstand_nie_schreiben`).
 - Siehe [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+
+## Rechte: Konten, Freigabe, Sicherheitsnetz
+
+- **Konten** (`rechte::konten`, Datei `<Datenordner>/benutzer.toml`): Name, Stufe (`Lesen` <
+  `Codieren` < `Flashen`), Haken `verwalten`, PIN-Hash (Argon2id, Pflicht ab `Codieren`).
+  Eine kaputte Datei gibt keine Rechte (die GUI bietet „Neu einrichten“).
+- **Sitzung** (`rechte::sitzung`, prozessweit): angemeldetes Konto, wirksame Stufe (fällt nach
+  Leerlauf auf `Lesen`, nie während einer Freigabe), aktives Fahrzeug. Die Kommandozeile meldet
+  „Kommandozeile“ mit Stufe `Lesen` an. `darf(aktion, sim)`: `Flashen` nie (noch kein Ablauf),
+  Simulation (Demo, `vcan*`) bis `Codieren`, sonst wirksame Stufe ≥ `Aktion::mindeststufe()`.
+- **Freigabe** (`rechte::freigabe`, RAII, `!Send`): wer schreibt, holt sie im sendenden Thread
+  (`Freigabe::holen` / `mit_freigabe`). Holen prüft `darf` und schreibt die Zeile „begonnen“ ins
+  Eingriffsprotokoll — scheitert das, wird nicht geschrieben. `Drop` schreibt das Ergebnis.
+  Bibliotheksfunktionen, die schreiben, halten ihre Freigabe selbst (öffentliche Funktion =
+  Hülle, alter Rumpf `*_ohne_freigabe`).
+- **Sicherheitsnetz** (`rechte::netz`): `Uds::request`, `Kwp::request`, `Tp20::send`,
+  `KwpK::anfrage` und die geprüfte ISO-TP-Verbindung aus `Backend::open_id` rufen
+  `netz_pruefen` vor jedem Senden. Erlaubt ist die Lese-Liste (fail-closed) oder ein Dienst, den
+  eine aktive Freigabe dieses Threads abdeckt (Tabelle je Aktion; 0x27 nur mit Login; Flash-Dienste
+  nur für `Flashen`). Sonst: Eintrag „Gesperrt“ und Fehler, nichts gesendet. Wer roh auf den Bus
+  schreiben darf, steht in `ROHSENDER`; der Test `rohsender_nur_bekannte` hält die Liste aktuell.
+- **Eingriffsprotokoll** (`rechte::protokoll`): JSON-Zeilen je Fahrzeug, nur angehängt, mit
+  `sync_data`. Zwei Zeilen je Eingriff (gleiche `id`), `zusammenfassen` macht daraus einen
+  Eintrag für Historie, Reparaturbericht und Fahrzeugakte. Simulation wird nicht protokolliert.
 
 ## GUI und Bus: Hintergrund-Arbeiter
 

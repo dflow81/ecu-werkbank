@@ -2,7 +2,36 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## Unveröffentlicht
+## 1.10.0 — 14.12.2026
+
+### Neu
+- **Benutzer und Stufen:** Mehrere Personen können ECUWerkbank an einem PC nutzen. Beim Start wählt man
+  seinen Namen, beim allerersten Start legt man das erste Konto an. Drei Stufen: „Lesen & Werkstatt“
+  (alles lesen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieder und Grundeinstellungen aus der
+  Datenbank), „Codieren“ (zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login,
+  Speicher lesen, Service-Rückstellung anlernen, freier Experten-Bereich) und „Flashen“ (vorbereitet, noch
+  ohne Funktion). Ab „Codieren“ braucht ein Konto eine PIN. Wer Konten verwalten darf, ist ein Haken am
+  Konto (Werkzeuge → Benutzer); das erste Konto darf es, und einer bleibt immer übrig. Knöpfe, für die die
+  Stufe nicht reicht, sind ausgegraut und sagen, welche Stufe sie brauchen.
+- **Rückstufung nach Leerlauf:** Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &
+  Werkstatt“; 🔓 oben rechts und die PIN holen die Stufe zurück. Während eines Schreibvorgangs nie.
+- **Eingriffsprotokoll:** Jeder Schreibvorgang am Auto (wer, wann, Steuergerät mit Teilenummer, alt → neu,
+  Ergebnis) und jeder gesperrte Versuch steht im Fahrzeugordner (`eingriffe.jsonl`, wird nur ergänzt) und
+  erscheint in der Historie, im Reparaturbericht (Eingriffe zwischen Vorher- und Nachher-Scan) und in der
+  Fahrzeugakte. Lässt sich das Protokoll nicht schreiben, wird auch nicht ans Auto geschrieben.
+- **Sicherheitsnetz:** Schreibende Dienste (UDS, KWP2000, TP 2.0, K-Leitung) gehen nur mit einer Freigabe
+  hinaus; ohne kommt „Gesperrt: … nichts gesendet“. Flash-Dienste sind gesperrt, bis es einen Flash-Ablauf
+  gibt. Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt und wird nicht protokolliert.
+- **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
+  neu einrichten.
+
+### Geändert
+- **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur
+  noch die Oberfläche (und das Test-Steuergerät, wo es bisher dabei war). Das Terminal-Programm
+  `ecu-werkbank` bleibt ein Entwicklungs- und Testwerkzeug ohne Konten: am echten Auto nur „Lesen &
+  Werkstatt“, an der Simulation bis „Codieren“. Wer ein Windows- oder Mac-ZIP über die eingebaute
+  Aktualisierung erneuert, kann `ecu-werkbank.exe` bzw. `ecu-werkbank` im Programmordner löschen; das .deb
+  entfernt es selbst.
 
 ### Behoben
 - **Codierung: Steuergeräte-Liste übernimmt das Gerät.** Die Liste links zeigt jetzt die Steuergeräte des

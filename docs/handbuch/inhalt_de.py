@@ -18,7 +18,8 @@ story += [Paragraph("Inhalt", S["h1"]), toc, PageBreak()]
 h1("1  Was ist ECUWerkbank?")
 p("ECUWerkbank ist ein Diagnoseprogramm für Fahrzeuge des VW-Konzerns. Es liest Fehlerspeicher, Messwerte, "
   "Kilometerstand, Software- und Codierungsstände aus allen Steuergeräten — über einen günstigen CAN-Adapter "
-  "an der OBD-Buchse. Es gibt eine Oberfläche mit Fenstern (GUI) und Befehle für das Terminal.")
+  "an der OBD-Buchse. Bedient wird es über eine Oberfläche mit Fenstern (GUI); mehrere Personen können es mit "
+  "eigenen Konten nutzen.")
 h2("Was es kann")
 liste(
     "Alle Steuergeräte finden, auch ältere mit dem Protokoll <b>TP 2.0</b> (etwa 2004–2010) und neuere mit <b>UDS</b>.",
@@ -125,7 +126,8 @@ kasten("Adapter DSD TECH SH-C31x startet im Update-Modus",
 # ---------------------------------------------------------------- 4
 h1("4  Die Oberfläche")
 p("Ganz oben stehen immer: die <b>Verbindungsart</b> (echter Adapter oder Simulation), das <b>aktive Fahrzeug</b>, "
-  "die Knöpfe <b>Verbindung</b>, <b>Schnell-Check</b>, <b>Fehler-PDF</b>, die Sprache und der Schalter Hell/Dunkel. "
+  "die Knöpfe <b>Verbindung</b>, <b>Schnell-Check</b>, <b>Fehler-PDF</b>, die Sprache, der Schalter Hell/Dunkel "
+  "sowie Name und Stufe des angemeldeten Kontos mit <b>Benutzer wechseln</b>. "
   "Darunter die fünf Bereiche:")
 tabelle(["Bereich", "Unterseiten"], [
     ["Start", "Fahrzeug auf einen Blick"],
@@ -139,7 +141,8 @@ tabelle(["Bereich", "Unterseiten"], [
 ], [32, 138])
 h2("Sprache")
 p("Oben rechts wählst du die Sprache (Feld mit der Weltkugel). Eingebaut sind Deutsch und Englisch. Eine weitere Sprache legst du "
-  "mit <font face='DV-M'>ecu-werkbank sprache --vorlage fr</font> an: Die Datei enthält alle Texte, rechts trägst du die "
+  "mit dem Terminal-Programm aus dem Quellcode an (<font face='DV-M'>ecu-werkbank sprache --vorlage fr</font>, "
+  "Kapitel 15): Die Datei enthält alle Texte, rechts trägst du die "
   "Übersetzung ein. Leere Zeilen bleiben deutsch. Beim nächsten Start steht die Sprache zur Wahl.")
 h2("Ohne Auto ausprobieren")
 p("Oben bei der Verbindungsart <b>Demo-Fahrzeug</b> wählen. Daneben kannst du das Modell wählen: "
@@ -151,6 +154,34 @@ p("<b>„Polo 6R (2013, aus Mitschnitt)“</b> antwortet wie ein echter Polo 6R 
   "der Ordner oder das ZIP eines Diagnose-Pakets. Es antwortet, wie das Auto bei der Aufnahme geantwortet hat; "
   "was dort nie gefragt wurde, bekommt die übliche Ablehnung des Steuergeräts. Im Terminal: "
   "<font face='DV-M'>-t polo6r</font> bzw. <font face='DV-M'>-t aufnahme:&lt;Datei&gt;</font>.")
+h2("Benutzer und Stufen")
+p("Mehrere Personen können ECUWerkbank an einem PC nutzen. Beim Start wählst du deinen Namen (mit PIN, wenn das "
+  "Konto eine hat). Beim allerersten Start legst du das erste Konto an: Es hat die Stufe <b>Codieren</b>, eine PIN "
+  "(mindestens 4 Zeichen) und darf Konten verwalten.")
+tabelle(["Stufe", "Was sie erlaubt"], [
+    ["Lesen &amp; Werkstatt", "Alles lesen und messen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieddiagnose "
+                              "und Grundeinstellung aus der Datenbank"],
+    ["Codieren", "Zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login, Speicher lesen, "
+                 "Steuergerät neu starten, Service-Rückstellung anlernen und der freie Bereich „Experten: Routine &amp; "
+                 "Stellglied“. Braucht eine PIN."],
+    ["Flashen", "Vorbereitet, noch ohne Funktion"],
+], [32, 138])
+p("Knöpfe, für die deine Stufe nicht reicht, sind ausgegraut; der Hinweis daran nennt die nötige Stufe. Am "
+  "Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt.")
+p("<b>Verwalten:</b> Wer den Haken „Verwalten“ hat, sieht unter Werkzeuge die Seite <b>Benutzer</b>: Konten anlegen "
+  "und löschen, Stufe und PIN ändern, die Leerlaufzeit einstellen. Ein Verwalter bleibt immer übrig.")
+p("<b>Leerlauf:</b> Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &amp; Werkstatt“. Oben rechts "
+  "erscheint dann 🔓; mit der PIN ist die Stufe sofort zurück. Während ein Schreibvorgang läuft, wird nie "
+  "zurückgestuft.")
+p("<b>Eingriffsprotokoll:</b> Jeder Schreibvorgang am Auto — wer, wann, welches Steuergerät, alter und neuer Wert, "
+  "Ergebnis — und jeder gesperrte Versuch wird im Fahrzeugordner festgehalten (<font face='DV-M'>eingriffe.jsonl</font>, "
+  "es wird nur ergänzt). Du siehst es unter Historie &amp; Trends, im Reparaturbericht (Eingriffe zwischen Vorher- und "
+  "Nachher-Scan) und in der Fahrzeugakte. Lässt sich das Protokoll nicht schreiben, schreibt ECUWerkbank auch nicht "
+  "ans Auto. Was an der Simulation passiert, wird nicht protokolliert.")
+kasten("PIN vergessen?",
+       "Ein anderer Verwalter setzt unter Werkzeuge → Benutzer eine neue PIN. Gibt es keinen, die Datei "
+       "<font face='DV-M'>benutzer.toml</font> im Datenordner löschen (Kapitel 9, „Wo liegen die Dateien?“) und beim "
+       "nächsten Start neu einrichten. Fahrzeuge, Scans und Protokolle bleiben dabei erhalten.", GELB)
 
 # ---------------------------------------------------------------- 5
 h1("5  Startseite: Fahrzeug auf einen Blick")
@@ -454,7 +485,9 @@ p("Seit Version 0.4 liegen alle Angaben, Scans, Sicherungen und Einstellungen in
   "Fahrzeugordnern.")
 code("~/.local/share/ecu-werkbank/",
      "    fahrzeugdaten.sqlite   Fahrzeuge, Scans, Sicherungen, eigene Labels und Texte",
+     "    benutzer.toml          Konten und Stufen (PIN nur als Prüfwert)",
      "    fahrzeuge/<Fahrgestellnummer>/berichte/   PDFs und Protokolle",
+     "    fahrzeuge/<Fahrgestellnummer>/eingriffe.jsonl   Eingriffsprotokoll",
      "    vor-datenbank/         die Dateien von vor Version 0.4 (nur zur Sicherheit)")
 p("Fahrzeug → Fahrzeuge &amp; Wartung → <b>Datensicherung</b> schreibt alles als ZIP mit lesbaren Dateien, z. B. "
   "auf einen USB-Stick, und spielt es auch zurück. <b>🔍 Sicherung ansehen</b> zeigt vorher je Fahrzeug, ob es hier "
@@ -615,6 +648,9 @@ kasten("Vorsicht",
        "Grundeinstellungen, die etwas anderes verlangen), Batterie gut geladen — bei schwacher Batterie ein "
        "Ladegerät anschließen. ECUWerkbank sichert vorher automatisch und <b>fragt immer vorher nach</b>. Im "
        "Terminal zeigen schreibende Befehle ohne <font face='DV-M'>--ja</font> nur, was sie tun würden.", ROT)
+p("Fehler löschen, Service-Anzeige zurückstellen sowie Stellglieder und Grundeinstellungen aus der Datenbank gehen mit "
+  "„Lesen &amp; Werkstatt“; alles Weitere braucht die Stufe „Codieren“ (Kapitel 4, „Benutzer und Stufen“). Jeder "
+  "Eingriff landet im Eingriffsprotokoll.")
 tabelle(["Funktion", "Wo", "Hinweis"], [
     ["Fehler löschen (ein Steuergerät)", "Diagnose → Steuergeräte", "Fehler erst notieren oder als PDF sichern."],
     ["Alle Fehler löschen", "Diagnose → Steuergeräte", "Löscht auch die OBD-Readiness. Danach erst mehrere Fahrten "
@@ -696,6 +732,9 @@ tabelle(["Problem", "Ursache und Lösung"], [
 
 # ---------------------------------------------------------------- 15
 h1("15  Befehle für das Terminal")
+p("Das Terminal-Programm <font face='DV-M'>ecu-werkbank</font> ist ein Entwicklungs- und Testwerkzeug: Es liegt "
+  "keinem Paket bei, man baut es aus dem Quellcode. Es kennt keine Konten — am echten Auto erlaubt es nur „Lesen "
+  "&amp; Werkstatt“, an der Simulation bis „Codieren“.")
 p("Alles aus der GUI geht auch im Terminal. Ohne Adapter: <font face='DV-M'>-t demo</font> oder "
   "<font face='DV-M'>-t golf6</font> anhängen. Hilfe zu jedem Befehl: <font face='DV-M'>ecu-werkbank &lt;befehl&gt; --help</font>.")
 tabelle(["Befehl", "Was er tut"], [

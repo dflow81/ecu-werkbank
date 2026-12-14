@@ -71,48 +71,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sperrgrund_nach_stufe_und_simulation() {
-        use ecu_werkbank::rechte::{Aktion, Konto};
-        let azubi: Konto = toml::from_str("name = \"Azubi\"\nstufe = \"Lesen\"\nverwalten = false\n").unwrap();
-        ecu_werkbank::rechte::anmelden(&azubi);
-        assert_eq!(sperrgrund(Aktion::FehlerLoeschen, false), None, "Lesen & Werkstatt darf löschen");
-        assert_eq!(sperrgrund(Aktion::Codieren, true), None, "Simulation erlaubt Codieren");
-        let g = sperrgrund(Aktion::Codieren, false).expect("Lese-Konto am echten Auto gesperrt");
-        assert!(g.contains(&ecu_werkbank::rechte::Stufe::Codieren.name()) && g.contains('🔓'), "{g}");
-        assert!(sperrgrund(Aktion::Experte, false).is_some(), "freier Experten-Bereich braucht Codieren");
-        assert_eq!(sperrgrund(Aktion::Stellglied, false), None, "Katalog-Stellglied bleibt Stufe 1");
-        assert!(sperrgrund(Aktion::Flashen, true).is_some(), "Flashen gibt es noch nicht");
-    }
-
-    #[test]
-    fn anmeldung_zustand_aus_kontendatei() {
-        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
-        assert_eq!(anmeldung_zustand(&Ok(None), false), Anmeldung::Ersteinrichtung);
-        assert!(matches!(anmeldung_zustand(&Err(anyhow::anyhow!("kaputt")), false), Anmeldung::Kaputt(t) if t.contains("kaputt")));
-        assert_eq!(anmeldung_zustand(&Ok(Some(k.clone())), false), Anmeldung::Auswahl);
-        assert_eq!(anmeldung_zustand(&Ok(Some(k)), true), Anmeldung::Angemeldet);
-    }
-
-    #[test]
-    fn fotomodus_meldet_vorfuehrung_an_ausser_anmeldung_gewuenscht() {
-        let (g, an) = startzustand(Ok(None), true, false);
-        assert!(an);
-        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Angemeldet);
-        assert_eq!(rechte::angemeldet().2, Stufe::Lesen);
-        // Bild vom Anmeldefenster: VAG_ANMELDUNG
-        let (g, an) = startzustand(Ok(None), true, true);
-        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Ersteinrichtung);
-        // ohne Fotomodus: wie die Datei sagt
-        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
-        let (g, an) = startzustand(Ok(Some(k)), false, false);
-        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Auswahl);
-    }
-}
 
 /// Zustand der Anmeldung und der Kontenverwaltung in der Oberfläche.
 pub(super) struct BenutzerUi {
@@ -445,5 +403,48 @@ impl App {
             ui.add_space(6.0);
             ui.label(&self.benutzer.meldung);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sperrgrund_nach_stufe_und_simulation() {
+        use ecu_werkbank::rechte::{Aktion, Konto};
+        let azubi: Konto = toml::from_str("name = \"Azubi\"\nstufe = \"Lesen\"\nverwalten = false\n").unwrap();
+        ecu_werkbank::rechte::anmelden(&azubi);
+        assert_eq!(sperrgrund(Aktion::FehlerLoeschen, false), None, "Lesen & Werkstatt darf löschen");
+        assert_eq!(sperrgrund(Aktion::Codieren, true), None, "Simulation erlaubt Codieren");
+        let g = sperrgrund(Aktion::Codieren, false).expect("Lese-Konto am echten Auto gesperrt");
+        assert!(g.contains(&ecu_werkbank::rechte::Stufe::Codieren.name()) && g.contains('🔓'), "{g}");
+        assert!(sperrgrund(Aktion::Experte, false).is_some(), "freier Experten-Bereich braucht Codieren");
+        assert_eq!(sperrgrund(Aktion::Stellglied, false), None, "Katalog-Stellglied bleibt Stufe 1");
+        assert!(sperrgrund(Aktion::Flashen, true).is_some(), "Flashen gibt es noch nicht");
+    }
+
+    #[test]
+    fn anmeldung_zustand_aus_kontendatei() {
+        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        assert_eq!(anmeldung_zustand(&Ok(None), false), Anmeldung::Ersteinrichtung);
+        assert!(matches!(anmeldung_zustand(&Err(anyhow::anyhow!("kaputt")), false), Anmeldung::Kaputt(t) if t.contains("kaputt")));
+        assert_eq!(anmeldung_zustand(&Ok(Some(k.clone())), false), Anmeldung::Auswahl);
+        assert_eq!(anmeldung_zustand(&Ok(Some(k)), true), Anmeldung::Angemeldet);
+    }
+
+    #[test]
+    fn fotomodus_meldet_vorfuehrung_an_ausser_anmeldung_gewuenscht() {
+        let (g, an) = startzustand(Ok(None), true, false);
+        assert!(an);
+        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Angemeldet);
+        assert_eq!(rechte::angemeldet().2, Stufe::Lesen);
+        // Bild vom Anmeldefenster: VAG_ANMELDUNG
+        let (g, an) = startzustand(Ok(None), true, true);
+        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Ersteinrichtung);
+        // ohne Fotomodus: wie die Datei sagt
+        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        let (g, an) = startzustand(Ok(Some(k)), false, false);
+        assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Auswahl);
     }
 }

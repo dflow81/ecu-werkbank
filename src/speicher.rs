@@ -110,7 +110,6 @@ pub fn lesen(be: &Backend, a: &Auftrag, fortschritt: impl FnMut(u32, u32)) -> Re
 }
 
 /// Wie [`lesen`]; braucht eine aktive Freigabe `SpeicherLesen`.
-
 fn lesen_ohne_freigabe(be: &Backend, a: &Auftrag, mut fortschritt: impl FnMut(u32, u32)) -> Result<Auszug> {
     if a.laenge == 0 || a.block == 0 {
         bail!(tr!("Länge und Blockgröße müssen größer als 0 sein."));

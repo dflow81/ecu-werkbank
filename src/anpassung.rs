@@ -543,7 +543,6 @@ fn ziel(s: &Sicherung, g: &Geraet) -> crate::rechte::Ziel {
 }
 
 /// Wie [`zurueckschreiben`]; braucht eine aktive Freigabe `Anpassen`.
-
 fn zurueckschreiben_ohne_freigabe(be: &Backend, s: &Sicherung, g: &Geraet, dids: &[u16], ohne_abgleich: bool) -> Result<Zurueckgeschrieben> {
     let vehicle = s.vehicle.as_str();
     crate::bindung::vin_pruefen(be, crate::bindung::erwartete_vin(None, vehicle).as_deref(), ohne_abgleich)?;
@@ -642,7 +641,6 @@ pub fn schreibtest(be: &Backend, s: &Sicherung, g: &Geraet, did: u16, wirklich: 
 }
 
 /// Wie [`schreibtest`]; mit `wirklich` braucht es eine aktive Freigabe `Anpassen`.
-
 fn schreibtest_ohne_freigabe(be: &Backend, s: &Sicherung, g: &Geraet, did: u16, wirklich: bool, ohne_abgleich: bool) -> Result<Geschrieben> {
     let vehicle = s.vehicle.as_str();
     if wirklich {

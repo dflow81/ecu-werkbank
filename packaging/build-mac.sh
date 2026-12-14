@@ -19,7 +19,7 @@ AUSGABE=target/$NAME.zip
 
 for ZIEL in aarch64-apple-darwin x86_64-apple-darwin; do
   echo "Baue ecu-werkbank $VERSION für ${ZIEL}…"
-  cargo build --release --target "$ZIEL" --bin ecu-werkbank --bin ecu-werkbank-gui
+  cargo build --release --target "$ZIEL" --bin ecu-werkbank-gui
 done
 
 echo "Stelle ${ORDNER} zusammen…"
@@ -28,8 +28,6 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ORDNER/schriften"
 # Universal-Programme (beide Chips in einer Datei)
 lipo -create -output "$APP/Contents/MacOS/ecu-werkbank-gui" \
   target/aarch64-apple-darwin/release/ecu-werkbank-gui target/x86_64-apple-darwin/release/ecu-werkbank-gui
-lipo -create -output "$ORDNER/ecu-werkbank" \
-  target/aarch64-apple-darwin/release/ecu-werkbank target/x86_64-apple-darwin/release/ecu-werkbank
 
 # Symbol aus dem PNG erzeugen
 ICONSET=target/mac/ecu-werkbank.iconset
@@ -62,7 +60,6 @@ EOF
 
 # Ohne Apple-Entwicklerkonto: nur „ad hoc“ signieren (nötig für Apple-Chips)
 codesign --force --deep --sign - "$APP"
-codesign --force --sign - "$ORDNER/ecu-werkbank"
 
 cp packaging/LIESMICH-Mac.txt LICENSE-MIT LICENSE-APACHE CREDITS.md "$ORDNER/"
 [[ -f docs/handbuch/ecu-werkbank-Handbuch.pdf ]] && cp docs/handbuch/ecu-werkbank-Handbuch.pdf "$ORDNER/"

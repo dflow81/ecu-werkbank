@@ -43,12 +43,12 @@ liegen in der Fahrzeug-Datenbank (fahrzeugdaten.sqlite) im Ordner
   ~/.local/share/ecu-werkbank
 (im Finder: Gehe zu → Gehe zum Ordner … und den Pfad eingeben).
 
-Terminal-Programm
------------------
-Im Terminal im entpackten Ordner, z. B.:
-  ./ecu-werkbank --help
-  ./ecu-werkbank -t elm327 --port /dev/cu.usbserial-1410 scan
-  ./ecu-werkbank -t demo scan
+Benutzer und Stufen
+-------------------
+Beim ersten Start legst du das erste Konto an (Stufe „Codieren“, mit PIN,
+darf Konten verwalten). Die Konten stehen in benutzer.toml im selben
+Ordner. PIN vergessen: ein anderer Verwalter setzt sie neu, oder
+benutzer.toml löschen und neu einrichten.
 
 Handbuch: ecu-werkbank-Handbuch.pdf (beschreibt die Linux-Version; die
 Oberfläche ist dieselbe).

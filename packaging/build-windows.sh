@@ -18,12 +18,12 @@ ORDNER=target/windows/$NAME
 AUSGABE=target/$NAME.zip
 
 echo "Baue ecu-werkbank $VERSION für Windows…"
-cargo build --release --target "$ZIEL" --bin ecu-werkbank --bin ecu-werkbank-gui
+cargo build --release --target "$ZIEL" --bin ecu-werkbank-gui
 
 echo "Stelle $ORDNER zusammen…"
 rm -rf "$ORDNER"
 mkdir -p "$ORDNER/schriften"
-cp "target/$ZIEL/release/ecu-werkbank.exe" "target/$ZIEL/release/ecu-werkbank-gui.exe" "$ORDNER/"
+cp "target/$ZIEL/release/ecu-werkbank-gui.exe" "$ORDNER/"
 # Textdateien mit Windows-Zeilenenden
 for f in packaging/LIESMICH-Windows.txt LICENSE-MIT LICENSE-APACHE CREDITS.md; do
   sed 's/$/\r/' "$f" > "$ORDNER/$(basename "$f")"
