@@ -82,6 +82,12 @@ impl Elm327 {
         Ok(out)
     }
 
+    /// Adapterspannung per `ATRV` (Volt).
+    pub fn adapter_spannung(&self) -> Result<f64> {
+        let a = self.cmd("ATRV")?;
+        parse_atrv(&a).ok_or_else(|| anyhow::anyhow!("ATRV: keine Spannung in '{}'", a.trim()))
+    }
+
     fn init(&self, tx: u32, rx: u32) -> Result<()> {
         let _ = self.cmd("ATZ"); // Reset (Antwort variiert, ignorieren)
         self.cmd("ATE0")?; // Echo aus
@@ -126,6 +132,12 @@ impl Transport for Elm327 {
 /// Protokoll, Kopf und Empfangsfilter für 11- oder 29-Bit-IDs.
 /// 29 Bit: ATSP7 (ISO 15765-4, 29 Bit, 500 kbit/s), die oberen 5 Bit mit ATCP,
 /// die unteren 24 mit ATSH (z. B. 18DA10F1 → ATCP18 + ATSHDA10F1).
+/// Antwort auf `ATRV` („12.6V“) in Volt.
+fn parse_atrv(a: &str) -> Option<f64> {
+    let t: String = a.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    t.parse().ok().filter(|v: &f64| *v > 0.0 && *v < 40.0)
+}
+
 fn kopf_befehle(tx: u32, rx: u32) -> Vec<String> {
     if tx > 0x7FF || rx > 0x7FF {
         vec![
@@ -229,6 +241,12 @@ fn parse_hex_line(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atrv_antwort() {
+        assert_eq!(parse_atrv("ATRV\r12.6V\r\r>"), Some(12.6));
+        assert_eq!(parse_atrv("?"), None);
+    }
 
     #[test]
     fn kopf_11_und_29_bit() {

@@ -106,6 +106,17 @@ impl Backend {
         }
     }
 
+    /// Spannung, die der Adapter selbst misst (Volt); `None`, wenn er das nicht kann.
+    /// ELM327: `ATRV`. Demo/SocketCAN/DoIP/J2534: `None` (J2534 `READ_VBATT` ist nicht angebunden);
+    /// die Spannung kommt dann vom Steuergerät (OBD PID 0x42).
+    pub fn adapter_spannung(&self) -> Option<f64> {
+        match self {
+            Backend::Elm327Serial { port, baud } => crate::elm327::Elm327::open_serial(port, *baud, 0x7E0, 0x7E8).ok()?.adapter_spannung().ok(),
+            Backend::Elm327Tcp { addr } => crate::elm327::Elm327::open_tcp(addr, 0x7E0, 0x7E8).ok()?.adapter_spannung().ok(),
+            _ => None,
+        }
+    }
+
     /// Kann dieses Backend TP 2.0? (ELM327 nicht.)
     pub fn supports_tp20(&self) -> bool {
         matches!(self, Backend::SocketCan { .. } | Backend::Demo)
