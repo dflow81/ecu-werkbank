@@ -102,6 +102,8 @@ mod tests {
 
     #[test]
     fn demo_coding_change_detected() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();
         let be = Backend::Demo;

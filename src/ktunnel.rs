@@ -274,6 +274,7 @@ impl<I: CanIo> KwpK<I> {
 
     /// Anfrage senden, Antwort-Daten (ohne Kopf) zurück; wartet bei „Antwort folgt“.
     pub fn anfrage(&mut self, daten: &[u8]) -> Result<Vec<u8>> {
+        crate::rechte::netz_pruefen(crate::rechte::Protokoll::Kwp, daten, None)?;
         // Abstand wie beim Werkstattgerät (K-Leitung hinter dem Gateway ist langsam)
         std::thread::sleep(Duration::from_millis(60));
         self.tunnel.senden_nachricht(&kwp_rahmen(self.ziel, daten))?;

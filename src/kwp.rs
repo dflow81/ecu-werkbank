@@ -84,6 +84,7 @@ impl<'a> Kwp<'a> {
         let mut req = Vec::with_capacity(1 + data.len());
         req.push(sid);
         req.extend_from_slice(data);
+        crate::rechte::netz_pruefen(crate::rechte::Protokoll::Kwp, &req, None)?;
         self.link.send(&req)?;
         let mut busy = 0;
         for _ in 0..50 {
@@ -1720,6 +1721,8 @@ mod tests {
 
     #[test]
     fn full_kwp_session_over_tp20() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen)];
         let bus = SimBus::new(vec![vag_ecu()]);
         let mut ch = Tp20::connect_io(&bus, 0x01).unwrap();
         let mut kwp = Kwp::new(&mut ch);

@@ -383,6 +383,7 @@ impl<I: CanIo> Tp20<I> {
 
     /// Send one KWP2000 message (length-prefixed, segmented into 7-byte packets).
     pub fn send(&mut self, data: &[u8]) -> Result<()> {
+        crate::rechte::netz_pruefen(crate::rechte::Protokoll::Kwp, data, None)?;
         if data.is_empty() || data.len() > 0x7FFF {
             bail!(crate::tr!("TP2.0: ungültige Nachrichtenlänge {n}", n = data.len()));
         }
@@ -767,12 +768,14 @@ mod tests {
 
     #[test]
     fn short_and_long_messages_roundtrip() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren)];
         let bus = SimBus::new(vec![echo_ecu(0x01)]);
         let mut ch = Tp20::connect_io(&bus, 0x01).unwrap();
         assert_eq!(ch.request(&[0x10, 0x89]).unwrap(), vec![0x50, 0x89]);
-        let long: Vec<u8> = std::iter::once(0x21).chain(0..40u8).collect();
+        let long: Vec<u8> = std::iter::once(0x3B).chain(0..40u8).collect();
         let resp = ch.request(&long).unwrap();
-        assert_eq!(resp[0], 0x61);
+        assert_eq!(resp[0], 0x7B);
         assert_eq!(&resp[1..], &long[1..]);
         // Sequence numbers continue across messages: a third request still works.
         assert_eq!(ch.request(&[0x1A, 0x9B]).unwrap(), vec![0x5A, 0x9B]);
@@ -780,10 +783,12 @@ mod tests {
 
     #[test]
     fn block_size_requests_ack_mid_message() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Codieren)];
         let bus = SimBus::new(vec![echo_ecu(0x01)]);
         let mut ch = Tp20::connect_io(&bus, 0x01).unwrap();
         ch.block_size = 2;
-        let msg: Vec<u8> = std::iter::once(0x21).chain(0..30u8).collect();
+        let msg: Vec<u8> = std::iter::once(0x3B).chain(0..30u8).collect();
         ch.request(&msg).unwrap();
         let kinds: Vec<u8> = bus
             .log

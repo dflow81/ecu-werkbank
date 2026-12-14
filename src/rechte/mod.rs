@@ -4,6 +4,7 @@
 
 pub mod freigabe;
 pub mod konten;
+pub mod netz;
 pub mod protokoll;
 pub mod sitzung;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use freigabe::{verbindung_ist_sim, verbindung_merken, Freigabe, Ziel};
 pub use konten::{konten_pfad, Konten, Konto};
+pub use netz::{ist_gesperrt, netz_pruefen, Protokoll};
 pub use protokoll::protokoll_lesen;
 pub use sitzung::{abmelden, angemeldet, anheben, anmelden, darf, fahrzeug_setzen, hat_konto, kommandozeile, leerlauf};
 

@@ -30,6 +30,23 @@ pub trait Transport {
     fn recv(&self) -> Result<Vec<u8>>;
 }
 
+/// Verbindung mit Sicherheitsnetz: auch wer `send` direkt ruft, schreibt nur
+/// mit Freigabe ([`crate::rechte::netz`]).
+struct Geprueft {
+    tp: Box<dyn Transport>,
+    tx: Option<u16>,
+}
+
+impl Transport for Geprueft {
+    fn send(&self, data: &[u8]) -> Result<()> {
+        crate::rechte::netz_pruefen(crate::rechte::Protokoll::Uds, data, self.tx)?;
+        self.tp.send(data)
+    }
+    fn recv(&self) -> Result<Vec<u8>> {
+        self.tp.recv()
+    }
+}
+
 /// Welcher Adapter/„Draht" genutzt wird.
 #[derive(Clone, Debug)]
 pub enum Backend {
@@ -65,23 +82,18 @@ impl Backend {
             anyhow::bail!(crate::trs!("Erweiterte Adressierung (BMW/Mini) geht nur mit einem CAN-Adapter"));
         }
         crate::rechte::verbindung_merken(self.ist_simulation());
-        match self {
-            Backend::SocketCan { iface } => {
-                Ok(Box::new(crate::isotp::IsoTp::open(iface, tx, rx)?))
-            }
-            Backend::Elm327Serial { port, baud } => {
-                Ok(Box::new(crate::elm327::Elm327::open_serial(port, *baud, tx, rx)?))
-            }
-            Backend::Elm327Tcp { addr } => {
-                Ok(Box::new(crate::elm327::Elm327::open_tcp(addr, tx, rx)?))
-            }
+        let tp: Box<dyn Transport> = match self {
+            Backend::SocketCan { iface } => Box::new(crate::isotp::IsoTp::open(iface, tx, rx)?),
+            Backend::Elm327Serial { port, baud } => Box::new(crate::elm327::Elm327::open_serial(port, *baud, tx, rx)?),
+            Backend::Elm327Tcp { addr } => Box::new(crate::elm327::Elm327::open_tcp(addr, tx, rx)?),
             Backend::Doip { addr } => {
                 let ziel = u16::try_from(tx).map_err(|_| anyhow::anyhow!(crate::tr!("DoIP: logische Adresse höchstens 16 Bit")))?;
-                Ok(Box::new(crate::doip::DoIp::verbinden(addr, ziel)?))
+                Box::new(crate::doip::DoIp::verbinden(addr, ziel)?)
             }
-            Backend::J2534 { port } => Ok(Box::new(crate::j2534::J2534::oeffnen(port, tx, rx)?)),
-            Backend::Demo => Ok(Box::new(crate::sim::DemoUds::new(crate::sim::demo_tx(tx)))),
-        }
+            Backend::J2534 { port } => Box::new(crate::j2534::J2534::oeffnen(port, tx, rx)?),
+            Backend::Demo => Box::new(crate::sim::DemoUds::new(crate::sim::demo_tx(tx))),
+        };
+        Ok(Box::new(Geprueft { tp, tx: u16::try_from(tx).ok() }))
     }
 
     /// Führt dieses Backend zur Simulation statt zu einem echten Auto?

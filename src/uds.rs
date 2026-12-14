@@ -141,6 +141,7 @@ impl<'a> Uds<'a> {
         let mut req = Vec::with_capacity(1 + data.len());
         req.push(sid);
         req.extend_from_slice(data);
+        crate::rechte::netz_pruefen(crate::rechte::Protokoll::Uds, &req, self.tx)?;
         self.tp.send(&req)?;
         // „besetzt, bitte wiederholen“ (0x21): die Anfrage wurde NICHT ausgeführt,
         // nach kurzer Pause erneut senden (ISO 14229-1). Golf 6: RNS 310 nach dem Einschalten.
@@ -766,6 +767,8 @@ mod dienst_tests {
 
     #[test]
     fn reset_kommunikation_dtc_setting() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Flashen), crate::rechte::Freigabe::test(crate::rechte::Aktion::Neustart)];
         let t = Skript::neu(&[&[0x51, 0x01], &[0x68, 0x03], &[0xC5, 0x02]]);
         let u = Uds::new(&t);
         u.ecu_reset(RESET_HARD).unwrap();
@@ -776,6 +779,8 @@ mod dienst_tests {
 
     #[test]
     fn download_ablauf() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Flashen)];
         // 0x78 zwischendurch, maxNumberOfBlockLength 0x0402 (2 Byte)
         let t = Skript::neu(&[&[0x7F, 0x34, 0x78], &[0x74, 0x20, 0x04, 0x02], &[0x76, 0x01], &[0x76, 0x02], &[0x77]]);
         let u = Uds::new(&t);
@@ -790,6 +795,8 @@ mod dienst_tests {
 
     #[test]
     fn dtc_anzahl_und_speicher() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SpeicherLesen)];
         let t = Skript::neu(&[&[0x59, 0x01, 0xFF, 0x01, 0x00, 0x03], &[0x63, 0xDE, 0xAD], &[0x7F, 0x23, 0x31]]);
         let u = Uds::new(&t);
         assert_eq!(u.dtc_anzahl(0x08).unwrap(), 3);

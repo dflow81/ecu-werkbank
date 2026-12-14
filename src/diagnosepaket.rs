@@ -212,30 +212,8 @@ pub fn hex_bytes(s: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-/// Ist diese UDS-Anfrage nur lesend? Erlaubt: Sitzung 0x01/0x03, Fehlerspeicher
-/// lesen (0x19), Kennung lesen (0x22), Tester Present (0x3E).
-pub fn uds_nur_lesen(req: &[u8]) -> bool {
-    match req {
-        [0x10, 0x01 | 0x03] => true,
-        [0x19, ..] if req.len() >= 2 => true,
-        [0x22, rest @ ..] => !rest.is_empty() && rest.len().is_multiple_of(2),
-        [0x3E, 0x00] => true,
-        _ => false,
-    }
-}
-
-/// Ist diese KWP2000-Anfrage (TP 2.0) nur lesend? Erlaubt: Sitzung 0x89,
-/// Identifikation (0x1A), Messwertblock (0x21), Kennung (0x22), Fehlerspeicher
-/// und Umgebungsbedingungen (0x12, 0x17, 0x18), Tester Present (0x3E).
-pub fn kwp_nur_lesen(req: &[u8]) -> bool {
-    match req {
-        [0x10, 0x89] => true,
-        [0x1A, _] | [0x21, _] | [0x22, _, _] => true,
-        [0x12, ..] | [0x17, ..] | [0x18, ..] => req.len() >= 2,
-        [0x3E, ..] => true,
-        _ => false,
-    }
-}
+/// Lese-Listen: dieselben wie beim Sicherheitsnetz ([`crate::rechte::netz`]).
+pub use crate::rechte::netz::{kwp_nur_lesen, uds_nur_lesen};
 
 impl Auftrag {
     pub fn laden(p: &Path) -> Result<Self> {
@@ -1468,6 +1446,8 @@ mod tests {
 
     #[test]
     fn paket_mit_simulation() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::SpeicherLesen)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::reset();

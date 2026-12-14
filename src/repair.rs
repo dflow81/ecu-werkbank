@@ -287,6 +287,8 @@ mod tests {
 
     #[test]
     fn clear_and_report_on_demo() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let be = Backend::Demo;
         let db = crate::labels::LabelDb::default();
@@ -373,6 +375,8 @@ mod tests {
 
     #[test]
     fn nach_fahrzeugwechsel_wird_nichts_geloescht() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::FehlerLoeschen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let be = Backend::Demo;
         let db = crate::labels::LabelDb::default();

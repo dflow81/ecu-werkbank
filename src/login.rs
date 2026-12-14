@@ -356,6 +356,8 @@ mod tests {
 
     #[test]
     fn kwp_anmelden_demo() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Golf6);
         let be = crate::transport::Backend::Demo;

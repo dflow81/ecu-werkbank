@@ -168,6 +168,8 @@ mod tests {
 
     #[test]
     fn simulation_mit_luecke() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::SpeicherLesen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         // Demo: 0x0000–0x7FFF lesbar, 0x8000–0x8FFF gesperrt (NRC 0x33)
@@ -189,6 +191,8 @@ mod tests {
 
     #[test]
     fn abbruch_nach_vielen_ablehnungen() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::SpeicherLesen)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         let a = Auftrag { tx: 0x7E0, rx: 0x7E8, von: 0x7FF0, laenge: 0x10000, block: 0x10, sitzung: None };

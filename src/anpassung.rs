@@ -707,6 +707,8 @@ mod tests {
 
     #[test]
     fn demo_login_schreiben() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-login-{}", std::process::id()));
@@ -740,6 +742,8 @@ mod tests {
 
     #[test]
     fn demo_zurueckschreiben() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-zur-{}", std::process::id()));
@@ -802,6 +806,8 @@ mod tests {
 
     #[test]
     fn abgelehnt_heisst_nichts_gesendet() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-sperre-{}", std::process::id()));
@@ -845,6 +851,8 @@ mod tests {
 
     #[test]
     fn teilenummer_wird_vor_jedem_schreiben_abgeglichen() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vag-anp-teil-{}", std::process::id()));
@@ -933,6 +941,8 @@ mod tests {
 
     #[test]
     fn schreibergebnisse_werden_richtig_eingestuft() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::Anpassen), crate::rechte::Freigabe::test(crate::rechte::Aktion::SteuergeraetLogin)];
         let ok_2e = Some(vec![0x6E, 0x12, 0x34]);
         // bestätigt
         let (a, n) = versuch(vec![ok_2e.clone(), Some(vec![0x62, 0x12, 0x34, 0xAB, 0xCD])]);

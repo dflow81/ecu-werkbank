@@ -801,6 +801,8 @@ mod tests {
 
     #[test]
     fn demo_einrichten_aus_suche_und_zuruecksetzen() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::ServiceReset)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         crate::sim::reset();
@@ -852,6 +854,8 @@ mod tests {
 
     #[test]
     fn demo_lesen_zuruecksetzen_und_rueckgaengig() {
+        // Sicherheitsnetz: Test schreibt ohne Konto
+        let _f = [crate::rechte::Freigabe::test(crate::rechte::Aktion::ServiceReset)];
         let _g = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::sim::set_modell(crate::sim::Modell::Demo);
         crate::sim::reset();
