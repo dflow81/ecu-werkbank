@@ -857,7 +857,7 @@ impl App {
         // die Ausnahme gilt nur zusammen mit der Bestätigung und nur für diesen einen Versuch
         ui.add_enabled(m.anp_ok, egui::Checkbox::new(&mut m.anp_ohne_abgleich, tr!("Auch ohne VIN-/Teilenummer-Abgleich schreiben (nur wenn die Sicherung keine VIN bzw. Teilenummer hat oder sie im Auto nicht lesbar ist — bei einer Abweichung wird nie geschrieben; gilt nur für diesen Schreibversuch)")));
         let n = m.anp_haken.len();
-        if ui.add_enabled(!busy && m.anp_ok && n > 0, egui::Button::new(tr!("✍ {n} Wert(e) zurückschreiben", n = n))).clicked() {
+        if ui.add_enabled_ui(!busy && m.anp_ok && n > 0, |ui| super::benutzer::knopf(ui, ecu_werkbank::rechte::Aktion::Anpassen, be.ist_simulation(), egui::Button::new(tr!("✍ {n} Wert(e) zurückschreiben", n = n)))).inner.clicked() {
             let (tx, rx) = mpsc::channel();
             let s = s.clone();
             let dids: Vec<u16> = m.anp_haken.iter().copied().collect();

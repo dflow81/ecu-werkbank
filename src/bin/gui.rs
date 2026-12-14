@@ -1328,7 +1328,8 @@ impl eframe::App for App {
                     ui.add(egui::Label::new(egui::RichText::new(&self.pdf_progress).weak()).extend());
                 }
                 // Sprache + Hell/Dunkel rechtsbündig — passt es nicht mehr, in die nächste Zeile
-                platz(ui, 200.0);
+                // Breite aus dem letzten Bild: Benutzer, Sprache, Hell/Dunkel
+                platz(ui, self.benutzer.rechts_breite.max(200.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.benutzer_leiste(ui);
                     let icon = if self.dark { tr!("☀ Hell") } else { tr!("🌙 Dunkel") };
@@ -1346,6 +1347,7 @@ impl eframe::App for App {
                             }
                         }
                     });
+                    self.benutzer.rechts_breite = ui.min_rect().width() + 8.0;
                 });
             });
             ui.add_space(4.0);

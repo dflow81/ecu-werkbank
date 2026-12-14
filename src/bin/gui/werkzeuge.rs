@@ -472,7 +472,8 @@ impl App {
                         if schon {
                             ui.weak(tr!("In der Fahrzeug-Datenbank für Kombi {a} gespeichert ✓", a = t));
                         } else if ui
-                            .button(tr!("📚 In die Fahrzeug-Datenbank übernehmen"))
+                            .add_enabled(super::benutzer::sperrgrund(ecu_werkbank::rechte::Aktion::ServiceAnlernen, false).is_none(), egui::Button::new(tr!("📚 In die Fahrzeug-Datenbank übernehmen")))
+                            .on_disabled_hover_text(super::benutzer::sperrgrund(ecu_werkbank::rechte::Aktion::ServiceAnlernen, false).unwrap_or_default())
                             .on_hover_text(tr!("Dann findet jedes Auto mit dem Kombi {a} die Service-Rückstellung automatisch.", a = t))
                             .clicked()
                         {

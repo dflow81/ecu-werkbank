@@ -44,9 +44,50 @@ pub(super) fn startzustand(geladen: anyhow::Result<Option<Konten>>, foto: bool, 
     }
 }
 
+/// Warum ein Knopf für `aktion` gesperrt ist (`None`: erlaubt).
+pub(super) fn sperrgrund(aktion: rechte::Aktion, sim: bool) -> Option<String> {
+    if rechte::darf(aktion, sim) {
+        return None;
+    }
+    Some(if aktion == rechte::Aktion::Flashen {
+        tr!("Flashen ist noch nicht freigeschaltet.")
+    } else {
+        tr!("Braucht Stufe „{a}“ – 🔓 oben rechts", a = aktion.mindeststufe().name())
+    })
+}
+
+/// Knopf, der nur mit ausreichender Stufe aktiv ist; sonst ausgegraut mit Hinweis.
+pub(super) fn knopf(ui: &mut egui::Ui, aktion: rechte::Aktion, sim: bool, button: egui::Button) -> egui::Response {
+    match sperrgrund(aktion, sim) {
+        None => ui.add(button),
+        Some(g) => ui.add_enabled(false, button).on_disabled_hover_text(g),
+    }
+}
+
+impl App {
+    /// [`knopf`] für die aktuelle Verbindung.
+    pub(super) fn knopf_mit_stufe(&self, ui: &mut egui::Ui, aktion: rechte::Aktion, button: egui::Button) -> egui::Response {
+        knopf(ui, aktion, self.backend().ist_simulation(), button)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sperrgrund_nach_stufe_und_simulation() {
+        use ecu_werkbank::rechte::{Aktion, Konto};
+        let azubi: Konto = toml::from_str("name = \"Azubi\"\nstufe = \"Lesen\"\nverwalten = false\n").unwrap();
+        ecu_werkbank::rechte::anmelden(&azubi);
+        assert_eq!(sperrgrund(Aktion::FehlerLoeschen, false), None, "Lesen & Werkstatt darf löschen");
+        assert_eq!(sperrgrund(Aktion::Codieren, true), None, "Simulation erlaubt Codieren");
+        let g = sperrgrund(Aktion::Codieren, false).expect("Lese-Konto am echten Auto gesperrt");
+        assert!(g.contains(&ecu_werkbank::rechte::Stufe::Codieren.name()) && g.contains('🔓'), "{g}");
+        assert!(sperrgrund(Aktion::Experte, false).is_some(), "freier Experten-Bereich braucht Codieren");
+        assert_eq!(sperrgrund(Aktion::Stellglied, false), None, "Katalog-Stellglied bleibt Stufe 1");
+        assert!(sperrgrund(Aktion::Flashen, true).is_some(), "Flashen gibt es noch nicht");
+    }
 
     #[test]
     fn anmeldung_zustand_aus_kontendatei() {
@@ -92,6 +133,8 @@ pub(super) struct BenutzerUi {
     neu_pin: String,
     pin_neu: HashMap<String, String>,
     leerlauf_min: String,
+    /// Breite des rechten Teils der oberen Leiste im letzten Bild (für den Umbruch)
+    pub(super) rechts_breite: f32,
 }
 
 impl BenutzerUi {
@@ -119,6 +162,7 @@ impl BenutzerUi {
             neu_pin: String::new(),
             pin_neu: HashMap::new(),
             leerlauf_min,
+            rechts_breite: 420.0,
         }
     }
 
@@ -276,10 +320,12 @@ impl App {
         if wirksam < konto && ui.button(tr!("🔓 {a}", a = konto.name())).on_hover_text(tr!("Nach Leerlauf: Stufe mit der PIN zurückholen")).clicked() {
             self.benutzer.anheben = Some(String::new());
         }
-        ui.label(format!("👤 {name} · {}", wirksam.name())).on_hover_text(tr!("Angemeldet; wirksame Stufe (nach Leerlauf „Lesen & Werkstatt“)"));
+        // Hinweis auf die Simulation nur im Tooltip: die obere Leiste ist schmal
+        let mut hilfe = tr!("Angemeldet; wirksame Stufe (nach Leerlauf „Lesen & Werkstatt“)");
         if self.backend().ist_simulation() {
-            ui.weak(tr!("Simulation – alles bis Codieren erlaubt"));
+            hilfe = format!("{hilfe}\n{}", tr!("Simulation – alles bis Codieren erlaubt"));
         }
+        ui.label(format!("👤 {name} · {}", wirksam.name())).on_hover_text(hilfe);
     }
 
     fn pin_dialog(&mut self, ctx: &egui::Context) {

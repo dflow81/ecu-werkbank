@@ -837,20 +837,26 @@ impl App {
 
     /// Fehlerspeicher eines Steuergeräts löschen, danach neu lesen.
     pub(super) fn fz_clear(&mut self, m: &ecu_werkbank::report::ModuleReport) {
+        use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
         let be = self.backend();
         let m = m.clone();
         self.im_hintergrund_schreiben(tr!("Fehlerspeicher {a} löschen", a = m.title()), move || {
+            let sim = be.ist_simulation();
             let res: anyhow::Result<()> = (|| {
                 if m.protocol == "TP 2.0" {
                     let a = m.address.ok_or_else(|| anyhow::anyhow!(tr!("keine TP-2.0-Adresse")))? as u8;
-                    let mut ch = kwp::open_session(&be, a)?;
-                    Kwp::new(&mut ch).clear_dtcs()
+                    mit_freigabe(Aktion::FehlerLoeschen, Ziel::tp20(a), sim, false, |_| {
+                        let mut ch = kwp::open_session(&be, a)?;
+                        Kwp::new(&mut ch).clear_dtcs()
+                    })
                 } else {
                     let (tx, rx) = ecu_werkbank::profil::parse_can(&m.can).ok_or_else(|| anyhow::anyhow!(tr!("CAN-IDs unbekannt")))?;
-                    let tp = be.open(tx, rx)?;
-                    let uds = Uds::new(&*tp);
-                    uds.diagnostic_session(0x01)?;
-                    uds.clear_dtcs()
+                    mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(tx), sim, false, |_| {
+                        let tp = be.open(tx, rx)?;
+                        let uds = Uds::new(&*tp);
+                        uds.diagnostic_session(0x01)?;
+                        uds.clear_dtcs()
+                    })
                 }
             })();
             Box::new(move |app: &mut App| match res {
@@ -969,12 +975,13 @@ impl App {
         };
         let be = self.backend();
         self.im_hintergrund_schreiben(tr!("Fehlercodes löschen"), move || {
-            let res = (|| -> anyhow::Result<()> {
+            use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
+            let res = mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(tx), be.ist_simulation(), false, |_| {
                 let tp = be.open(tx, rx)?;
                 let uds = Uds::new(&*tp);
                 uds.diagnostic_session(0x01)?;
                 uds.clear_dtcs()
-            })();
+            });
             Box::new(move |app: &mut App| {
                 app.status = match res {
                     Ok(_) => {
@@ -1013,10 +1020,11 @@ impl App {
         self.svc_result = tr!("Wird gesendet …");
         self.im_hintergrund_schreiben(tr!("Service senden"), move || {
             let hex = |r: &[u8]| r.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
-            let res = (|| -> anyhow::Result<String> {
-                let (tx, rx) = match &plan {
-                    SvcPlan::Routine { tx, rx, .. } | SvcPlan::Io { tx, rx, .. } => (*tx, *rx),
-                };
+            use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
+            let (tx, rx) = match &plan {
+                SvcPlan::Routine { tx, rx, .. } | SvcPlan::Io { tx, rx, .. } => (*tx, *rx),
+            };
+            let res = mit_freigabe(Aktion::Experte, Ziel::uds(tx), be.ist_simulation(), false, |_| {
                 let tp = be.open(tx, rx)?;
                 let uds = Uds::new(&*tp);
                 uds.diagnostic_session(0x03)?;
@@ -1024,7 +1032,7 @@ impl App {
                     SvcPlan::Routine { sub, id, data, .. } => tr!("Routine OK: [{a}]", a = hex(&uds.routine_control(*sub, *id, data)?)),
                     SvcPlan::Io { did, ctrl, state, .. } => tr!("IO-Control OK: [{a}]", a = hex(&uds.io_control(*did, *ctrl, state)?)),
                 })
-            })();
+            });
             Box::new(move |app: &mut App| {
                 (app.svc_result, app.status) = match res {
                     Ok(t) => (t, tr!("Service gesendet.")),

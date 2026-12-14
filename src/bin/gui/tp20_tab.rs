@@ -153,7 +153,10 @@ impl App {
         let Some(addr) = self.tp_address_oder_meldung() else { return };
         let be = self.backend();
         self.im_hintergrund_schreiben(tr!("Fehlerspeicher löschen"), move || {
-            let res = kwp::open_session(&be, addr).and_then(|mut ch| Kwp::new(&mut ch).clear_dtcs());
+            use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
+            let res = mit_freigabe(Aktion::FehlerLoeschen, Ziel::tp20(addr), be.ist_simulation(), false, |_| {
+                kwp::open_session(&be, addr).and_then(|mut ch| Kwp::new(&mut ch).clear_dtcs())
+            });
             Box::new(move |app: &mut App| {
                 app.status = match res {
                     Ok(()) => {
@@ -701,7 +704,7 @@ impl App {
             let kanal = self.an_kanal.trim().parse::<u8>().ok();
             let wert = self.an_wert.trim().parse::<u16>().ok();
             ui.checkbox(&mut self.an_ok, tr!("Alten Wert gelesen und notiert — neuen Wert speichern"));
-            if ui.add_enabled(self.an_ok && kanal.is_some() && wert.is_some() && self.backend().supports_tp20(), egui::Button::new(tr!("✍ Anpassung speichern"))).clicked() {
+            if ui.add_enabled_ui(self.an_ok && kanal.is_some() && wert.is_some() && self.backend().supports_tp20(), |ui| self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Anpassen, egui::Button::new(tr!("✍ Anpassung speichern")))).inner.clicked() {
                 self.an_ok = false;
                 let (kanal, wert) = (kanal.unwrap_or_default(), wert.unwrap_or_default());
                 let w = |b: &[u8]| if b.len() == 2 { u16::from_be_bytes([b[0], b[1]]).to_string() } else { ecu_werkbank::backup::hex(b) };

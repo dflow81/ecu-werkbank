@@ -301,7 +301,7 @@ impl App {
                                     self.bk_abbrechen();
                                 }
                             });
-                        } else if ui.button(tr!("↩ zurückschreiben")).clicked() {
+                        } else if self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Codieren, egui::Button::new(tr!("↩ zurückschreiben"))).clicked() {
                             // neue Bestätigung (auch für eine andere Zeile): Ausnahme beginnt aus
                             self.bk_abbrechen();
                             self.bk_confirm = Some(i);

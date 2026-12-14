@@ -417,7 +417,7 @@ impl App {
                 });
                 let neu = self.code_kurz_neu.trim().parse::<u32>().ok().filter(|n| *n <= 0xFF_FFFF);
                 ui.checkbox(&mut self.code_kurz_ok, tr!("Alten Wert {a} notiert — neue Codierung schreiben", a = format!("{alt:07}")));
-                if ui.add_enabled(self.code_kurz_ok && neu.is_some(), egui::Button::new(tr!("✍ Kurzcodierung schreiben"))).clicked() {
+                if ui.add_enabled_ui(self.code_kurz_ok && neu.is_some(), |ui| self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Codieren, egui::Button::new(tr!("✍ Kurzcodierung schreiben")))).inner.clicked() {
                     let neu = neu.expect("geprüft");
                     self.code_kurz_ok = false;
                     let be = self.backend();
@@ -493,7 +493,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Geändert: {a}  zu  {b}", a = ecu_werkbank::backup::hex(&old), b = ecu_werkbank::backup::hex(&new)));
                     if !self.code_confirm {
-                        if ui.button(tr!("⬆ Schreiben (mit Sicherung)…")).clicked() {
+                        if self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Codieren, egui::Button::new(tr!("⬆ Schreiben (mit Sicherung)…"))).clicked() {
                             self.code_confirm = true;
                         }
                     } else {
@@ -864,7 +864,7 @@ impl App {
                 .on_hover_text(tr!("1 = starten, 2 = stoppen, 3 = Ergebnis abfragen (hex oder dezimal)"));
             ui.label(tr!("Daten(hex):"));
             ui.add(egui::TextEdit::singleline(&mut self.routine_data).desired_width(120.0));
-            if ui.add_enabled(self.svc_plan.is_none(), egui::Button::new(tr!("Routine senden…"))).clicked() {
+            if ui.add_enabled_ui(self.svc_plan.is_none(), |ui| self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Experte, egui::Button::new(tr!("Routine senden…")))).inner.clicked() {
                 match self.svc_plan_bauen(true) {
                     Ok(p) => self.svc_plan = Some(p),
                     Err(e) => self.svc_result = tr!("Fehler: {e}", e = format!("{e:#}")),
@@ -884,7 +884,7 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.io_control).desired_width(60.0));
             ui.label(tr!("State(hex):"));
             ui.add(egui::TextEdit::singleline(&mut self.io_state).desired_width(100.0));
-            if ui.add_enabled(self.svc_plan.is_none(), egui::Button::new(tr!("Stellglied ansteuern…"))).clicked() {
+            if ui.add_enabled_ui(self.svc_plan.is_none(), |ui| self.knopf_mit_stufe(ui, ecu_werkbank::rechte::Aktion::Experte, egui::Button::new(tr!("Stellglied ansteuern…")))).inner.clicked() {
                 match self.svc_plan_bauen(false) {
                     Ok(p) => self.svc_plan = Some(p),
                     Err(e) => self.svc_result = tr!("Fehler: {e}", e = format!("{e:#}")),
