@@ -89,9 +89,15 @@ fn erlaubt(aktion: Aktion, p: Protokoll, req: &[u8], login: bool) -> bool {
     if sid == 0x27 {
         return login || aktion == SteuergeraetLogin;
     }
-    // Programmierung gehört immer zum Flashen
+    // Programmierung gehört immer zum Flashen. UDS: Bit 0x80 der Unterfunktion unterdrückt nur
+    // die Antwort (`10 82` ist auch die Programmiersitzung). Lösch- und Abhängigkeitsroutine
+    // (0xFF00/0xFF01, ISO 14229) sind Teil des Flashens, egal über welchen Weg sie kommen.
+    // KWP 0x85 ist die volle Kennung der Programmiersitzung (kein Unterdrück-Bit in KWP).
+    let flash_routine = sid == 0x31 && matches!(req.get(2..4), Some([0xFF, 0x00 | 0x01]));
     let flash = match p {
-        Protokoll::Uds => matches!(sid, 0x34..=0x37 | 0x3D | 0x28 | 0x85) || (sid == 0x10 && sub == Some(0x02)),
+        Protokoll::Uds => {
+            matches!(sid, 0x34..=0x37 | 0x3D | 0x28 | 0x85) || (sid == 0x10 && sub.map(|s| s & 0x7F) == Some(0x02)) || flash_routine
+        }
         Protokoll::Kwp => matches!(sid, 0x34..=0x37 | 0x3D) || (sid == 0x10 && sub == Some(0x85)),
     };
     if flash {
@@ -297,6 +303,30 @@ mod tests {
         assert!(netz_pruefen(Protokoll::Uds, &[0x10, 0x4F], None).is_ok(), "andere Sitzungen gehören zum Codieren");
         let _g = Freigabe::test(Aktion::Flashen);
         assert!(netz_pruefen(Protokoll::Uds, &[0x10, 0x02], None).is_ok());
+    }
+
+    /// `10 82` ist die Programmiersitzung mit unterdrückter Antwort (Bit 0x80) — gehört genauso
+    /// zum Flashen. Lösch- und Abhängigkeitsroutine (0xFF00/0xFF01) auch über den allgemeinen
+    /// Routinen-Dienst nur mit Freigabe Flashen.
+    #[test]
+    fn programmiersitzung_und_loeschroutine_nur_flashen() {
+        verbindung_merken(false);
+        let flash_only: [&[u8]; 6] = [&[0x10, 0x82], &[0x31, 0x01, 0xFF, 0x00], &[0x31, 0x01, 0xFF, 0x00, 0, 0, 0x10, 0, 0, 0, 0x10, 0], &[0x31, 0x01, 0xFF, 0x01], &[0x31, 0x03, 0xFF, 0x00], &[0x31, 0x02, 0xFF, 0x01]];
+        for a in [Aktion::Codieren, Aktion::Anpassen, Aktion::Experte, Aktion::Grundeinstellung, Aktion::Stellglied, Aktion::Neustart] {
+            let _f = Freigabe::test(a);
+            for r in flash_only {
+                assert!(netz_pruefen(Protokoll::Uds, r, None).is_err(), "{a:?}: {r:02X?}");
+            }
+        }
+        {
+            let _f = Freigabe::test(Aktion::Experte);
+            assert!(netz_pruefen(Protokoll::Uds, &[0x31, 0x01, 0x12, 0x34], None).is_ok(), "andere Routinen bleiben frei");
+            assert!(netz_pruefen(Protokoll::Uds, &[0x10, 0x83], None).is_ok(), "erweiterte Sitzung mit unterdrückter Antwort");
+        }
+        let _f = Freigabe::test(Aktion::Flashen);
+        for r in flash_only {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_ok(), "Flashen: {r:02X?}");
+        }
     }
 
     #[test]
