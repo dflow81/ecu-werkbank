@@ -64,6 +64,7 @@ impl Backend {
         if erweitert && !matches!(self, Backend::SocketCan { .. }) {
             anyhow::bail!(crate::trs!("Erweiterte Adressierung (BMW/Mini) geht nur mit einem CAN-Adapter"));
         }
+        crate::rechte::verbindung_merken(self.ist_simulation());
         match self {
             Backend::SocketCan { iface } => {
                 Ok(Box::new(crate::isotp::IsoTp::open(iface, tx, rx)?))
@@ -83,6 +84,16 @@ impl Backend {
         }
     }
 
+    /// Führt dieses Backend zur Simulation statt zu einem echten Auto?
+    /// Demo-Fahrzeug und virtuelle CAN-Schnittstellen (`vcan*`, Prüfstand mit `mockecu`).
+    pub fn ist_simulation(&self) -> bool {
+        match self {
+            Backend::Demo => true,
+            Backend::SocketCan { iface } => iface.trim().starts_with("vcan"),
+            _ => false,
+        }
+    }
+
     /// Kann dieses Backend TP 2.0? (ELM327 nicht.)
     pub fn supports_tp20(&self) -> bool {
         matches!(self, Backend::SocketCan { .. } | Backend::Demo)
@@ -92,6 +103,7 @@ impl Backend {
     /// danach 1 s.
     pub fn open_tp20(&self, address: u8, setup_timeout: std::time::Duration) -> Result<crate::tp20::Channel> {
         use crate::tp20::{CanIo, Tp20};
+        crate::rechte::verbindung_merken(self.ist_simulation());
         let io: Box<dyn CanIo + Send> = match self {
             Backend::SocketCan { iface } => Box::new(crate::tp20::SocketIo::open(iface, setup_timeout)?),
             Backend::Demo => Box::new(crate::sim::DemoCanIo::new()),
@@ -104,6 +116,7 @@ impl Backend {
 
     /// Bus für die K-Leitung im Tunnel des Gateways ([`crate::ktunnel`]).
     pub fn tunnel_io(&self) -> Result<Box<dyn crate::tp20::CanIo + Send>> {
+        crate::rechte::verbindung_merken(self.ist_simulation());
         match self {
             Backend::SocketCan { iface } => Ok(Box::new(crate::tp20::SocketIo::open(iface, std::time::Duration::from_millis(500))?)),
             Backend::Demo => Ok(Box::new(crate::sim::DemoCanIo::new())),

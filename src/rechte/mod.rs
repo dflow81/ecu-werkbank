@@ -2,12 +2,18 @@
 //!
 //! Siehe `docs/superpowers/specs/2026-12-14-benutzer-rollen-design.md`.
 
+pub mod freigabe;
 pub mod konten;
+pub mod protokoll;
+pub mod sitzung;
 
 use crate::tr;
 use serde::{Deserialize, Serialize};
 
+pub use freigabe::{verbindung_ist_sim, verbindung_merken, Freigabe, Ziel};
 pub use konten::{konten_pfad, Konten, Konto};
+pub use protokoll::protokoll_lesen;
+pub use sitzung::{abmelden, angemeldet, anheben, anmelden, darf, fahrzeug_setzen, hat_konto, kommandozeile, leerlauf};
 
 /// Was ein Konto am Auto darf. Jede Stufe darf alles, was die darunter darf.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug, Hash)]
