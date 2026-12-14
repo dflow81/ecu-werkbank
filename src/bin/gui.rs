@@ -73,6 +73,8 @@ mod start;
 mod mitschnitt;
 #[path = "gui/aktualisieren.rs"]
 mod aktualisieren;
+#[path = "gui/benutzer.rs"]
+mod benutzer;
 
 /// Meldungen des PDF-Protokolls (Scan im Hintergrund-Thread).
 enum PdfMsg {
@@ -418,6 +420,7 @@ enum Tab {
     Rekorder,
     Fremd,
     Ident,
+    Benutzer,
 }
 
 /// VAG_FILM: nimmt eine Bildfolge auf, während die Demo läuft (für ein bewegtes Video).
@@ -433,6 +436,8 @@ struct FilmState {
 }
 
 struct App {
+    /// Anmeldung, Leerlauf und Kontenverwaltung
+    benutzer: benutzer::BenutzerUi,
     /// Programm-Update (GitHub)
     upd: aktualisieren::UpdZustand,
     labels_dir: PathBuf,
@@ -1167,6 +1172,9 @@ impl eframe::App for App {
         self.poll_gemisch(ctx);
         self.poll_stellen(ctx);
         thema(ctx, self.dark);
+        if self.benutzer_tick(ctx) {
+            return;
+        }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -1322,6 +1330,7 @@ impl eframe::App for App {
                 // Sprache + Hell/Dunkel rechtsbündig — passt es nicht mehr, in die nächste Zeile
                 platz(ui, 200.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.benutzer_leiste(ui);
                     let icon = if self.dark { tr!("☀ Hell") } else { tr!("🌙 Dunkel") };
                     if ui.button(icon).clicked() {
                         self.dark = !self.dark;
@@ -1360,6 +1369,10 @@ impl eframe::App for App {
                     for (t, name) in GROUPS[gi].1 {
                         // Partikelfilter und Zielbereich (Regenerationsfahrt) nur bei Dieseln
                         if matches!(t, Tab::Dpf | Tab::Ziel) && !diesel && self.tab != *t {
+                            continue;
+                        }
+                        // Kontenverwaltung nur für Verwalter
+                        if *t == Tab::Benutzer && !self.benutzer.ist_verwalter() {
                             continue;
                         }
                         ui.selectable_value(&mut self.tab, *t, ecu_werkbank::i18n::t(name));
@@ -2188,6 +2201,7 @@ const GROUPS: &[(&str, &[(Tab, &str)])] = &[
         (Tab::Datenbank, trn!("Fahrzeug-Datenbank")),
         (Tab::Wissen, trn!("Fehlerbilder & Referenz")),
         (Tab::Service, trn!("Experten: Routine & Stellglied (UDS)")),
+        (Tab::Benutzer, trn!("Benutzer")),
     ]),
 ];
 

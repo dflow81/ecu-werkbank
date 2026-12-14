@@ -33,6 +33,7 @@ impl App {
             Tab::Motor => self.ui_motor(ui),
             Tab::Rekorder => self.ui_rekorder(ui),
             Tab::Ident => self.ui_ident(ui),
+            Tab::Benutzer => self.ui_benutzer(ui),
         }
     }
 

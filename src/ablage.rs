@@ -39,6 +39,10 @@ fn schluessel(p: &Path) -> Option<String> {
     if teile.first() == Some(&ALT_ORDNER) || teile.first() == Some(&"sprachen") || name == "sprache" {
         return None;
     }
+    // Die Kontendatei bleibt eine echte Datei: bei vergessener PIN löscht man sie.
+    if teile.len() == 1 && name == "benutzer.toml" {
+        return None;
+    }
     // nur bekannte Datenpfade: Dateien direkt im Datenordner und die Ordner der
     // Fahrzeuge. Alles andere (z. B. `plugins/` mit `plugin.toml` und Datenpaketen)
     // bleibt eine echte Datei am erwarteten Ort.
@@ -698,6 +702,15 @@ pub fn einspielen(quelle: &Path, ziel_basis: &Path, ueberschreiben: bool) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Die Kontendatei bleibt eine echte Datei (bei vergessener PIN löscht man sie).
+    #[test]
+    fn kontendatei_bleibt_datei() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let basis = crate::history::data_dir();
+        assert_eq!(schluessel(&basis.join("benutzer.toml")), None);
+        assert!(schluessel(&basis.join("fahrzeuge/X/benutzer.toml")).is_some(), "nur oben im Datenordner");
+    }
 
     #[test]
     fn schluessel_nur_fuer_daten_im_datenordner() {

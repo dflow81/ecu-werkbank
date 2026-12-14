@@ -54,8 +54,14 @@ fn pin_hashen(pin: &str) -> Result<String> {
         .to_string())
 }
 
+/// Standard: nach 15 Minuten ohne Eingabe auf Stufe Lesen zurück.
+pub const LEERLAUF_STANDARD_MIN: u32 = 15;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Konten {
+    /// Minuten ohne Eingabe, bis die wirksame Stufe auf Lesen fällt (Einstellung des Verwalters)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leerlauf_minuten: Option<u32>,
     #[serde(default, rename = "konto")]
     konten: Vec<Konto>,
 }
@@ -94,6 +100,9 @@ impl Konten {
         }
         if !self.konten.iter().any(|k| k.verwalten) {
             bail!(tr!("kein Verwalter"));
+        }
+        if self.leerlauf_minuten.is_some_and(|m| !(1..=240).contains(&m)) {
+            bail!(tr!("Leerlauf: 1 bis 240 Minuten."));
         }
         Ok(())
     }
@@ -172,6 +181,19 @@ impl Konten {
             bail!(tr!("Es muss immer mindestens einen Verwalter geben."));
         }
         self.konten.retain(|k| !gleich(&k.name, name));
+        Ok(())
+    }
+
+    pub fn leerlauf(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.leerlauf_minuten.unwrap_or(LEERLAUF_STANDARD_MIN)) * 60)
+    }
+
+    /// Leerlaufzeit in Minuten (1–240).
+    pub fn leerlauf_setzen(&mut self, minuten: u32) -> Result<()> {
+        if !(1..=240).contains(&minuten) {
+            bail!(tr!("Leerlauf: 1 bis 240 Minuten."));
+        }
+        self.leerlauf_minuten = Some(minuten);
         Ok(())
     }
 
@@ -294,6 +316,26 @@ mod tests {
             std::fs::write(&p, inhalt).unwrap();
             assert!(Konten::laden(&p).is_err(), "{was} muss abgelehnt werden");
         }
+    }
+
+    #[test]
+    fn verwalter_mit_stufe_lesen_ohne_pin_ist_gueltig() {
+        let p = tmp("lesever");
+        std::fs::write(&p, "[[konto]]\nname = \"Meister\"\nstufe = \"Lesen\"\nverwalten = true\n\n[[konto]]\nname = \"Azubi\"\nstufe = \"Lesen\"\n").unwrap();
+        let k = Konten::laden(&p).unwrap().unwrap();
+        assert_eq!(k.liste().len(), 2);
+    }
+
+    #[test]
+    fn leerlauf_standard_15_und_grenzen() {
+        let p = tmp("leerlauf");
+        let mut k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        assert_eq!(k.leerlauf(), std::time::Duration::from_secs(15 * 60));
+        assert!(k.leerlauf_setzen(0).is_err());
+        assert!(k.leerlauf_setzen(241).is_err());
+        k.leerlauf_setzen(5).unwrap();
+        k.speichern(&p).unwrap();
+        assert_eq!(Konten::laden(&p).unwrap().unwrap().leerlauf(), std::time::Duration::from_secs(5 * 60));
     }
 
     #[test]
