@@ -70,6 +70,7 @@ pub mod mwvorschlag;
 pub mod obd;
 pub mod pdf;
 pub mod plugins;
+pub mod pruefsumme;
 pub mod readiness;
 pub mod reparaturfall;
 pub mod repair;
