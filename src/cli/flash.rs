@@ -24,6 +24,30 @@ fn plan_zeigen(plan: &FlashPlan) {
     println!("{}", tr!("Gesamt: {n} Byte", n = plan.gesamt_bytes()));
 }
 
+/// Fahrzeug für Sicherung und Abbruchstand: über die VIN bzw. das aktive Fahrzeug. Nur mit
+/// `anlegen` wird ein neues Fahrzeug angelegt (dann soll ja eine Sicherung hinein).
+fn fahrzeug_waehlen(be: &Backend, anlegen: bool) -> Result<Option<String>> {
+    if anlegen {
+        return Ok(Some(fahrzeug_fuer(be, None)?.key));
+    }
+    let per_vin = ecu_werkbank::profil::quick_vin(be).and_then(|v| ecu_werkbank::vehicle::find_by_vin(&v)).map(|v| v.key);
+    Ok(per_vin.or_else(load_active))
+}
+
+/// Fahrzeug setzen und — mit `--sicherung` — die Sicherung des Steuergeräts anlegen, falls
+/// im Fahrzeugordner noch keine liegt (nur lesen am Steuergerät).
+fn sicherung_vorbereiten(be: &Backend, plan: &FlashPlan, sicherung: bool) -> Result<()> {
+    let fz = fahrzeug_waehlen(be, sicherung)?;
+    ecu_werkbank::rechte::fahrzeug_setzen(fz.clone());
+    if let (true, Some(fz)) = (sicherung, fz) {
+        if plan.ziel.tx != 0 && vorpruefung::sicherung_finden(&fz, plan.ziel.tx).is_none() {
+            let p = vorpruefung::sicherung_anlegen(be, &fz, plan.ziel.tx, plan.ziel.rx)?;
+            println!("{}", tr!("Sicherung angelegt: {a}", a = p.display()));
+        }
+    }
+    Ok(())
+}
+
 fn befunde_zeigen(b: &[vorpruefung::Befund]) {
     println!("{}", tr!("Vorprüfung:"));
     for x in b {
@@ -44,11 +68,12 @@ pub(super) fn flash_plan_cmd(be: &Backend, datei: &Path, geraet: Option<u16>, rx
         if let Some(g) = geraet {
             plan.ziel_festlegen(g, rx)?;
         }
+        sicherung_vorbereiten(be, &plan, sicherung)?;
         plan_zeigen(&plan);
         for h in &hinweise {
             println!("  {h}");
         }
-        befunde_zeigen(&vorpruefung::pruefen(be, &plan, sicherung));
+        befunde_zeigen(&vorpruefung::pruefen(be, &plan));
     }
     Ok(())
 }
@@ -66,7 +91,8 @@ pub(super) fn flash_cmd(be: &Backend, datei: &Path, geraet: u16, rx: Option<u16>
     // Pläne ohne eigenes Ziel (ODX/PDX) bekommen es hier; sonst muss es passen
     plan.ziel_festlegen(geraet, rx)?;
     plan_zeigen(&plan);
-    let mut befunde = vorpruefung::pruefen(be, &plan, sicherung);
+    sicherung_vorbereiten(be, &plan, sicherung)?;
+    let mut befunde = vorpruefung::pruefen(be, &plan);
     befunde_zeigen(&befunde);
     if bestaetigen {
         for b in befunde.iter_mut().filter(|b| b.uebergehbar) {

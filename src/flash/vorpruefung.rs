@@ -5,6 +5,9 @@ use crate::rechte::{self, Aktion};
 use crate::tr;
 use crate::transport::Backend;
 use crate::uds::Uds;
+use anyhow::{bail, Result};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Mindestspannung zum Flashen in Volt.
 pub const MIN_SPANNUNG: f64 = 12.5;
@@ -109,8 +112,83 @@ fn identitaet_vergleichen(plan: &FlashPlan, teil: Option<String>, hw: Option<Str
     befund(Punkt::Steuergeraet, true, tr!("Steuergerät passt zum Plan."), false)
 }
 
-/// Führt alle Prüfungen aus. `geladen_ok`: die Sicherung des Steuergeräts liegt vor.
-pub fn pruefen(be: &Backend, plan: &FlashPlan, geladen_ok: bool) -> Vec<Befund> {
+/// Notiz der Sicherung, die [`sicherung_anlegen`] vor dem Flashen anlegt (ein Steuergerät).
+pub const NOTIZ_VOR_DEM_FLASHEN: &str = "vor dem Flashen";
+
+/// Kennungen, die zur Identität gehören (Teilenummer, Software, Hardware, Codierung) —
+/// sie werden immer mitgesichert, auch wenn die Anpassungsbereiche nichts hergeben.
+const IDENT_DIDS: &[u16] = &[0xF187, 0xF189, 0xF191, 0xF18C, 0xF197, 0x0600];
+
+/// Eine vorhandene Sicherung (Kennung/Codierung/Anpassungen) dieses Steuergeräts im
+/// Fahrzeugordner: komplette Anpassungs-Sicherung, Sicherung vor dem Flashen oder
+/// Codierungs-Sicherung mit diesem Gerät. Ohne Fahrzeug: keine (nicht zuordenbar).
+pub fn sicherung_finden(fz: &str, tx: u16) -> Option<PathBuf> {
+    if fz.trim().is_empty() {
+        return None;
+    }
+    for (p, s) in crate::anpassung::liste(fz) {
+        if (s.vollstaendig() || s.notiz == NOTIZ_VOR_DEM_FLASHEN) && crate::anpassung::geraet_finden(&s, tx).is_some_and(|g| !g.kennungen.is_empty()) {
+            return Some(p);
+        }
+    }
+    let mut codierung: Vec<(PathBuf, u64)> = crate::ablage::liste(&crate::backup::backup_dir(fz))
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| crate::backup::load(&p).ok().filter(|b| b.entries.iter().any(|e| e.tx == tx && e.did.is_some() && !e.data_hex.is_empty())).map(|b| (p, b.timestamp)))
+        .collect();
+    codierung.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+    codierung.into_iter().next().map(|(p, _)| p)
+}
+
+/// Sicherung dieses einen Steuergeräts anlegen (nur lesen): Identität und Codierung
+/// ([`IDENT_DIDS`]) und die Anpassungsbereiche wie in [`crate::anpassung`]. Abgelegt als
+/// Anpassungs-Sicherung im Fahrzeugordner (Notiz [`NOTIZ_VOR_DEM_FLASHEN`]).
+pub fn sicherung_anlegen(be: &Backend, fz: &str, tx: u16, rx: u16) -> Result<PathBuf> {
+    if fz.trim().is_empty() {
+        bail!(tr!("Kein Fahrzeug gewählt — die Sicherung lässt sich keinem Fahrzeug zuordnen."));
+    }
+    let mut kennungen: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
+    // in Tests nur ein kleiner Bereich (alle Bereiche dauern auch simuliert lange)
+    let bereiche: &[(u16, u16)] = if cfg!(test) { &[(0x0100, 0x0101)] } else { crate::anpassung::BEREICHE };
+    for &(von, bis) in bereiche {
+        match crate::service::schnappschuss(be, tx, rx, von, bis, |_, _| {}) {
+            Ok(t) => kennungen.extend(t),
+            Err(_) => break,
+        }
+    }
+    let tp = be.open(tx, rx)?;
+    let uds = Uds::new(&*tp).mit_tx(tx);
+    for &did in IDENT_DIDS {
+        if let Ok(d) = uds.read_data_by_id(did) {
+            kennungen.insert(did, d);
+        }
+    }
+    drop(tp);
+    if kennungen.is_empty() {
+        bail!(tr!("Das Steuergerät gibt nichts zum Sichern her (keine Kennung lesbar)."));
+    }
+    let teil = kennungen.get(&0xF187).map(|d| crate::backup::ascii(d)).unwrap_or_default();
+    let g = crate::anpassung::Geraet {
+        name: String::new(),
+        tx,
+        rx,
+        kennungen: kennungen.iter().map(|(k, v)| (format!("{k:04X}"), crate::backup::hex(v))).collect(),
+        tp20: None,
+        teil,
+    };
+    let s = crate::anpassung::Sicherung {
+        created: crate::report::now_local(),
+        timestamp: crate::report::unix_now(),
+        vehicle: fz.to_string(),
+        geraete: vec![g],
+        notiz: NOTIZ_VOR_DEM_FLASHEN.into(),
+    };
+    crate::anpassung::speichern(&s)
+}
+
+/// Führt alle Prüfungen aus. Die Sicherung wird im Ordner des aktuellen Fahrzeugs gesucht
+/// ([`sicherung_finden`]), nicht behauptet.
+pub fn pruefen(be: &Backend, plan: &FlashPlan) -> Vec<Befund> {
     let mut v = Vec::new();
     let darf = rechte::darf(Aktion::Flashen, be.ist_simulation());
     v.push(befund(
@@ -142,12 +220,17 @@ pub fn pruefen(be: &Backend, plan: &FlashPlan, geladen_ok: bool) -> Vec<Befund> 
         ),
         None => befund(Punkt::Spannung, false, tr!("Ladegerät bestätigen"), true),
     });
-    v.push(befund(
-        Punkt::Sicherung,
-        geladen_ok,
-        if geladen_ok { tr!("Sicherung liegt vor.") } else { tr!("Es liegt keine Sicherung des Steuergeräts vor.") },
-        false,
-    ));
+    let fz = rechte::sitzung::fahrzeug().unwrap_or_default();
+    v.push(match sicherung_finden(&fz, plan.ziel.tx) {
+        Some(p) => befund(
+            Punkt::Sicherung,
+            true,
+            tr!("Sicherung liegt vor: {a}", a = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            false,
+        ),
+        None if fz.trim().is_empty() => befund(Punkt::Sicherung, false, tr!("Kein Fahrzeug gewählt — eine Sicherung lässt sich nicht zuordnen."), false),
+        None => befund(Punkt::Sicherung, false, tr!("Keine Sicherung dieses Steuergeräts im Fahrzeugordner — bitte zuerst sichern."), false),
+    });
     v
 }
 
@@ -174,24 +257,71 @@ mod tests {
         }
     }
 
-    fn sperren() -> (std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) {
+    struct Wache {
+        _a: std::sync::MutexGuard<'static, ()>,
+        _b: std::sync::MutexGuard<'static, ()>,
+        _w: crate::rechte::sitzung::TestWache,
+    }
+
+    /// Eigener Datenordner, Testsitzung mit Fahrzeug „VPFZ“, Simulation frisch.
+    fn sperren() -> Wache {
         let a = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let b = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("vag-vorpr-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
         crate::sim_flash::zuruecksetzen();
-        (a, b)
+        let w = crate::rechte::sitzung::test_sitzung("F", crate::rechte::Stufe::Flashen);
+        crate::rechte::fahrzeug_setzen(Some("VPFZ".into()));
+        Wache { _a: a, _b: b, _w: w }
+    }
+
+    fn sicherung(b: &[Befund]) -> &Befund {
+        b.iter().find(|x| x.punkt == Punkt::Sicherung).unwrap()
     }
 
     #[test]
     fn pruefung_demo_bereit() {
         let _g = sperren();
-        let b = pruefen(&Backend::Demo, &plan("5Q0000000T", Freischaltung::Keine), true);
+        sicherung_anlegen(&Backend::Demo, "VPFZ", crate::sim_flash::TX, crate::sim_flash::RX).unwrap();
+        let b = pruefen(&Backend::Demo, &plan("5Q0000000T", Freischaltung::Keine));
         assert!(bereit(&b), "{b:?}");
+    }
+
+    /// Die Sicherung wird im Fahrzeugordner gesucht, nicht behauptet; fehlt sie, legt
+    /// `sicherung_anlegen` sie an (nur lesen am Steuergerät).
+    #[test]
+    fn sicherung_wird_gesucht_und_angelegt() {
+        let _g = sperren();
+        let p = plan("5Q0000000T", Freischaltung::Keine);
+        let s = sicherung(&pruefen(&Backend::Demo, &p)).clone();
+        assert!(!s.ok && !s.uebergehbar, "{s:?}");
+        assert!(sicherung_finden("VPFZ", crate::sim_flash::TX).is_none());
+        // Sicherung eines anderen Steuergeräts zählt nicht
+        let anderes = crate::anpassung::Sicherung {
+            created: String::new(),
+            timestamp: 1,
+            vehicle: "VPFZ".into(),
+            geraete: vec![crate::anpassung::Geraet { name: String::new(), tx: 0x714, rx: 0x77E, kennungen: [("F187".to_string(), "41".to_string())].into(), tp20: None, teil: String::new() }],
+            notiz: String::new(),
+        };
+        crate::anpassung::speichern(&anderes).unwrap();
+        assert!(sicherung_finden("VPFZ", crate::sim_flash::TX).is_none());
+        let pfad = sicherung_anlegen(&Backend::Demo, "VPFZ", crate::sim_flash::TX, crate::sim_flash::RX).unwrap();
+        assert!(crate::ablage::existiert(&pfad));
+        assert_eq!(sicherung_finden("VPFZ", crate::sim_flash::TX), Some(pfad));
+        let s = sicherung(&pruefen(&Backend::Demo, &p)).clone();
+        assert!(s.ok, "{s:?}");
+        // ohne Fahrzeug lässt sich nichts zuordnen
+        assert!(sicherung_finden("", crate::sim_flash::TX).is_none());
+        assert!(sicherung_anlegen(&Backend::Demo, "", crate::sim_flash::TX, crate::sim_flash::RX).is_err());
     }
 
     #[test]
     fn falsche_teilenummer_nicht_bereit() {
         let _g = sperren();
-        let b = pruefen(&Backend::Demo, &plan("1K0000000X", Freischaltung::Keine), true);
+        let b = pruefen(&Backend::Demo, &plan("1K0000000X", Freischaltung::Keine));
         let s = b.iter().find(|x| x.punkt == Punkt::Steuergeraet).unwrap();
         assert!(!s.ok && !s.uebergehbar, "{s:?}");
         assert!(!bereit(&b));
@@ -200,7 +330,7 @@ mod tests {
     #[test]
     fn ohne_verfahren_nicht_bereit() {
         let _g = sperren();
-        let b = pruefen(&Backend::Demo, &plan("5Q0000000T", Freischaltung::Unbekannt), true);
+        let b = pruefen(&Backend::Demo, &plan("5Q0000000T", Freischaltung::Unbekannt));
         let d = b.iter().find(|x| x.punkt == Punkt::Datei).unwrap();
         assert!(!d.ok, "{d:?}");
         assert!(!bereit(&b));

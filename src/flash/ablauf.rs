@@ -770,11 +770,12 @@ mod tests {
         let _u = umgebung(true);
         let p = plan();
         sim_vorbereiten(&p);
+        vorpruefung::sicherung_anlegen(&Backend::Demo, "TESTFZ", sim_flash::TX, sim_flash::RX).unwrap();
         sim_flash::setze_fehler(Fehler::parse("abbruch:1").unwrap());
         assert!(lauf(&p).0.is_err());
         let stand = wiederaufnahme_stand("TESTFZ", sim_flash::TX).expect("Stand");
         assert!(sim_flash::zustand().im_bootloader);
-        let mut befunde = vorpruefung::pruefen(&Backend::Demo, &stand, true);
+        let mut befunde = vorpruefung::pruefen(&Backend::Demo, &stand);
         let sg = befunde.iter().find(|b| b.punkt == vorpruefung::Punkt::Steuergeraet).unwrap().clone();
         assert!(!sg.ok && sg.uebergehbar, "{sg:?}");
         assert!(sg.text.contains("Wiederaufnahme"), "{sg:?}");

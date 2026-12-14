@@ -72,6 +72,7 @@ enum FlashMsg {
     Fertig(Result<Abschluss, String>),
     Auslesen(u32, u32),
     Ausgelesen(Result<PathBuf, String>),
+    Gesichert(Result<PathBuf, String>),
 }
 
 /// Was der Hintergrund gerade tut.
@@ -80,6 +81,7 @@ enum Arbeit {
     Pruefen,
     Flashen,
     Auslesen,
+    Sichern,
 }
 
 /// Zustand des Reiters Flashen.
@@ -88,7 +90,8 @@ pub(super) struct FlashUi {
     plaene: Vec<(String, FlashPlan, Vec<String>)>,
     gewaehlt: usize,
     fehler: String,
-    sicherung: bool,
+    /// Meldung zur Sicherung vor dem Flashen
+    sicherung_meldung: String,
     befunde: Vec<Befund>,
     /// Verbindung und Fahrzeug, für die `befunde` gelten
     befunde_kontext: Option<Kontext>,
@@ -119,7 +122,7 @@ impl FlashUi {
             plaene: Vec::new(),
             gewaehlt: 0,
             fehler: String::new(),
-            sicherung: false,
+            sicherung_meldung: String::new(),
             befunde: Vec::new(),
             befunde_kontext: None,
             bestaetigt: Vec::new(),
@@ -194,15 +197,21 @@ impl App {
                 FlashMsg::Auslesen(n, g) => self.flash.aus_anteil = Some((n, g)),
                 FlashMsg::Ausgelesen(r) => {
                     self.flash.aus_anteil = None;
+                    // Eigene Datei; der geladene Plan bleibt, wie er ist
                     match r {
-                        Ok(p) => {
-                            self.flash.aus_meldung = tr!("Gespeichert: {a} (flashbar, mit Beschreibung daneben)", a = p.display());
-                            self.flash.pfad = p.display().to_string();
-                            self.flash.sicherung = true;
-                            self.flash.laden();
-                        }
+                        Ok(p) => self.flash.aus_meldung = tr!("Gespeichert: {a} (flashbar, mit Beschreibung daneben)", a = p.display()),
                         Err(e) => self.flash.aus_meldung = e,
                     }
+                    fertig = true;
+                }
+                FlashMsg::Gesichert(r) => {
+                    match r {
+                        Ok(p) => self.flash.sicherung_meldung = tr!("Sicherung angelegt: {a}", a = p.display()),
+                        Err(e) => self.flash.sicherung_meldung = e,
+                    }
+                    // Befunde neu erheben (die Sicherung liegt jetzt vor)
+                    self.flash.befunde.clear();
+                    self.flash.befunde_kontext = None;
                     fertig = true;
                 }
             }
@@ -228,14 +237,33 @@ impl App {
     fn flash_pruefen(&mut self) {
         let Some(plan) = self.flash.plan().cloned() else { return };
         self.flash.befunde_kontext = Some(self.flash_kontext());
-        let (be, sicherung) = (self.backend(), self.flash.sicherung);
+        let be = self.backend();
         let Some(sperre) = self.bus_belegen(tr!("Flashen: Vorprüfung")) else { return };
         let (tx, rx) = mpsc::channel();
         crate::hintergrund::faden(move || {
             let _sperre = sperre;
-            let _ = tx.send(FlashMsg::Befunde(vorpruefung::pruefen(&be, &plan, sicherung)));
+            let _ = tx.send(FlashMsg::Befunde(vorpruefung::pruefen(&be, &plan)));
         });
         self.flash.job = Some((Arbeit::Pruefen, rx));
+    }
+
+    /// Sicherung des Zielsteuergeräts anlegen (nur lesen), in den Ordner des aktiven Fahrzeugs.
+    fn flash_sichern(&mut self) {
+        let Some(plan) = self.flash.plan().cloned() else { return };
+        let Some(fz) = self.active_vehicle.clone().filter(|k| !k.trim().is_empty()) else {
+            self.flash.sicherung_meldung = tr!("Kein Fahrzeug gewählt — die Sicherung lässt sich keinem Fahrzeug zuordnen.");
+            return;
+        };
+        let be = self.backend();
+        let Some(sperre) = self.bus_belegen(tr!("Flashen: Sicherung")) else { return };
+        let (tx, rx) = mpsc::channel();
+        self.flash.sicherung_meldung = tr!("Sichere … (nur lesen, je Steuergerät etwa 30–60 s)");
+        crate::hintergrund::faden(move || {
+            let _sperre = sperre;
+            let r = vorpruefung::sicherung_anlegen(&be, &fz, plan.ziel.tx, plan.ziel.rx).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(FlashMsg::Gesichert(r));
+        });
+        self.flash.job = Some((Arbeit::Sichern, rx));
     }
 
     fn flash_starten(&mut self) {
@@ -423,10 +451,10 @@ impl App {
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new(tr!("2. Plan prüfen")).strong());
-        ui.checkbox(&mut self.flash.sicherung, tr!("Sicherung des Steuergeräts liegt vor"));
         if ui.add_enabled(!laeuft, egui::Button::new(tr!("Vorprüfung"))).clicked() {
             self.flash_pruefen();
         }
+        let sicherung_fehlt = self.flash.befunde.iter().any(|b| b.punkt == Punkt::Sicherung && !b.ok);
         let identitaet_fehlt = self.flash.plan().is_some_and(|p| !fehlende_identitaet(p).is_empty());
         let mut umschalten = None;
         for b in &self.flash.befunde {
@@ -453,6 +481,12 @@ impl App {
             if ja {
                 self.flash.bestaetigt.push(p);
             }
+        }
+        if sicherung_fehlt && ui.add_enabled(!laeuft, egui::Button::new(tr!("Sicherung anlegen"))).on_hover_text(tr!("Kennung, Codierung und Anpassungen des Steuergeräts lesen und im Fahrzeugordner ablegen (nur lesen)")).clicked() {
+            self.flash_sichern();
+        }
+        if !self.flash.sicherung_meldung.is_empty() {
+            ui.weak(&self.flash.sicherung_meldung);
         }
     }
 

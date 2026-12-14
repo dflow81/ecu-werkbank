@@ -79,3 +79,24 @@ fn flash_odx_mit_ziel_aus_der_kommandozeile() {
     assert!(out.contains("nachher: 0002"), "{out}{err}");
     let _ = std::fs::remove_dir_all(wurzel);
 }
+
+/// Die Sicherung wird gesucht, nicht behauptet: ohne Sicherung im Fahrzeugordner ist die
+/// Vorprüfung nicht bestanden; `--sicherung` legt sie an (nur lesen), dann geht es.
+#[test]
+fn flash_braucht_echte_sicherung() {
+    let (daten, bin, wurzel) = beispiel("sicherung");
+    // mit dem Freischaltverfahren der Simulation, damit der Lauf ganz durchgeht
+    let programm: String = ecu_werkbank::sim_flash::TEST_PROGRAMM.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(beschreibung_pfad(&bin), format!("tx = 0x7E5\nrx = 0x7ED\nstartadresse = 0x1000\n[freischaltung]\nstufe = 0x11\ndaten = \"{programm}\"\n")).unwrap();
+    let (ok, out, err) = cli(&daten, &["-t", "demo", "flash", bin.to_str().unwrap(), "--geraet", "0x7E5", "--bestaetigen"]);
+    assert!(!ok, "{out}{err}");
+    assert!(format!("{out}{err}").contains("nicht bestanden"), "{out}{err}");
+    let (ok, out, err) = cli(&daten, &["-t", "demo", "flash", bin.to_str().unwrap(), "--geraet", "0x7E5", "--bestaetigen", "--sicherung"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("Sicherung angelegt"), "{out}{err}");
+    // beim zweiten Mal liegt sie schon vor
+    let (ok, out, err) = cli(&daten, &["-t", "demo", "flash", "plan", bin.to_str().unwrap(), "--sicherung"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("Sicherung liegt vor") && !out.contains("Sicherung angelegt"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(wurzel);
+}

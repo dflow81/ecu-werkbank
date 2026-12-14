@@ -134,7 +134,7 @@ enum FlashAktion {
         /// Antwort-ID (Pflicht, wenn die Datei kein Steuergerät nennt)
         #[arg(long, value_parser = parse_hex)]
         rx: Option<u16>,
-        /// Sicherung des Steuergeräts liegt vor
+        /// Sicherung des Steuergeräts anlegen, falls im Fahrzeugordner noch keine liegt
         #[arg(long)]
         sicherung: bool,
     },
@@ -150,7 +150,7 @@ struct FlashLauf {
     /// Antwort-ID (Standard: aus dem Plan; Pflicht bei ODX/PDX)
     #[arg(long, value_parser = parse_hex)]
     rx: Option<u16>,
-    /// Sicherung des Steuergeräts liegt vor
+    /// Sicherung des Steuergeräts anlegen, falls im Fahrzeugordner noch keine liegt
     #[arg(long)]
     sicherung: bool,
     /// Übergehbare Befunde (Identität nicht deklariert, Ladegerät) bestätigen

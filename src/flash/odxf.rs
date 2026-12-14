@@ -531,7 +531,7 @@ mod tests {
         assert!(plan.ausfuehrbar().is_err(), "ohne Ziel nicht ausführbar");
         // wie `flash <datei> --geraet 0x7E5 --rx 0x7ED`
         plan.ziel_festlegen(sim_flash::TX, Some(sim_flash::RX)).unwrap();
-        let befunde = crate::flash::vorpruefung::pruefen(&crate::transport::Backend::Demo, &plan, true);
+        let befunde = crate::flash::vorpruefung::pruefen(&crate::transport::Backend::Demo, &plan);
         let sg = befunde.iter().find(|b| b.punkt == crate::flash::vorpruefung::Punkt::Steuergeraet).unwrap();
         assert!(sg.ok, "{sg:?}");
         sim_flash::setze_neue_software("0002");
