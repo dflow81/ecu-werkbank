@@ -382,6 +382,7 @@ impl App {
             pdf_last: None,
             hist_vehicle: String::new(),
             hist_scans: Vec::new(),
+            hist_eingriffe: Vec::new(),
             hist_a: None,
             hist_b: None,
             bk_job: None,

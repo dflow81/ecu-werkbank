@@ -12,6 +12,7 @@ impl App {
             self.hist_vehicle = vehicles.last().map(|(v, _, _)| v.key.clone()).unwrap_or_default();
         }
         self.hist_scans = if self.hist_vehicle.is_empty() { vec![] } else { ecu_werkbank::history::list(&self.hist_vehicle) };
+        self.hist_eingriffe = if self.hist_vehicle.is_empty() { vec![] } else { ecu_werkbank::rechte::protokoll::eingriffe(&self.hist_vehicle) };
         let n = self.hist_scans.len();
         self.hist_b = n.checked_sub(1);
         self.hist_a = n.checked_sub(2);
@@ -218,6 +219,7 @@ impl App {
                 self.hist_refresh();
             }
         });
+        eingriffe_anzeigen(ui, &self.hist_eingriffe);
         if self.hist_scans.is_empty() {
             ui.add_space(8.0);
             ui.weak(tr!("Noch keine Scans gespeichert. Oben „📄 Fehler-PDF“ erstellt den ersten."));
@@ -683,4 +685,33 @@ mod tests {
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }
+}
+
+/// Eingriffsprotokoll: wer hat wann was geschrieben; gesperrte Versuche in Rot.
+fn eingriffe_anzeigen(ui: &mut egui::Ui, eingriffe: &[ecu_werkbank::rechte::protokoll::Eintrag]) {
+    if eingriffe.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(tr!("Eingriffe ({a})", a = eingriffe.len())).id_source("histeingriffe").default_open(true).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_source("histeingriffe_liste").max_height(200.0).show(ui, |ui| {
+            egui::Grid::new("histeingriffe_tab").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+                for h in [tr!("Zeit"), tr!("Name"), tr!("Eingriff"), tr!("Ergebnis")] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for e in eingriffe {
+                    let farbe = if e.gesperrt() { Some(stufe_color(Stufe::Warnung)) } else { None };
+                    let zelle = |ui: &mut egui::Ui, t: String| match farbe {
+                        Some(c) => ui.colored_label(c, t),
+                        None => ui.label(t),
+                    };
+                    zelle(ui, e.anzeige.clone());
+                    zelle(ui, format!("{} · {}", e.name, e.stufe.name()));
+                    zelle(ui, e.beschreibung());
+                    zelle(ui, e.ergebnis.clone());
+                    ui.end_row();
+                }
+            });
+        });
+    });
 }

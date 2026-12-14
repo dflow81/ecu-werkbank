@@ -241,6 +241,12 @@ pub fn to_pdf(v: &Vehicle, db: &LabelDb) -> Vec<u8> {
         }
     }
 
+    // Eingriffe (wer hat was geschrieben)
+    let eingriffe = crate::rechte::protokoll::eingriffe(&v.key);
+    if !eingriffe.is_empty() {
+        crate::rechte::protokoll::pdf_abschnitt(&mut l, &tr!("Eingriffe ({a})", a = eingriffe.len()), &eingriffe);
+    }
+
     // Softwarestände
     let sw = crate::swinfo::list(&v.key);
     if let Some(last) = sw.last() {
@@ -274,4 +280,23 @@ pub fn to_pdf(v: &Vehicle, db: &LabelDb) -> Vec<u8> {
         l.doc.text_on_page(p, pdf::A4_W - MARGIN - 50.0, 28.0, 8.0, Font::Regular, &tr!("Seite {a} von {n}", a = p + 1, n = n));
     }
     l.doc.to_bytes(crate::trs!("Fahrzeugakte"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rechte::{protokoll, Aktion};
+
+    #[test]
+    fn akte_enthaelt_eingriffe() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _p = protokoll::test_ordner();
+        let v = Vehicle { key: "AKTE-EINGRIFFE".into(), ..Default::default() };
+        let e = protokoll::Eintrag { name: "Meisterin".into(), aktion: Some(Aktion::Codieren), ziel: "0x714".into(), ..protokoll::Eintrag::test() };
+        protokoll::anhaengen(Some(&v.key), &e).unwrap();
+        let pdf = String::from_utf8_lossy(&to_pdf(&v, &LabelDb::default())).to_string();
+        assert!(pdf.contains("Meisterin"), "Name fehlt");
+        assert!(pdf.contains(&Aktion::Codieren.name()), "Aktion fehlt");
+        assert!(pdf.contains("0x714"), "Steuergerät fehlt");
+    }
 }

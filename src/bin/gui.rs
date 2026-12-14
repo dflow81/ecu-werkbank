@@ -844,6 +844,8 @@ struct App {
     // Historie
     hist_vehicle: String,
     hist_scans: Vec<(PathBuf, ecu_werkbank::report::ScanReport)>,
+    /// Eingriffsprotokoll des gewählten Fahrzeugs (zusammengefasst, neueste zuerst)
+    hist_eingriffe: Vec<ecu_werkbank::rechte::protokoll::Eintrag>,
     hist_a: Option<usize>,
     hist_b: Option<usize>,
 

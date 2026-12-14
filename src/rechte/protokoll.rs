@@ -125,6 +125,84 @@ pub fn protokoll_lesen(key: &str) -> Result<Vec<Eintrag>> {
     lesen_datei(&pfad_fahrzeug(key))
 }
 
+/// Beginn- und Ende-Zeile eines Eingriffs zu einem Eintrag zusammenfassen:
+/// Zeit vom Beginn, Ergebnis und Werte vom letzten Stand. Neueste zuerst.
+pub fn zusammenfassen(zeilen: Vec<Eintrag>) -> Vec<Eintrag> {
+    let mut out: Vec<Eintrag> = Vec::new();
+    for z in zeilen {
+        match out.iter_mut().find(|e| e.id == z.id && e.art == z.art) {
+            Some(e) => {
+                e.ergebnis = z.ergebnis;
+                e.alt = z.alt.or(e.alt.take());
+                e.neu = z.neu.or(e.neu.take());
+                e.teilenummer = z.teilenummer.or(e.teilenummer.take());
+            }
+            None => out.push(z),
+        }
+    }
+    out.sort_by(|a, b| b.zeit.cmp(&a.zeit).then(b.id.cmp(&a.id)));
+    out
+}
+
+/// Eingriffe, die in `von..=bis` (Unix-Sekunden) begonnen haben.
+pub fn im_zeitraum(e: &[Eintrag], von: u64, bis: u64) -> Vec<Eintrag> {
+    e.iter().filter(|e| (von..=bis).contains(&e.zeit)).cloned().collect()
+}
+
+/// Zusammengefasste Eingriffe eines Fahrzeugs; ein Lesefehler ergibt eine leere Liste.
+pub fn eingriffe(key: &str) -> Vec<Eintrag> {
+    zusammenfassen(protokoll_lesen(key).unwrap_or_default())
+}
+
+impl Eintrag {
+    /// Eine Zeile zum Anzeigen: Aktion, Steuergerät (Teilenummer), alt → neu.
+    pub fn beschreibung(&self) -> String {
+        let aktion = self.aktion.map(|a| a.name()).unwrap_or_else(|| tr!("Schreibversuch"));
+        let mut t = format!("{aktion} · {}", self.ziel);
+        if let Some(tn) = &self.teilenummer {
+            t.push_str(&format!(" ({tn})"));
+        }
+        match (&self.alt, &self.neu) {
+            (Some(a), Some(n)) => t.push_str(&format!(" · {a} → {n}")),
+            (None, Some(n)) => t.push_str(&format!(" · → {n}")),
+            _ => {}
+        }
+        t
+    }
+
+    pub fn gesperrt(&self) -> bool {
+        self.art == Art::Gesperrt
+    }
+}
+
+/// Abschnitt „Eingriffe“ für ein PDF (Fahrzeugakte, Reparaturbericht).
+/// Gesperrte Versuche in Rot.
+pub(crate) fn pdf_abschnitt(l: &mut crate::report::Layout, titel: &str, eintraege: &[Eintrag]) {
+    use crate::pdf::Font;
+    use crate::report::{clip, MARGIN};
+    l.y -= 12.0;
+    l.heading(titel);
+    let cx = [MARGIN, MARGIN + 80.0, MARGIN + 150.0, MARGIN + 385.0];
+    for (x, h) in cx.iter().zip([crate::trs!("Zeit"), crate::trs!("Name"), crate::trs!("Eingriff"), crate::trs!("Ergebnis")]) {
+        l.doc.text_rgb(*x, l.y, 9.0, Font::Bold, h, (0.4, 0.4, 0.4));
+    }
+    l.y -= 13.0;
+    for e in eintraege {
+        // das Ergebnis (z. B. der Grund einer Sperre) wird umbrochen statt abgeschnitten
+        let ergebnis = crate::pdf::wrap(&e.ergebnis, crate::pdf::A4_W - MARGIN - cx[3], 8.5, Font::Regular);
+        let hoehe = 11.0 * ergebnis.len().max(1) as f32 + 2.0;
+        l.ensure(hoehe);
+        let farbe = if e.gesperrt() { crate::limits::Stufe::Warnung.rgb() } else { (0.0, 0.0, 0.0) };
+        l.doc.text_rgb(cx[0], l.y, 8.5, Font::Regular, &e.anzeige, farbe);
+        l.doc.text_rgb(cx[1], l.y, 8.5, Font::Bold, &clip(&e.name, 65.0, 8.5), farbe);
+        l.doc.text_rgb(cx[2], l.y, 8.5, Font::Regular, &clip(&e.beschreibung(), 230.0, 8.5), farbe);
+        for (i, z) in ergebnis.iter().enumerate() {
+            l.doc.text_rgb(cx[3], l.y - 11.0 * i as f32, 8.5, Font::Regular, z, farbe);
+        }
+        l.y -= hoehe;
+    }
+}
+
 /// Nur Tests: Protokoll in einen eigenen, leeren Ordner umleiten (für diesen Thread).
 #[cfg(test)]
 pub fn test_ordner() -> TestOrdner {
@@ -186,6 +264,22 @@ mod tests {
         std::io::Write::write_all(&mut f, b"{kaputt\n").unwrap();
         anhaengen(None, &Eintrag::test()).unwrap();
         assert_eq!(lesen_datei(&p.ohne_fahrzeug()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn zusammenfassen_beginn_und_ende() {
+        let beginn = |id, zeit| Eintrag { id, zeit, ergebnis: tr!("begonnen"), ..Eintrag::test() };
+        let mut ende = beginn(1, 130);
+        ende.ergebnis = "ok".into();
+        ende.neu = Some("01 02".into());
+        let gesperrt = Eintrag { id: 2, zeit: 200, art: Art::Gesperrt, aktion: Some(Aktion::Codieren), ergebnis: "Gesperrt".into(), ..Eintrag::test() };
+        let offen = beginn(3, 300);
+        let z = zusammenfassen(vec![beginn(1, 100), gesperrt.clone(), ende, offen]);
+        assert_eq!(z.len(), 3, "{z:?}");
+        assert_eq!((z[0].id, z[0].ergebnis.as_str()), (3, tr!("begonnen").as_str()), "neueste zuerst; ohne Ende bleibt „begonnen“");
+        assert_eq!(z[1], gesperrt);
+        assert_eq!((z[2].zeit, z[2].ergebnis.as_str(), z[2].neu.as_deref()), (100, "ok", Some("01 02")), "Zeit vom Beginn, Ergebnis vom Ende");
+        assert_eq!(im_zeitraum(&z, 150, 250).iter().map(|e| e.id).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

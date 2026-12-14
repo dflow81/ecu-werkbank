@@ -277,6 +277,14 @@ pub fn bericht_pdf(before: &ScanReport, after: &ScanReport, arbeiten: &str, read
             l.y -= 13.0;
         }
     }
+    // Eingriffe zwischen Vorher- und Nachher-Scan
+    if !after.vehicle.is_empty() {
+        use crate::rechte::protokoll;
+        let e = protokoll::im_zeitraum(&protokoll::eingriffe(&after.vehicle), before.timestamp, after.timestamp);
+        if !e.is_empty() {
+            protokoll::pdf_abschnitt(&mut l, &tr!("Eingriffe zwischen den Scans ({a})", a = e.len()), &e);
+        }
+    }
     let n = l.doc.page_count();
     for p in 0..n {
         l.doc.text_on_page(p, MARGIN, 28.0, 8.0, Font::Regular, &tr!("ECUWerkbank · Reparaturbericht · {a} {b}", a = after.kennzeichen, b = after.vin.clone().unwrap_or_default()));
@@ -313,6 +321,23 @@ mod tests {
             dtcs: dtcs.map(|v| v.into_iter().map(|c| crate::report::DtcEntry { code: c.into(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] }).collect()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bericht_nur_eingriffe_im_zeitraum() {
+        use crate::rechte::protokoll::{self, Eintrag};
+        // das PDF liest den Firmenkopf aus dem Datenordner
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _p = protokoll::test_ordner();
+        let vorher = ScanReport { timestamp: 1000, ..scan(vec![]) };
+        let nachher = ScanReport { timestamp: 2000, ..scan(vec![]) };
+        for (id, zeit, name) in [(1, 500, "Frueher"), (2, 1500, "Waehrend"), (3, 2500, "Spaeter")] {
+            protokoll::anhaengen(Some("TEST"), &Eintrag { id, zeit, name: name.into(), ..Eintrag::test() }).unwrap();
+        }
+        let pdf = bericht_pdf(&vorher, &nachher, "", &Readiness::Geprueft(vec![]), Zuordnung::Bestaetigt);
+        let t = String::from_utf8_lossy(&pdf);
+        assert!(t.contains("Waehrend"), "Eingriff im Zeitraum fehlt");
+        assert!(!t.contains("Frueher") && !t.contains("Spaeter"), "nur Eingriffe zwischen den Scans");
     }
 
     fn scan(module: Vec<crate::report::ModuleReport>) -> ScanReport {
