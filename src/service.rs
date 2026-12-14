@@ -696,6 +696,17 @@ pub fn config_fuer(be: &Backend, v: Option<&crate::vehicle::Vehicle>) -> Config 
 /// Die Einstellungen des Fahrzeugs in die Fahrzeug-Datenbank übernehmen (für
 /// alle Kombis mit derselben Teilenummer).
 /// Anlernen ist Stufe Codieren (damit ließen sich sonst beliebige Kennungen schreiben).
+/// Gelernte Service-Rückstellung ins Fahrzeug übernehmen (Stufe Codieren).
+pub fn ins_fahrzeug(v: &mut crate::vehicle::Vehicle, c: Config) -> Result<()> {
+    use crate::rechte::{darf, Aktion};
+    // gespeichert wird später bei „Service zurückstellen“ geschrieben (Stufe 1) — darum hier die Grenze
+    if !darf(Aktion::ServiceAnlernen, false) {
+        bail!(tr!("{a} braucht Stufe „{b}“.", a = Aktion::ServiceAnlernen.name(), b = Aktion::ServiceAnlernen.mindeststufe().name()));
+    }
+    v.service = Some(c);
+    crate::vehicle::save(v)
+}
+
 pub fn in_datenbank(v: &crate::vehicle::Vehicle, c: &Config) -> Result<String> {
     use crate::rechte::{darf, Aktion};
     if !darf(Aktion::ServiceAnlernen, false) {
@@ -967,6 +978,16 @@ mod tests {
         let v = crate::vehicle::Vehicle { key: "TEST-ANLERNEN".into(), ..Default::default() };
         let e = in_datenbank(&v, &demo_config()).unwrap_err();
         assert!(format!("{e:#}").contains(&crate::rechte::Stufe::Codieren.name()), "{e:#}");
+    }
+
+    #[test]
+    fn service_ins_fahrzeug_braucht_codieren() {
+        use crate::rechte::{sitzung::test_sitzung, Stufe};
+        let _w = test_sitzung("Azubi", Stufe::Lesen);
+        let mut v = crate::vehicle::Vehicle { key: "TEST-ANLERNEN-FZ".into(), ..Default::default() };
+        let e = ins_fahrzeug(&mut v, demo_config()).unwrap_err();
+        assert!(format!("{e:#}").contains(&Stufe::Codieren.name()), "{e:#}");
+        assert!(v.service.is_none(), "nichts übernommen");
     }
 
     #[test]

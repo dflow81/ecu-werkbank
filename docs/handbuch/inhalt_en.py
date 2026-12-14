@@ -170,7 +170,8 @@ tabelle(["Level", "What it allows"], [
 p("Buttons your level is not enough for are greyed out; their hint names the level needed. On the demo vehicle and "
   "on virtual CAN everything up to “Coding” is allowed.")
 p("<b>Manage:</b> accounts with the “Manage” tick see the page <b>Users</b> under Tools: create and delete accounts, "
-  "change level and PIN, set the idle time. One manager always remains.")
+  "change level and PIN, set the idle time. Managing needs a PIN, and one manager always remains. While a change is "
+  "running (e.g. an actuator), the user cannot be switched.")
 p("<b>Idle:</b> after 15 minutes without input (adjustable) only “Read &amp; workshop” applies. 🔓 then appears at the "
   "top right; the PIN brings the level straight back. Never while something is being written.")
 p("<b>Change log:</b> every write to the car — who, when, which control unit, old and new value, result — and every "

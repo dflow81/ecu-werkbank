@@ -222,12 +222,12 @@ pub(super) fn service_cmd(be: &Backend, a: ServiceAktion, fz: Option<&str>) -> R
                     }
                     let Some(mut v) = v else { anyhow::bail!(tr!("Bitte ein Fahrzeug wählen (-f)")) };
                     let c = service::aus_suche(&cfg, &gewaehlt, &iv)?;
+                    let vorschau = c.vorschau();
+                    service::ins_fahrzeug(&mut v, c)?;
                     println!("{}", tr!("\nEingerichtet — bei der Rückstellung wird geschrieben:"));
-                    for z in c.vorschau() {
+                    for z in vorschau {
                         println!("  {z}");
                     }
-                    v.service = Some(c);
-                    ecu_werkbank::vehicle::save(&v)?;
                     println!("{}", tr!("\nZurückstellen mit: ecu-werkbank -f {a} service zuruecksetzen", a = v.key));
                 }
             }

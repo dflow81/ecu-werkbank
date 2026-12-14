@@ -117,9 +117,11 @@ beim allerersten Start legt man das erste Konto an.
 | Codieren | zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login, Speicher lesen, Steuergerät neu starten, Service-Rückstellung anlernen, freier Experten-Bereich (Routine & Stellglied) |
 | Flashen | vorbereitet, noch ohne Funktion |
 
-- Ab „Codieren“ braucht ein Konto eine PIN (mindestens 4 Zeichen, gespeichert nur als Argon2-Hash).
+- Ab „Codieren“ braucht ein Konto eine PIN, ebenso jedes Konto, das verwaltet (mindestens 4 Zeichen,
+  gespeichert nur als Argon2-Hash).
 - **Verwalten** ist ein Haken am Konto: Verwalter legen Konten an, ändern Stufen und PINs
   (Werkzeuge → Benutzer). Das erste Konto ist Verwalter mit Stufe „Codieren“; ein Verwalter bleibt immer.
+  „Benutzer wechseln“ ist gesperrt, solange ein Eingriff läuft.
 - Nach 15 Minuten ohne Eingabe (einstellbar, 1–240) gilt nur noch „Lesen & Werkstatt“; 🔓 oben rechts
   und die PIN holen die Stufe zurück. Während eines Schreibvorgangs wird nie zurückgestuft.
 - Am Demo-Fahrzeug und an virtuellem CAN (`vcan…`) ist alles bis „Codieren“ erlaubt; das wird nicht

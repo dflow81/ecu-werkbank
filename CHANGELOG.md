@@ -10,7 +10,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   (alles lesen, Fehler löschen, Service-Anzeige zurückstellen, Stellglieder und Grundeinstellungen aus der
   Datenbank), „Codieren“ (zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login,
   Speicher lesen, Service-Rückstellung anlernen, freier Experten-Bereich) und „Flashen“ (vorbereitet, noch
-  ohne Funktion). Ab „Codieren“ braucht ein Konto eine PIN. Wer Konten verwalten darf, ist ein Haken am
+  ohne Funktion). Ab „Codieren“ braucht ein Konto eine PIN, ebenso jedes Konto, das verwaltet. Wer Konten verwalten darf, ist ein Haken am
   Konto (Werkzeuge → Benutzer); das erste Konto darf es, und einer bleibt immer übrig. Knöpfe, für die die
   Stufe nicht reicht, sind ausgegraut und sagen, welche Stufe sie brauchen.
 - **Rückstufung nach Leerlauf:** Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &

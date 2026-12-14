@@ -44,6 +44,24 @@ pub(super) fn startzustand(geladen: anyhow::Result<Option<Konten>>, foto: bool, 
     }
 }
 
+/// Leerlaufzeit bis jetzt; danach zählt eine neue Eingabe (`eingabe`) von vorn.
+/// Erst messen, dann zurücksetzen: sonst löscht die erste Eingabe nach langem
+/// Minimieren (kein Neuzeichnen) die ganze Leerlaufzeit.
+pub(super) fn leerlauf_seit(letzte: &mut std::time::Instant, eingabe: bool) -> std::time::Duration {
+    let seit = letzte.elapsed();
+    if eingabe {
+        *letzte = std::time::Instant::now();
+    }
+    seit
+}
+
+/// Warum „Benutzer wechseln“ gerade nicht geht (`None`: geht). Während eines
+/// Eingriffs (Stellglied, Grundeinstellung, Schreiben) bleibt die Oberfläche mit
+/// ihren Stopp-Knöpfen stehen.
+pub(super) fn wechsel_gesperrt() -> Option<String> {
+    rechte::freigabe::eine_aktiv().then(|| tr!("Nicht während ein Eingriff läuft — erst beenden oder stoppen."))
+}
+
 /// Warum ein Knopf für `aktion` gesperrt ist (`None`: erlaubt).
 pub(super) fn sperrgrund(aktion: rechte::Aktion, sim: bool) -> Option<String> {
     if rechte::darf(aktion, sim) {
@@ -160,11 +178,10 @@ impl App {
             return true;
         }
         // Leerlauf: jede Eingabe zählt
-        if ctx.input(|i| !i.events.is_empty() || i.pointer.delta() != egui::Vec2::ZERO) {
-            self.benutzer.letzte_eingabe = std::time::Instant::now();
-        }
+        let eingabe = ctx.input(|i| !i.events.is_empty() || i.pointer.delta() != egui::Vec2::ZERO);
+        let seit = leerlauf_seit(&mut self.benutzer.letzte_eingabe, eingabe);
         if let Some(k) = self.benutzer.konten() {
-            rechte::leerlauf(self.benutzer.letzte_eingabe.elapsed(), k.leerlauf());
+            rechte::leerlauf(seit, k.leerlauf());
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
         self.pin_dialog(ctx);
@@ -269,7 +286,9 @@ impl App {
     /// Rechts in der oberen Leiste: wer, welche Stufe, wechseln, 🔓.
     pub(super) fn benutzer_leiste(&mut self, ui: &mut egui::Ui) {
         let (name, konto, wirksam) = rechte::angemeldet();
-        if ui.button(tr!("Benutzer wechseln")).clicked() {
+        let gesperrt = wechsel_gesperrt();
+        let knopf = ui.add_enabled(gesperrt.is_none(), egui::Button::new(tr!("Benutzer wechseln"))).on_disabled_hover_text(gesperrt.unwrap_or_default());
+        if knopf.clicked() {
             rechte::abmelden();
             self.benutzer.angemeldet = false;
             self.benutzer.gewaehlt = None;
@@ -372,7 +391,7 @@ impl App {
                 }
             });
             ui.checkbox(&mut b.neu_verwalten, tr!("Verwalten"));
-            ui.add(egui::TextEdit::singleline(&mut b.neu_pin).password(true).hint_text(tr!("PIN (ab Codieren Pflicht)")).desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut b.neu_pin).password(true).hint_text(tr!("PIN (Pflicht ab Codieren und zum Verwalten)")).desired_width(150.0));
             if ui.button(tr!("➕ Anlegen")).clicked() {
                 let pin = (!b.neu_pin.is_empty()).then_some(b.neu_pin.as_str());
                 let r = k.anlegen(&b.neu_name, b.neu_stufe, b.neu_verwalten, pin);
@@ -409,6 +428,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leerlauf_zaehlt_vor_der_neuen_eingabe() {
+        // Fenster lange minimiert: die erste Eingabe darf die Leerlaufzeit nicht löschen
+        let vor = std::time::Duration::from_secs(20 * 60);
+        let mut letzte = std::time::Instant::now() - vor;
+        assert!(leerlauf_seit(&mut letzte, true) >= vor);
+        assert!(letzte.elapsed() < std::time::Duration::from_secs(1), "danach neu gezählt");
+    }
+
+    #[test]
+    fn kein_wechsel_waehrend_einer_freigabe() {
+        use ecu_werkbank::rechte::{mit_freigabe, Aktion, Ziel};
+        mit_freigabe(Aktion::FehlerLoeschen, Ziel::uds(0x7E0), true, false, |_| {
+            assert!(wechsel_gesperrt().is_some(), "läuft ein Eingriff, kein Benutzerwechsel");
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn sperrgrund_nach_stufe_und_simulation() {

@@ -94,6 +94,9 @@ impl Konten {
             if k.stufe >= Stufe::Codieren && !k.hat_pin() {
                 bail!(tr!("„{a}“ hat Stufe {b}, aber keine PIN", a = k.name, b = k.stufe.name()));
             }
+            if k.verwalten && !k.hat_pin() {
+                bail!(tr!("„{a}“ verwaltet Konten, hat aber keine PIN", a = k.name));
+            }
             if let Some(h) = &k.pin_hash {
                 PasswordHash::new(h).map_err(|_| anyhow::anyhow!(tr!("PIN von „{a}“ ist beschädigt", a = k.name)))?;
             }
@@ -134,6 +137,9 @@ impl Konten {
         if stufe >= Stufe::Codieren && pin.is_none() {
             bail!(tr!("Ab Stufe {a} ist eine PIN nötig.", a = Stufe::Codieren.name()));
         }
+        if verwalten && pin.is_none() {
+            bail!(tr!("Wer Konten verwaltet, braucht eine PIN."));
+        }
         let pin_hash = pin.map(pin_hashen).transpose()?;
         self.konten.push(Konto { name, stufe, verwalten, pin_hash });
         Ok(())
@@ -160,7 +166,11 @@ impl Konten {
         if !verwalten && self.verwalter_ausser(name) == 0 {
             bail!(tr!("Es muss immer mindestens einen Verwalter geben."));
         }
-        self.konto_mut(name)?.verwalten = verwalten;
+        let k = self.konto_mut(name)?;
+        if verwalten && !k.hat_pin() {
+            bail!(tr!("Wer Konten verwaltet, braucht eine PIN."));
+        }
+        k.verwalten = verwalten;
         Ok(())
     }
 
@@ -170,6 +180,9 @@ impl Konten {
         let k = self.konto_mut(name)?;
         if neu.is_none() && k.stufe >= Stufe::Codieren {
             bail!(tr!("Ab Stufe {a} ist eine PIN nötig.", a = Stufe::Codieren.name()));
+        }
+        if neu.is_none() && k.verwalten {
+            bail!(tr!("Wer Konten verwaltet, braucht eine PIN."));
         }
         k.pin_hash = neu;
         Ok(())
@@ -319,11 +332,19 @@ mod tests {
     }
 
     #[test]
-    fn verwalter_mit_stufe_lesen_ohne_pin_ist_gueltig() {
+    fn verwalter_braucht_pin() {
+        // wer Stufen vergibt, braucht eine PIN — sonst hebt sich jeder selbst auf Codieren
         let p = tmp("lesever");
         std::fs::write(&p, "[[konto]]\nname = \"Meister\"\nstufe = \"Lesen\"\nverwalten = true\n\n[[konto]]\nname = \"Azubi\"\nstufe = \"Lesen\"\n").unwrap();
-        let k = Konten::laden(&p).unwrap().unwrap();
-        assert_eq!(k.liste().len(), 2);
+        assert!(Konten::laden(&p).is_err(), "Verwalter ohne PIN gibt keine Rechte");
+        let mut k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        assert!(k.anlegen("Chef", Stufe::Lesen, true, None).is_err());
+        k.anlegen("Chef", Stufe::Lesen, true, Some("1234")).unwrap();
+        k.anlegen("Azubi", Stufe::Lesen, false, None).unwrap();
+        assert!(k.verwalten_setzen("Azubi", true).is_err(), "ohne PIN kein Verwalten");
+        assert!(k.pin_setzen("Chef", None).is_err(), "Verwalter behält seine PIN");
+        k.verwalten_setzen("Chef", false).unwrap();
+        k.pin_setzen("Chef", None).unwrap();
     }
 
     #[test]

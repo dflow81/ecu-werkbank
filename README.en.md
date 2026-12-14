@@ -119,9 +119,11 @@ start you create the first account.
 | Coding | additionally coding, adaptation, restoring backups, control-unit login, reading memory, restarting a control unit, teaching a service reset, the free expert panel (routine & actuator) |
 | Flashing | prepared, no function yet |
 
-- From “Coding” upward an account needs a PIN (at least 4 characters, stored only as an Argon2 hash).
+- From “Coding” upward an account needs a PIN, and so does every managing account (at least 4
+  characters, stored only as an Argon2 hash).
 - **Manage** is a tick on the account: managers create accounts and change levels and PINs
   (Tools → Users). The first account is a manager with level “Coding”; one manager always remains.
+  “Switch user” is locked while a change is running.
 - After 15 minutes without input (adjustable, 1–240) only “Read & workshop” applies; 🔓 at the top
   right and the PIN bring the level back. Never during a write.
 - On the demo vehicle and on virtual CAN (`vcan…`) everything up to “Coding” is allowed and not logged.

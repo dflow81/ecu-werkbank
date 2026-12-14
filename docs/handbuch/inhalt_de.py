@@ -169,7 +169,8 @@ tabelle(["Stufe", "Was sie erlaubt"], [
 p("Knöpfe, für die deine Stufe nicht reicht, sind ausgegraut; der Hinweis daran nennt die nötige Stufe. Am "
   "Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt.")
 p("<b>Verwalten:</b> Wer den Haken „Verwalten“ hat, sieht unter Werkzeuge die Seite <b>Benutzer</b>: Konten anlegen "
-  "und löschen, Stufe und PIN ändern, die Leerlaufzeit einstellen. Ein Verwalter bleibt immer übrig.")
+  "und löschen, Stufe und PIN ändern, die Leerlaufzeit einstellen. Wer verwaltet, braucht eine PIN, und ein Verwalter "
+  "bleibt immer übrig. Solange ein Eingriff läuft (z. B. ein Stellglied), lässt sich der Benutzer nicht wechseln.")
 p("<b>Leerlauf:</b> Nach 15 Minuten ohne Eingabe (einstellbar) gilt nur noch „Lesen &amp; Werkstatt“. Oben rechts "
   "erscheint dann 🔓; mit der PIN ist die Stufe sofort zurück. Während ein Schreibvorgang läuft, wird nie "
   "zurückgestuft.")

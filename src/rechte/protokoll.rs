@@ -130,7 +130,9 @@ pub fn protokoll_lesen(key: &str) -> Result<Vec<Eintrag>> {
 pub fn zusammenfassen(zeilen: Vec<Eintrag>) -> Vec<Eintrag> {
     let mut out: Vec<Eintrag> = Vec::new();
     for z in zeilen {
-        match out.iter_mut().find(|e| e.id == z.id && e.art == z.art) {
+        // nur Beginn und Ende eines Eingriffs gehören zusammen; gesperrte Versuche stehen einzeln
+        let gleicher = |e: &&mut Eintrag| z.art == Art::Eingriff && e.art == Art::Eingriff && e.id == z.id;
+        match out.iter_mut().find(gleicher) {
             Some(e) => {
                 e.ergebnis = z.ergebnis;
                 e.alt = z.alt.or(e.alt.take());
@@ -280,6 +282,13 @@ mod tests {
         assert_eq!(z[1], gesperrt);
         assert_eq!((z[2].zeit, z[2].ergebnis.as_str(), z[2].neu.as_deref()), (100, "ok", Some("01 02")), "Zeit vom Beginn, Ergebnis vom Ende");
         assert_eq!(im_zeitraum(&z, 150, 250).iter().map(|e| e.id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn gesperrte_versuche_bleiben_einzeln() {
+        // das Netz schreibt gesperrte Versuche mit id 0
+        let g = |zeit| Eintrag { id: 0, zeit, art: Art::Gesperrt, aktion: None, ergebnis: "Gesperrt".into(), ..Eintrag::test() };
+        assert_eq!(zusammenfassen(vec![g(10), g(20), g(30)]).len(), 3);
     }
 
     #[test]

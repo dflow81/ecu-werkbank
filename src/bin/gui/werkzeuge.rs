@@ -677,10 +677,10 @@ impl App {
                     }
                 }
                 ui.weak(tr!("Nur Kennungen wählen, deren Wert genau zur Anzeige passt. Vor jeder Rückstellung werden die alten Werte gesichert und lassen sich zurückschreiben."));
-                let geklickt = ui.add_enabled(plan.is_ok() && veh.is_some(), egui::Button::new(tr!("✔ Als Service-Rückstellung einrichten"))).clicked();
+                let anlernen = |ui: &mut egui::Ui, b| super::benutzer::knopf(ui, ecu_werkbank::rechte::Aktion::ServiceAnlernen, false, b);
+                let geklickt = ui.add_enabled_ui(plan.is_ok() && veh.is_some(), |ui| anlernen(ui, egui::Button::new(tr!("✔ Als Service-Rückstellung einrichten")))).inner.clicked();
                 if let (true, Ok(c), Some(mut v)) = (geklickt, plan, veh.clone()) {
-                    v.service = Some(c);
-                    self.status = match ecu_werkbank::vehicle::save(&v) {
+                    self.status = match sv::ins_fahrzeug(&mut v, c) {
                         Ok(()) => {
                             self.svz_kandidaten.clear();
                             self.svz_gelesen_fuer = None; // Werte neu lesen
@@ -760,11 +760,17 @@ impl App {
                 if let Some(i) = weg {
                     self.svz_vorschlag.remove(i);
                 }
-                let geklickt = ui.add_enabled(veh.is_some(), egui::Button::new(tr!("✔ Ins Fahrzeug übernehmen"))).clicked();
+                let geklickt = ui
+                    .add_enabled_ui(veh.is_some(), |ui| super::benutzer::knopf(ui, ecu_werkbank::rechte::Aktion::ServiceAnlernen, false, egui::Button::new(tr!("✔ Ins Fahrzeug übernehmen"))))
+                    .inner
+                    .clicked();
                 if let (true, Some(mut v)) = (geklickt, veh.clone()) {
-                    v.service = Some(sv::Config { werte: std::mem::take(&mut self.svz_vorschlag), ..cfg.clone() });
-                    self.status = match ecu_werkbank::vehicle::save(&v) {
-                        Ok(()) => tr!("Service-Kennungen gespeichert."),
+                    let neu = sv::Config { werte: self.svz_vorschlag.clone(), ..cfg.clone() };
+                    self.status = match sv::ins_fahrzeug(&mut v, neu) {
+                        Ok(()) => {
+                            self.svz_vorschlag.clear();
+                            tr!("Service-Kennungen gespeichert.")
+                        }
                         Err(e) => tr!("Speichern: {e}", e = format!("{:#}", e)),
                     };
                 }

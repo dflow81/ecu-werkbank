@@ -77,7 +77,7 @@ pub fn aktive() -> Vec<Aktiv> {
 }
 
 /// Lebt irgendwo eine Freigabe? (In Test-Sitzungen nur dieser Thread.)
-pub(crate) fn eine_aktiv() -> bool {
+pub fn eine_aktiv() -> bool {
     if sitzung::ist_test_sitzung() {
         return AKTIV.with(|a| !a.borrow().is_empty());
     }

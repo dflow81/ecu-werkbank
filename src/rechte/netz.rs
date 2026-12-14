@@ -53,6 +53,10 @@ pub fn uds_nur_lesen(req: &[u8]) -> bool {
         [0x22, rest @ ..] => !rest.is_empty() && rest.len().is_multiple_of(2),
         [0x3E, 0x00 | 0x80] => true,
         [0x01 | 0x02 | 0x03 | 0x05 | 0x06 | 0x07 | 0x09 | 0x0A, ..] => true,
+        // KWP2000 auf CAN über dieselbe Anfrage (fremde Steuergeräte, fremd.rs):
+        // Identifikation und Fehlerspeicher lesen — in UDS nicht belegt
+        [0x1A, _] => true,
+        [0x18, ..] if req.len() >= 2 => true,
         _ => false,
     }
 }
@@ -190,6 +194,15 @@ mod tests {
         }
         for r in [&[0x1A, 0x9B][..], &[0x21, 0x01], &[0x18, 0x02, 0xFF, 0x00], &[0x10, 0x89], &[0x31, 0xB9, 0x01, 0x03, 0x02]] {
             assert!(netz_pruefen(Protokoll::Kwp, r, None).is_ok(), "{r:02X?}");
+        }
+    }
+
+    #[test]
+    fn kwp_lesen_ueber_can_ohne_freigabe() {
+        // fremde Steuergeräte mit KWP2000 auf CAN laufen über Uds::request (fremd.rs)
+        verbindung_merken(false);
+        for r in [&[0x1A, 0x9B][..], &[0x1A, 0x90], &[0x18, 0x02, 0xFF, 0x00]] {
+            assert!(netz_pruefen(Protokoll::Uds, r, None).is_ok(), "{r:02X?}");
         }
     }
 
