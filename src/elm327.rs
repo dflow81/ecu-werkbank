@@ -127,6 +127,11 @@ impl Transport for Elm327 {
             .pop_front()
             .ok_or_else(|| anyhow::anyhow!(crate::trs!("keine ELM327-Antwort (NO DATA / Timeout?)")))
     }
+
+    /// `ATRV` über die schon offene Verbindung (kein zweites Öffnen, kein `ATZ`).
+    fn spannung(&self) -> Option<f64> {
+        self.adapter_spannung().ok()
+    }
 }
 
 /// Protokoll, Kopf und Empfangsfilter für 11- oder 29-Bit-IDs.
@@ -241,6 +246,35 @@ fn parse_hex_line(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Strom, der jede Anfrage mitschreibt und mit festem Text antwortet.
+    struct Mitschrift {
+        geschrieben: std::rc::Rc<RefCell<Vec<u8>>>,
+        antwort: std::io::Cursor<Vec<u8>>,
+    }
+    impl Read for Mitschrift {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.antwort.read(b)
+        }
+    }
+    impl Write for Mitschrift {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.geschrieben.borrow_mut().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn spannung_ueber_offene_verbindung_ohne_reset() {
+        let geschrieben = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let elm = Elm327::wrap(Box::new(Mitschrift { geschrieben: geschrieben.clone(), antwort: std::io::Cursor::new(b"12.7V\r\r>".to_vec()) }));
+        assert_eq!(Transport::spannung(&elm), Some(12.7));
+        // nur ATRV auf demselben Strom — kein ATZ, kein neuer Kopf
+        assert_eq!(String::from_utf8_lossy(&geschrieben.borrow()), "ATRV\r");
+    }
 
     #[test]
     fn atrv_antwort() {

@@ -12,18 +12,19 @@
 //!   gespeichert; das Steuergerät bleibt im Bootloader, es wird nichts „aufgeräumt“.
 //! - „Antwort folgt“ (NRC 0x78) wird in [`crate::uds::Uds::request`] abgewartet.
 //! - Abbruch auf Wunsch gilt nur zwischen zwei Blöcken ([`abbruch_anfordern`]).
-//! - Die Spannung wird einmal vor dem Öffnen der Programmiersitzung geprüft. Zusätzlich
-//!   wird sie zwischen den Blöcken geprüft, aber nur dort, wo der Adapter sie selbst liefert
-//!   (ELM327 `ATRV` über `Backend::adapter_spannung`); eine OBD-Abfrage auf dem Bus würde
-//!   die Übertragung stören, darum gibt es sie während des Laufs nicht. Andere Transporte
-//!   (J2534/SocketCAN/DoIP) liefern keine laufende Spannung — dort bleibt es bei der einen
-//!   Prüfung vor dem Start.
+//! - Die Spannung wird einmal vor dem Öffnen der Verbindung geprüft. Zusätzlich wird sie
+//!   zwischen den Blöcken geprüft, aber nur dort, wo der Adapter sie selbst über die schon
+//!   offene Verbindung liefert ([`Transport::spannung`], ELM327 `ATRV` auf demselben Strom —
+//!   nie über eine zweite Verbindung, die den Adapter zurücksetzen würde). Eine OBD-Abfrage
+//!   auf dem Bus würde die Übertragung stören, darum gibt es sie während des Laufs nicht.
+//!   Andere Transporte (J2534/SocketCAN/DoIP) liefern keine laufende Spannung — dort bleibt
+//!   es bei der einen Prüfung vor dem Start.
 
 use super::plan::{Block, FlashPlan, Freischaltung, Pruefsumme};
 use super::vorpruefung;
 use crate::rechte::{self, mit_freigabe, Aktion, Freigabe, Ziel};
 use crate::tr;
-use crate::transport::Backend;
+use crate::transport::{Backend, Transport};
 use crate::uds::{self, Uds};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -207,7 +208,7 @@ fn ablauf(be: &Backend, plan: &FlashPlan, fz: &str, fr: &mut Freigabe, fortschri
     let datei = if plan.herkunft.sha256.is_empty() { String::new() } else { format!(" (SHA-256 {})", plan.herkunft.sha256) };
     fr.werte("", &format!("{neu}{datei}"));
     let mut z = Zustand::default();
-    let r = lauf_innen(&uds, be, plan, fz, &mut z, fortschritt);
+    let r = lauf_innen(&uds, &*tp, be, plan, fz, &mut z, fortschritt);
     fr.werte(&z.software_vorher.join("/"), &format!("{neu}{datei}"));
     match r {
         Ok(a) => {
@@ -236,7 +237,7 @@ fn ablauf(be: &Backend, plan: &FlashPlan, fz: &str, fr: &mut Freigabe, fortschri
 
 /// Die Schritte selbst, ohne Freigabe und Aufräumen. Ohne Freigabe im Thread sperrt das
 /// Sicherheitsnetz jede schreibende Anfrage.
-fn lauf_innen(uds: &Uds, be: &Backend, plan: &FlashPlan, fz: &str, z: &mut Zustand, fortschritt: &mut dyn FnMut(Schritt)) -> Result<Abschluss> {
+fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz: &str, z: &mut Zustand, fortschritt: &mut dyn FnMut(Schritt)) -> Result<Abschluss> {
     let start = Instant::now();
     plan.ausfuehrbar()?;
     let tx = plan.ziel.tx;
@@ -299,9 +300,10 @@ fn lauf_innen(uds: &Uds, be: &Backend, plan: &FlashPlan, fz: &str, z: &mut Zusta
         if ABBRUCH.load(Ordering::SeqCst) {
             bail!(tr!("Auf Wunsch abgebrochen (nach Block {n} von {m})", n = i, m = plan.bloecke.len()));
         }
-        // Akkuspannung zwischen den Blöcken, nur wenn der Adapter sie selbst misst (öffnet keine
-        // zweite Verbindung); ohne Messwert nichts tun.
-        if let Some(u) = be.adapter_spannung() {
+        // Akkuspannung zwischen den Blöcken, nur wenn der Adapter sie über die offene Verbindung
+        // selbst misst (ELM327 `ATRV` auf demselben Strom); ohne Messwert nichts tun. Nie
+        // `Backend::adapter_spannung`: das öffnete beim ELM327 eine zweite Verbindung.
+        if let Some(u) = tp.spannung() {
             spannung_pruefen(Some(u)).context(tr!("Abbruch zwischen den Blöcken"))?;
         }
         // Mehrere Blöcke im selben Löschbereich: nur einmal löschen, sonst verschwindet der vorige
@@ -582,7 +584,7 @@ mod tests {
         let mut z = Zustand::default();
         let tp = Backend::Demo.open(p.ziel.tx, p.ziel.rx).unwrap();
         let uds = Uds::new(&*tp).mit_tx(p.ziel.tx);
-        let r = lauf_innen(&uds, &Backend::Demo, &p, "TESTFZ", &mut z, &mut |_| {});
+        let r = lauf_innen(&uds, &*tp, &Backend::Demo, &p, "TESTFZ", &mut z, &mut |_| {});
         assert!(r.is_err());
         assert!(crate::rechte::ist_gesperrt(&r.unwrap_err()));
         let s = sim_flash::zustand();
@@ -653,13 +655,21 @@ mod tests {
         let _u = umgebung(true);
         let p = plan_mit(sa2(), vec![daten(0x400 + 5), daten(50)]);
         sim_flash::setze_neue_software("0002");
-        // vorab, vor Block 1 ok, vor Block 2 zu niedrig
-        crate::transport::test_adapter_spannung(&[13.2, 13.1, 11.8]);
+        // Vorab über das Backend (noch keine Verbindung offen). Ein zweiter Backend-Wert (9,0 V)
+        // würde den Lauf abbrechen, falls der Ablauf zwischen den Blöcken wieder das Backend
+        // fragte — das öffnet beim ELM327 eine zweite Verbindung und ist verboten.
+        crate::transport::test_adapter_spannung(&[13.2, 9.0]);
+        // Zwischen den Blöcken über die offene Verbindung: vor Block 1 ok, vor Block 2 zu niedrig
+        crate::transport::test_verbindung_spannung(&[13.1, 11.8]);
         let mut s = Vec::new();
         let r = flashen(&Backend::Demo, &p, None, |x| s.push(x));
+        let rest_backend = crate::transport::test_adapter_spannung_rest();
         crate::transport::test_adapter_spannung(&[]);
+        crate::transport::test_verbindung_spannung(&[]);
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.contains("zu niedrig"), "{e}");
+        assert!(e.contains("11.8") || e.contains("11,8"), "Wert von der offenen Verbindung: {e}");
+        assert_eq!(rest_backend, 1, "zwischen den Blöcken nie über das Backend (zweite Verbindung) gemessen");
         assert!(s.contains(&Schritt::Pruefen { block: 0 }) && !s.contains(&Schritt::Loeschen { block: 1 }), "{s:?}");
         assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_some());
         assert!(!s.contains(&Schritt::Neustart));

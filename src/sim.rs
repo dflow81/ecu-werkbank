@@ -1585,6 +1585,12 @@ impl DemoUds {
 }
 
 impl Transport for DemoUds {
+    /// Nur Tests: Messwerte aus [`crate::transport::test_verbindung_spannung`].
+    #[cfg(test)]
+    fn spannung(&self) -> Option<f64> {
+        crate::transport::test_verbindung_spannung_naechste()
+    }
+
     fn send(&self, data: &[u8]) -> Result<()> {
         if let Some(mut r) = uds_response(self.tx, data) {
             // Bootloader-Testgerät: nach „Antwort folgt“ (7F xx 78) kommen die weiteren

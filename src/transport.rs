@@ -28,6 +28,11 @@ pub trait Transport {
     fn send(&self, data: &[u8]) -> Result<()>;
     /// Nächste vollständige Antwort-Nutzlast empfangen.
     fn recv(&self) -> Result<Vec<u8>>;
+    /// Spannung, die der Adapter selbst misst (Volt), über **diese** offene Verbindung —
+    /// nie über eine zweite. `None`: der Adapter kann das nicht (Standard).
+    fn spannung(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// Verbindung mit Sicherheitsnetz: auch wer `send` direkt ruft, schreibt nur
@@ -44,6 +49,10 @@ impl Transport for Geprueft {
     }
     fn recv(&self) -> Result<Vec<u8>> {
         self.tp.recv()
+    }
+    // Adapter-Befehl (ELM327 `ATRV`), geht nicht auf den Bus
+    fn spannung(&self) -> Option<f64> {
+        self.tp.spannung()
     }
 }
 
@@ -109,6 +118,10 @@ impl Backend {
     /// Spannung, die der Adapter selbst misst (Volt); `None`, wenn er das nicht kann.
     /// ELM327: `ATRV`. Demo/SocketCAN/DoIP/J2534: `None` (J2534 `READ_VBATT` ist nicht angebunden);
     /// die Spannung kommt dann vom Steuergerät (OBD PID 0x42).
+    ///
+    /// Achtung: beim ELM327 öffnet das eine **eigene** Verbindung (mit `ATZ` und neuem Kopf).
+    /// Nur aufrufen, solange keine andere Verbindung zum Adapter offen ist — während einer
+    /// laufenden Sitzung [`Transport::spannung`] auf der offenen Verbindung nutzen.
     pub fn adapter_spannung(&self) -> Option<f64> {
         #[cfg(test)]
         if matches!(self, Backend::Demo) {
@@ -192,4 +205,31 @@ thread_local! {
 #[cfg(test)]
 pub fn test_adapter_spannung(werte: &[f64]) {
     TEST_SPANNUNG.with(|t| *t.borrow_mut() = werte.to_vec());
+}
+
+/// Nur Tests: wie viele der mit [`test_adapter_spannung`] gesetzten Werte noch übrig sind.
+#[cfg(test)]
+pub fn test_adapter_spannung_rest() -> usize {
+    TEST_SPANNUNG.with(|t| t.borrow().len())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nur Tests: Messwerte, die eine offene Demo-Verbindung ([`Transport::spannung`]) liefert.
+    static TEST_VERBINDUNG_SPANNUNG: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Nur Tests: Spannungen, die eine offene Demo-Verbindung nacheinander meldet (leer = keine).
+#[cfg(test)]
+pub fn test_verbindung_spannung(werte: &[f64]) {
+    TEST_VERBINDUNG_SPANNUNG.with(|t| *t.borrow_mut() = werte.to_vec());
+}
+
+/// Nur Tests: nächster Messwert der offenen Demo-Verbindung.
+#[cfg(test)]
+pub(crate) fn test_verbindung_spannung_naechste() -> Option<f64> {
+    TEST_VERBINDUNG_SPANNUNG.with(|t| {
+        let mut t = t.borrow_mut();
+        (!t.is_empty()).then(|| t.remove(0))
+    })
 }
