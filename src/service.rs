@@ -975,6 +975,8 @@ mod tests {
     fn lese_konto_setzt_in_der_simulation_zurueck() {
         use crate::rechte::{protokoll, sitzung::test_sitzung, Stufe};
         let _w = test_sitzung("Azubi", Stufe::Lesen);
+        // Rückstellung liest die Datenbank: nicht neben Tests laufen, die den Datenordner umstellen
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let p = protokoll::test_ordner();
         crate::sim::reset();
         let r = zuruecksetzen(&Backend::Demo, &demo_config(), None).unwrap();
