@@ -39,6 +39,16 @@ pub(super) fn fehlende_identitaet(plan: &FlashPlan) -> Vec<String> {
     v
 }
 
+/// Wofür die Befunde gelten: Verbindung (Beschreibung) und aktives Fahrzeug.
+pub(super) type Kontext = (String, Option<String>);
+
+/// Befunde gelten nur für die Verbindung und das Fahrzeug, mit denen sie entstanden sind.
+/// Wechselt eins davon, müssen sie neu erhoben werden (sonst gäbe die Vorprüfung in der
+/// Simulation den Start am echten Auto frei).
+pub(super) fn befunde_gueltig(entstanden: Option<&Kontext>, jetzt: &Kontext) -> bool {
+    entstanden == Some(jetzt)
+}
+
 fn schritt_text(s: &Schritt, bloecke: usize) -> String {
     let von = |b: &usize| format!("{}/{}", b + 1, bloecke.max(1));
     match s {
@@ -80,6 +90,8 @@ pub(super) struct FlashUi {
     fehler: String,
     sicherung: bool,
     befunde: Vec<Befund>,
+    /// Verbindung und Fahrzeug, für die `befunde` gelten
+    befunde_kontext: Option<Kontext>,
     bestaetigt: Vec<Punkt>,
     pin: String,
     job: Option<(Arbeit, mpsc::Receiver<FlashMsg>)>,
@@ -109,6 +121,7 @@ impl FlashUi {
             fehler: String::new(),
             sicherung: false,
             befunde: Vec::new(),
+            befunde_kontext: None,
             bestaetigt: Vec::new(),
             pin: String::new(),
             job: None,
@@ -208,8 +221,13 @@ impl App {
         }
     }
 
+    fn flash_kontext(&self) -> Kontext {
+        (self.backend().describe(), self.active_vehicle.clone())
+    }
+
     fn flash_pruefen(&mut self) {
         let Some(plan) = self.flash.plan().cloned() else { return };
+        self.flash.befunde_kontext = Some(self.flash_kontext());
         let (be, sicherung) = (self.backend(), self.flash.sicherung);
         let Some(sperre) = self.bus_belegen(tr!("Flashen: Vorprüfung")) else { return };
         let (tx, rx) = mpsc::channel();
@@ -289,6 +307,12 @@ impl App {
             return;
         }
         let laeuft = self.flash.job.is_some();
+        // Verbindung oder Fahrzeug gewechselt: alte Befunde gelten nicht mehr
+        if !laeuft && !self.flash.befunde.is_empty() && !befunde_gueltig(self.flash.befunde_kontext.as_ref(), &self.flash_kontext()) {
+            self.flash.befunde.clear();
+            self.flash.bestaetigt.clear();
+            self.flash.befunde_kontext = None;
+        }
         self.flash_stand_suchen();
         if let Some(st) = self.flash.stand.clone() {
             ui.group(|ui| {
@@ -533,6 +557,15 @@ mod tests {
         ecu_werkbank::rechte::anmelden(&meister);
         assert_eq!(tab_sperrgrund(false), None, "ab Stufe Flashen frei");
         assert_eq!(Aktion::Flashen.mindeststufe(), ecu_werkbank::rechte::Stufe::Flashen);
+    }
+
+    #[test]
+    fn befunde_nur_fuer_ihre_verbindung() {
+        let demo: Kontext = ("Demo".into(), Some("B-XY-1".into()));
+        assert!(befunde_gueltig(Some(&demo), &demo));
+        assert!(!befunde_gueltig(None, &demo), "ohne Vorprüfung nichts gültig");
+        assert!(!befunde_gueltig(Some(&demo), &("ELM327 seriell".into(), Some("B-XY-1".into()))), "andere Verbindung");
+        assert!(!befunde_gueltig(Some(&demo), &("Demo".into(), Some("B-AB-2".into()))), "anderes Fahrzeug");
     }
 
     #[test]

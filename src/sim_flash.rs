@@ -341,6 +341,8 @@ impl Sim {
                     neg(sid, 0x31)
                 }
             }
+            // Im Bootloader fehlt die Anwendung: keine Kennung (Teilenummer/Hardware/Software)
+            0x22 if self.im_bootloader => neg(sid, 0x31),
             0x22 => {
                 let did = req.get(1..3).map(|b| u16::from_be_bytes([b[0], b[1]]));
                 let wert: Vec<u8> = match did {
@@ -550,5 +552,20 @@ mod tests {
         assert_eq!(zustand().speicher_crc, crate::zip::crc32(&[1, 2, 3, 4]));
         // ungelöschten Bereich beschreiben: abgelehnt
         assert_eq!(antwort(&[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 0, 4]), vec![0x7F, 0x34, 0x70]);
+    }
+
+    #[test]
+    fn im_bootloader_keine_identitaet() {
+        frisch();
+        assert_eq!(antwort(&[0x22, 0xF1, 0x87])[0], 0x62);
+        setze_fehler(Fehler::parse("abbruch:1").unwrap());
+        entsperren();
+        assert_eq!(antwort(&[0x34, 0x00, 0x44])[0], 0x74);
+        assert_eq!(antwort(&[0x36, 0x01, 1, 2]), vec![0x76, 0x01]);
+        assert!(antwort(&[0x3E, 0x00]).is_empty(), "einmal keine Antwort (Neustart in den Bootloader)");
+        assert!(zustand().im_bootloader);
+        for did in [[0xF1, 0x87], [0xF1, 0x91], [0xF1, 0x89]] {
+            assert_eq!(antwort(&[0x22, did[0], did[1]])[0], 0x7F, "Bootloader: keine Anwendungs-Kennung {did:02X?}");
+        }
     }
 }

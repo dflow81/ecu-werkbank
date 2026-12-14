@@ -251,6 +251,13 @@ fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz:
     fortschritt(Schritt::Sitzung);
     match uds.diagnostic_session(uds::SESSION_EXTENDED) {
         Ok(_) => {
+            // Identität unmittelbar vor allem Schreibenden selbst prüfen — die Vorprüfung kann
+            // veraltet sein (andere Verbindung, anderes Fahrzeug). Fehlende Angaben im Plan hat
+            // die Vorprüfung bestätigen lassen; ein Widerspruch bricht hier ab, nichts gesendet.
+            let id = vorpruefung::identitaet(uds, plan);
+            if !id.ok && !id.uebergehbar {
+                bail!(tr!("Steuergerät passt nicht zum Plan — nichts geschrieben: {a}", a = id.text));
+            }
             z.software_vorher = lesen(uds, 0xF189).into_iter().collect();
             if let Some(id) = plan.routinen.vorbedingungen {
                 let r = mit_schritt(uds.routine_control(uds::ROUTINE_START, id, &[]), tr!("Vorbedingungen"))?;
@@ -731,6 +738,55 @@ mod tests {
         let (r, schritte) = lauf(&p);
         assert!(format!("{:#}", r.unwrap_err()).contains("Prüfsumme"));
         assert!(!schritte.contains(&Schritt::Neustart));
+    }
+
+    /// Der Ablauf prüft die Identität selbst — auch wenn die Vorprüfung übersprungen oder
+    /// veraltet ist (anderes Gerät, andere Verbindung): kein Byte an ein falsches Gerät.
+    #[test]
+    fn falsches_geraet_ohne_vorpruefung_kein_byte() {
+        let _u = umgebung(true);
+        let mut p = plan();
+        p.ziel.teilenummer = Some("1K0000000X".into());
+        sim_vorbereiten(&p);
+        let (r, schritte) = lauf(&p);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("Teilenummer"), "{e}");
+        let z = sim_flash::zustand();
+        assert_eq!((z.bloecke_empfangen, z.entsperrt), (0, false));
+        assert_ne!(z.sitzung, 2, "nie in die Programmiersitzung");
+        assert!(!schritte.contains(&Schritt::Freischalten), "{schritte:?}");
+        assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_none(), "nichts gelöscht");
+        // falscher Softwarestand genauso
+        let mut q = plan();
+        q.ziel.software_vorher = vec!["0099".into()];
+        assert!(format!("{:#}", lauf(&q).0.unwrap_err()).contains("Software"));
+        assert_eq!(sim_flash::zustand().bloecke_empfangen, 0);
+    }
+
+    /// Wiederaufnahme am Bootloader: die Identität ist dort nicht lesbar. Die Vorprüfung meldet
+    /// das als bestätigbaren Befund (statt „antwortet nicht“), danach läuft der Plan durch.
+    #[test]
+    fn wiederaufnahme_besteht_vorpruefung() {
+        let _u = umgebung(true);
+        let p = plan();
+        sim_vorbereiten(&p);
+        sim_flash::setze_fehler(Fehler::parse("abbruch:1").unwrap());
+        assert!(lauf(&p).0.is_err());
+        let stand = wiederaufnahme_stand("TESTFZ", sim_flash::TX).expect("Stand");
+        assert!(sim_flash::zustand().im_bootloader);
+        let mut befunde = vorpruefung::pruefen(&Backend::Demo, &stand, true);
+        let sg = befunde.iter().find(|b| b.punkt == vorpruefung::Punkt::Steuergeraet).unwrap().clone();
+        assert!(!sg.ok && sg.uebergehbar, "{sg:?}");
+        assert!(sg.text.contains("Wiederaufnahme"), "{sg:?}");
+        // bestätigt (wie in Oberfläche/Kommandozeile): bereit
+        for b in befunde.iter_mut().filter(|b| b.uebergehbar) {
+            b.ok = true;
+        }
+        assert!(vorpruefung::bereit(&befunde), "{befunde:?}");
+        let (r, schritte) = lauf(&stand);
+        r.unwrap();
+        assert!(schritte.contains(&Schritt::Wiederaufnahme));
+        assert_eq!(sim_flash::zustand().software, "0002");
     }
 
     #[test]

@@ -50,19 +50,39 @@ fn lesen(uds: &Uds, did: u16) -> Option<String> {
     Some(String::from_utf8_lossy(&d).trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
 }
 
+/// Identität (Teilenummer F187, Hardware F191, Software F189) über eine offene Verbindung
+/// lesen und mit dem Plan vergleichen. Auch der Ablauf selbst nutzt das, unmittelbar vor der
+/// Programmiersitzung — so hängt „kein Byte an ein falsches Gerät“ nicht an der Oberfläche.
+pub fn identitaet(uds: &Uds, plan: &FlashPlan) -> Befund {
+    identitaet_vergleichen(plan, lesen(uds, 0xF187), lesen(uds, 0xF191), lesen(uds, 0xF189))
+}
+
 fn steuergeraet(be: &Backend, plan: &FlashPlan) -> Befund {
     let z = &plan.ziel;
     if z.tx == 0 || z.rx == 0 {
         return befund(Punkt::Steuergeraet, false, tr!("Kein Steuergerät festgelegt (Anfrage-/Antwort-ID fehlen)."), false);
+    }
+    // Abgebrochener Lauf mit genau diesem Plan: das Gerät steckt im Bootloader, die Anwendung
+    // (und mit ihr die Kennung) fehlt. Die Identitätsprüfung entfällt — ausdrücklich bestätigen.
+    let fz = rechte::sitzung::fahrzeug().unwrap_or_default();
+    if super::ablauf::wiederaufnahme_stand(&fz, z.tx).is_some_and(|p| p == *plan) {
+        return befund(
+            Punkt::Steuergeraet,
+            false,
+            tr!("Wiederaufnahme: das Steuergerät steckt nach einem Abbruch im Bootloader — die Identitätsprüfung entfällt (der Plan ist derselbe wie beim Abbruch)."),
+            true,
+        );
     }
     let tp = match be.open(z.tx, z.rx) {
         Ok(t) => t,
         Err(e) => return befund(Punkt::Steuergeraet, false, tr!("Steuergerät nicht erreichbar: {e}", e = e), false),
     };
     let uds = Uds::new(&*tp).mit_tx(z.tx);
-    let teil = lesen(&uds, 0xF187);
-    let hw = lesen(&uds, 0xF191);
-    let sw = lesen(&uds, 0xF189);
+    identitaet(&uds, plan)
+}
+
+fn identitaet_vergleichen(plan: &FlashPlan, teil: Option<String>, hw: Option<String>, sw: Option<String>) -> Befund {
+    let z = &plan.ziel;
     if teil.is_none() && hw.is_none() && sw.is_none() {
         return befund(Punkt::Steuergeraet, false, tr!("Steuergerät antwortet nicht."), false);
     }
