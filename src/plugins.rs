@@ -45,6 +45,7 @@
 //! ```
 
 use crate::labels::LabelDb;
+use crate::pruefsumme;
 use crate::tr;
 use crate::transport::Backend;
 use anyhow::{bail, Context, Result};
@@ -136,6 +137,86 @@ pub struct Importer {
     pub skript: String,
 }
 
+/// Roh-Algorithmus aus der TOML-Tabelle `[pruefsumme.algorithmus]`: ein
+/// getaggtes „enum“ über `typ` (crc16/crc32/additiv/xor), die übrigen Felder
+/// sind je nach Typ nötig oder überflüssig — das prüft erst die Umwandlung
+/// in [`pruefsumme::Algorithmus`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlgorithmusRoh {
+    typ: String,
+    #[serde(default)]
+    poly: Option<u32>,
+    #[serde(default)]
+    init: Option<u32>,
+    #[serde(default)]
+    refin: Option<bool>,
+    #[serde(default)]
+    refout: Option<bool>,
+    #[serde(default)]
+    xorout: Option<u32>,
+    #[serde(default)]
+    breite: Option<u8>,
+}
+
+/// Roh-Profil aus `[[pruefsumme]]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PruefsummeRoh {
+    #[serde(default)]
+    name: String,
+    bereiche: Vec<(u32, u32)>,
+    algorithmus: AlgorithmusRoh,
+    summe_bei: u32,
+    breite: u8,
+    big_endian: bool,
+}
+
+/// Pflichtfeld für einen Algorithmus-Typ: fehlt es, ein verständlicher Fehler.
+fn pruefsumme_pflichtfeld<T>(wert: Option<T>, profil_name: &str, typ: &str, feld: &str) -> Result<T> {
+    wert.ok_or_else(|| anyhow::anyhow!(tr!("Prüfsumme „{a}“: Typ „{b}“ braucht das Feld „{c}“", a = profil_name, b = typ, c = feld)))
+}
+
+/// `u32`-Rohwert auf `u16` einschränken (für die 16-Bit-CRC-Felder).
+fn pruefsumme_u16(wert: u32, profil_name: &str, feld: &str) -> Result<u16> {
+    u16::try_from(wert).map_err(|_| anyhow::anyhow!(tr!("Prüfsumme „{a}“: „{b}“ passt nicht in 16 Bit", a = profil_name, b = feld)))
+}
+
+/// Roh-Algorithmus in den geprüften [`pruefsumme::Algorithmus`] umwandeln.
+/// Unbekannter `typ` → Fehler, der den geschriebenen Namen wörtlich nennt.
+fn pruefsumme_algorithmus(r: AlgorithmusRoh, profil_name: &str) -> Result<pruefsumme::Algorithmus> {
+    match r.typ.as_str() {
+        "crc16" => Ok(pruefsumme::Algorithmus::Crc16 {
+            poly: pruefsumme_u16(pruefsumme_pflichtfeld(r.poly, profil_name, "crc16", "poly")?, profil_name, "poly")?,
+            init: pruefsumme_u16(pruefsumme_pflichtfeld(r.init, profil_name, "crc16", "init")?, profil_name, "init")?,
+            refin: pruefsumme_pflichtfeld(r.refin, profil_name, "crc16", "refin")?,
+            refout: pruefsumme_pflichtfeld(r.refout, profil_name, "crc16", "refout")?,
+            xorout: pruefsumme_u16(pruefsumme_pflichtfeld(r.xorout, profil_name, "crc16", "xorout")?, profil_name, "xorout")?,
+        }),
+        "crc32" => Ok(pruefsumme::Algorithmus::Crc32 {
+            poly: pruefsumme_pflichtfeld(r.poly, profil_name, "crc32", "poly")?,
+            init: pruefsumme_pflichtfeld(r.init, profil_name, "crc32", "init")?,
+            refin: pruefsumme_pflichtfeld(r.refin, profil_name, "crc32", "refin")?,
+            refout: pruefsumme_pflichtfeld(r.refout, profil_name, "crc32", "refout")?,
+            xorout: pruefsumme_pflichtfeld(r.xorout, profil_name, "crc32", "xorout")?,
+        }),
+        "additiv" => Ok(pruefsumme::Algorithmus::Additiv {
+            breite: pruefsumme_pflichtfeld(r.breite, profil_name, "additiv", "breite")?,
+        }),
+        "xor" => Ok(pruefsumme::Algorithmus::Xor),
+        other => bail!(tr!("Prüfsumme „{a}“: unbekannter Algorithmus-Typ „{b}“", a = profil_name, b = other)),
+    }
+}
+
+/// Roh-Profil in den geprüften [`pruefsumme::Profil`] umwandeln.
+fn pruefsumme_profil(r: PruefsummeRoh) -> Result<pruefsumme::Profil> {
+    if r.name.trim().is_empty() {
+        bail!(tr!("Prüfsumme ohne Namen"));
+    }
+    let algorithmus = pruefsumme_algorithmus(r.algorithmus, &r.name)?;
+    Ok(pruefsumme::Profil { name: r.name, bereiche: r.bereiche, algorithmus, summe_bei: r.summe_bei, breite: r.breite, big_endian: r.big_endian })
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Datei {
@@ -146,6 +227,10 @@ struct Datei {
     decoder: Vec<DecoderRoh>,
     #[serde(default)]
     importer: Vec<Importer>,
+    /// Prüfsummen-Profile: reine Daten (Bereiche + Algorithmus), kein
+    /// Fahrzeugzugriff — siehe `src/pruefsumme.rs`.
+    #[serde(default)]
+    pruefsumme: Vec<PruefsummeRoh>,
     /// Nur, um eine verständliche Ablehnung zu geben
     #[serde(default)]
     codierer: Option<toml::Value>,
@@ -161,6 +246,7 @@ pub struct Plugin {
     pub funktionen: Vec<Funktion>,
     pub decoder: Vec<Decoder>,
     pub importer: Vec<Importer>,
+    pub pruefsummen: Vec<pruefsumme::Profil>,
 }
 
 /// Ordner, in dem die Plugins liegen.
@@ -233,7 +319,11 @@ impl Plugin {
                 bail!(tr!("Importer „{a}“: .{b} liest das Programm selbst — bitte eine eigene Endung wählen", a = i.name, b = e));
             }
         }
-        Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder, importer })
+        let mut pruefsummen = Vec::new();
+        for r in d.pruefsumme {
+            pruefsummen.push(pruefsumme_profil(r)?);
+        }
+        Ok(Self { ordner: ordner.to_path_buf(), kopf: d.plugin, funktionen: d.funktion, decoder, importer, pruefsummen })
     }
 
     /// Datenpakete des Plugins — jedes Ziel wird erneut geprüft (die Dateien
@@ -626,6 +716,74 @@ fn umwandeln(text) {
             assert!(e.contains(grund), "{skript}: {e}");
             let _ = std::fs::remove_dir_all(basis);
         }
+    }
+
+    #[test]
+    fn plugin_mit_pruefsumme_profil_laedt() {
+        let (basis, o) = ordner_mit(
+            "pruef",
+            r#"[plugin]
+name = "Pruef"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 100], [200, 300]]
+summe_bei = 300
+breite = 16
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "crc16"
+poly = 0x1021
+init = 0xFFFF
+refin = false
+refout = false
+xorout = 0x0000
+"#,
+            &[],
+        );
+        let p = Plugin::laden(&o).unwrap();
+        assert_eq!(p.pruefsummen.len(), 1);
+        let profil = &p.pruefsummen[0];
+        assert_eq!(profil.name, "beispiel");
+        assert_eq!(profil.bereiche, vec![(0, 100), (200, 300)]);
+        assert_eq!(profil.summe_bei, 300);
+        assert_eq!(profil.breite, 16);
+        assert!(profil.big_endian);
+        match profil.algorithmus {
+            crate::pruefsumme::Algorithmus::Crc16 { poly, init, refin, refout, xorout } => {
+                assert_eq!(poly, 0x1021);
+                assert_eq!(init, 0xFFFF);
+                assert!(!refin);
+                assert!(!refout);
+                assert_eq!(xorout, 0x0000);
+            }
+            _ => panic!("falscher Algorithmus: {:?}", profil.algorithmus),
+        }
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn unbekannter_algorithmus_name_wird_beim_laden_abgelehnt() {
+        let (basis, o) = ordner_mit(
+            "pruefunbekannt",
+            r#"[plugin]
+name = "PruefUnbekannt"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 100]]
+summe_bei = 100
+breite = 16
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "irgendwas-unbekanntes"
+"#,
+            &[],
+        );
+        let e = Plugin::laden(&o).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains("irgendwas-unbekanntes"), "{text}");
+        let _ = std::fs::remove_dir_all(basis);
     }
 
     #[test]
