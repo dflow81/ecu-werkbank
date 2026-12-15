@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 pub mod anzeigenamen;
+pub mod asam_katalog;
 pub mod datenabdeckung;
 pub mod labelwahl;
 pub mod protokoll;
