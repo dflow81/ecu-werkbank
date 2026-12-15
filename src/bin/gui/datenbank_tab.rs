@@ -109,8 +109,13 @@ pub(super) struct DatenbankSeite {
     teil_motor: String,
     /// Labelzuordnung zur nachgeschlagenen Teilenummer und Adresse
     teil_zuordnung: Option<db::labelwahl::Labelzuordnung>,
-    /// Textkatalog-Zuordnung (ASAM) je Referenz zur nachgeschlagenen Teilenummer und Adresse
-    teil_asam: Vec<(db::diagnosedaten::AsamZuordnung, db::asam_katalog::AsamZuordnungsErgebnis)>,
+    /// Textkatalog-Zuordnung (ASAM) je Referenz — Teilenummer und Adresse, wie sie
+    /// beim letzten Nachschlagen tatsächlich verwendet wurden (Review-Fund: NICHT
+    /// aus `teil_suche`/`teil_adresse` live ableiten, die können der Nutzer schon
+    /// weitergeändert haben, bevor er „Bestätigen“ klickt — siehe Vorbild
+    /// `Labelzuordnung`, die ebenfalls `z.teil`/`z.adressen` statt der Live-Felder
+    /// verwendet). `None`, solange nicht mit Adresse nachgeschlagen wurde.
+    teil_asam: Option<(String, u16, Vec<(db::diagnosedaten::AsamZuordnung, db::asam_katalog::AsamZuordnungsErgebnis)>)>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
     katalog_suche: String,
@@ -146,7 +151,7 @@ impl Default for DatenbankSeite {
             teil_ergebnis: Vec::new(),
             teil_motor: String::new(),
             teil_zuordnung: None,
-            teil_asam: Vec::new(),
+            teil_asam: None,
             fehler_suche: String::new(),
             fehler_ergebnis: Vec::new(),
             katalog_suche: String::new(),
@@ -823,7 +828,7 @@ impl App {
         let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
         let motor = Some(self.dbs.teil_motor.trim().to_ascii_uppercase()).filter(|m| !m.is_empty());
         self.dbs.teil_zuordnung = None;
-        self.dbs.teil_asam = Vec::new();
+        self.dbs.teil_asam = None;
         self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
             (true, _) => {
                 let mut z = mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]);
@@ -832,7 +837,10 @@ impl App {
             }
             (false, Ok(a)) => {
                 self.dbs.teil_zuordnung = mit_db(|d| d.rohlabel_zuordnung(&t, &[a], motor.as_deref())).ok();
-                self.dbs.teil_asam = mit_db(|d| asam_katalog_liste(d, &t, a)).unwrap_or_default();
+                // Teilenummer und Adresse zusammen mit dem Nachschlage-Ergebnis
+                // gespeichert (Review-Fund, siehe Doc-Kommentar am Feld) — erst ein
+                // erneutes Nachschlagen darf diesen Stand wieder ändern.
+                self.dbs.teil_asam = Some((t.clone(), a, mit_db(|d| asam_katalog_liste(d, &t, a)).unwrap_or_default()));
                 mit_db(|d| d.teileansicht(&t, Some(a))).unwrap_or_else(|e| vec![format!("{e:#}")])
             }
             (false, Err(_)) => vec![tr!("Adresse hexadezimal angeben, z. B. 17.")],
@@ -885,20 +893,49 @@ impl App {
         }
     }
 
+    /// Von den ASAM-Knöpfen „Bestätigen“ aufgerufen (Mehrdeutigkeit) — NIE mit
+    /// den Live-Eingabefeldern, sondern mit der beim letzten Nachschlagen
+    /// gespeicherten Teilenummer/Adresse (`self.dbs.teil_asam`, siehe deren
+    /// Doc-Kommentar). Review-Fund: ändert der Nutzer die Felder zwischen
+    /// Nachschlagen und Klick, muss die Bestätigung trotzdem für das
+    /// nachgeschlagene Gerät gelten, nicht für die neuen (ungesehenen) Werte.
+    /// `true`, wenn ausgeführt (dann ist ein erneutes Nachschlagen nötig).
+    fn asam_knopf_bestaetigen(&mut self, dateiname: &str, kandidat: &db::asam_katalog::AsamKandidat) -> bool {
+        let Some((teil, adresse, _)) = self.dbs.teil_asam.clone() else { return false };
+        self.status = match mit_db(|d| d.asam_katalog_bestaetigen(&teil, adresse, dateiname, kandidat)) {
+            Ok(()) => tr!("Datensatz {a} bestätigt.", a = &kandidat.datensatz_id),
+            Err(e) => format!("{e:#}"),
+        };
+        true
+    }
+
+    /// Wie [`Self::asam_knopf_bestaetigen`], für den Knopf „Bestätigung aufheben“.
+    fn asam_knopf_aufheben(&mut self, dateiname: &str) -> bool {
+        let Some((teil, adresse, _)) = self.dbs.teil_asam.clone() else { return false };
+        self.status = match mit_db(|d| d.asam_katalog_bestaetigung_aufheben(&teil, adresse, dateiname)) {
+            Ok(_) => tr!("Bestätigung aufgehoben."),
+            Err(e) => format!("{e:#}"),
+        };
+        true
+    }
+
     /// Textkatalog-Zuordnung (ASAM) je Diagnosereferenz: eindeutigen Treffer
     /// anzeigen (mit Hinweis bei geänderter/entfernter Quelle und Knopf zum
     /// Aufheben einer Bestätigung), bei Mehrdeutigkeit die Kandidaten mit
     /// Bestätigen-Knopf — wie die Labelzuordnung oben, nur für den Textkatalog.
     fn ui_asam_katalog(&mut self, ui: &mut egui::Ui) {
-        if self.dbs.teil_asam.is_empty() {
+        // Teilenummer und Adresse kommen aus dem gespeicherten Nachschlage-Ergebnis,
+        // NICHT aus den Live-Eingabefeldern (`teil_suche`/`teil_adresse`) — Review-Fund,
+        // siehe Doc-Kommentar am Feld `teil_asam`: ändert der Nutzer die Felder nach
+        // dem Nachschlagen, aber vor „Bestätigen“, darf das nicht die Bestätigung für
+        // die neuen (ungesehenen) Feldwerte speichern.
+        let Some((teil, adresse, liste)) = self.dbs.teil_asam.clone() else { return };
+        if liste.is_empty() {
             return;
         }
-        let teil = self.dbs.teil_suche.clone();
-        let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
-        let Ok(adresse) = u16::from_str_radix(&a, 16) else { return };
         let mut neu = false;
-        egui::CollapsingHeader::new(tr!("Textkatalog-Zuordnung (ASAM, an Adresse {a})", a = format!("{adresse:02X}"))).id_source("asam_katalog").default_open(true).show(ui, |ui| {
-            for (z, erg) in self.dbs.teil_asam.clone() {
+        egui::CollapsingHeader::new(tr!("Textkatalog-Zuordnung (ASAM, {t} an Adresse {a})", t = &teil, a = format!("{adresse:02X}"))).id_source("asam_katalog").default_open(true).show(ui, |ui| {
+            for (z, erg) in liste {
                 let dateiname = db::asam_katalog::dateiname(&z).to_string();
                 ui.label(format!("{} {} · {}", z.name, z.version, z.rod));
                 match &erg.ergebnis {
@@ -912,29 +949,25 @@ impl App {
                         if erg.bestaetigung == Some(db::asam_katalog::AsamPruefstand::Fehlt) {
                             ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {}", tr!("Katalogeintrag seit Bestätigung entfernt")));
                             if ui.small_button(tr!("Bestätigung aufheben")).clicked() {
-                                self.status = match mit_db(|d| d.asam_katalog_bestaetigung_aufheben(&teil, adresse, &dateiname)) {
-                                    Ok(_) => tr!("Bestätigung aufgehoben."),
-                                    Err(e) => format!("{e:#}"),
-                                };
-                                neu = true;
+                                neu |= self.asam_knopf_aufheben(&dateiname);
                             }
                         } else {
                             ui.weak(tr!("Kein passender Eintrag im Textkatalog."));
                         }
                     }
-                    db::asam_katalog::AsamErgebnis::Eindeutig(k) => {
-                        let hinweis = match erg.bestaetigung {
-                            Some(db::asam_katalog::AsamPruefstand::Geaendert) => format!(" ⚠ {}", tr!("Katalog seit Bestätigung geändert")),
-                            // Fehlt: unerreichbar bei Eindeutig (siehe Hinweis oben bei `Keine`)
-                            _ => String::new(),
-                        };
-                        ui.add(egui::Label::new(egui::RichText::new(tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis)).monospace()).wrap());
+                    db::asam_katalog::AsamErgebnis::Eindeutig(_) => {
+                        // Zentrale Textfunktion (statt eigener Formatierung hier) — zeigt
+                        // neben Quelle/Sammlung/Datensatz-ID auch die lesbaren/offenen
+                        // Abschnitte (Review-Fund) und bleibt so mit Teileansicht/
+                        // Software-Info in Sync.
+                        let text = db::asam_katalog::zusatztext(&erg).unwrap_or_default();
+                        let mut r = egui::RichText::new(text).monospace();
+                        if erg.bestaetigung == Some(db::asam_katalog::AsamPruefstand::Geaendert) {
+                            r = r.color(stufe_color(Stufe::Hinweis));
+                        }
+                        ui.add(egui::Label::new(r).wrap());
                         if erg.bestaetigung.is_some() && ui.small_button(tr!("Bestätigung aufheben")).clicked() {
-                            self.status = match mit_db(|d| d.asam_katalog_bestaetigung_aufheben(&teil, adresse, &dateiname)) {
-                                Ok(_) => tr!("Bestätigung aufgehoben."),
-                                Err(e) => format!("{e:#}"),
-                            };
-                            neu = true;
+                            neu |= self.asam_knopf_aufheben(&dateiname);
                         }
                     }
                     db::asam_katalog::AsamErgebnis::Mehrdeutig(liste) => {
@@ -944,13 +977,12 @@ impl App {
                                 ui.label(&k.quelle);
                                 ui.label(&k.quelle_version);
                                 ui.label(&k.sammlung);
-                                ui.label(&k.datensatz_id);
+                                // ASAM-Kennung mit anzeigen (Review-Fund): bei leerem `name` am
+                                // Gerät ist sie oft das einzige Unterscheidungsmerkmal.
+                                ui.label(&k.asam_kennung);
+                                ui.label(format!("{}{}", k.datensatz_id, db::asam_katalog::abschnitte_text(k)));
                                 if ui.small_button(tr!("Bestätigen")).on_hover_text(tr!("Diesen Datensatz ausdrücklich für Teilenummer, Adresse und Datei verwenden. Wird der Katalog geändert oder entfernt, wird die Wahl erneut geprüft.")).clicked() {
-                                    self.status = match mit_db(|d| d.asam_katalog_bestaetigen(&teil, adresse, &dateiname, k)) {
-                                        Ok(()) => tr!("Datensatz {a} bestätigt.", a = &k.datensatz_id),
-                                        Err(e) => format!("{e:#}"),
-                                    };
-                                    neu = true;
+                                    neu |= self.asam_knopf_bestaetigen(&dateiname, k);
                                 }
                                 ui.end_row();
                             }
@@ -1638,19 +1670,23 @@ mod tests {
         app.dbs.teil_suche = "1K0907530AA".into();
         app.dbs.teil_adresse = "01".into();
         app.teil_nachschlagen();
-        assert_eq!(app.dbs.teil_asam.len(), 1);
-        let kandidaten = match &app.dbs.teil_asam[0].1.ergebnis {
+        assert_eq!(app.dbs.teil_asam.as_ref().unwrap().2.len(), 1);
+        let kandidaten = match &app.dbs.teil_asam.as_ref().unwrap().2[0].1.ergebnis {
             AsamErgebnis::Mehrdeutig(k) => k.clone(),
             other => panic!("erwartet Mehrdeutig, war {other:?}"),
         };
         assert_eq!(kandidaten.len(), 2);
+        // Review-Fund: jeder Kandidat trägt seine ASAM-Kennung — in der
+        // Kandidatenliste angezeigt (wichtigstes Unterscheidungsmerkmal bei leerem
+        // Gerätenamen).
+        assert!(kandidaten.iter().all(|k| k.asam_kennung == "DEMO_Motor"), "{kandidaten:?}");
         let ctx = egui::Context::default();
         bild(&mut app, &ctx);
 
         // Bestätigen (wie der Knopf)
         mit_db(|d| d.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &kandidaten[0])).unwrap();
         app.teil_nachschlagen();
-        let (_, erg) = &app.dbs.teil_asam[0];
+        let (_, erg) = &app.dbs.teil_asam.as_ref().unwrap().2[0];
         assert!(matches!(erg.ergebnis, AsamErgebnis::Eindeutig(_)), "{erg:?}");
         assert_eq!(erg.bestaetigung, Some(AsamPruefstand::Gueltig));
         assert!(app.dbs.teil_ergebnis.iter().any(|l| l.contains(&kandidaten[0].quelle)), "Teileansicht nutzt die Bestätigung: {:?}", app.dbs.teil_ergebnis);
@@ -1659,7 +1695,7 @@ mod tests {
         // Aufheben
         assert!(mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap());
         app.teil_nachschlagen();
-        assert!(matches!(app.dbs.teil_asam[0].1.ergebnis, AsamErgebnis::Mehrdeutig(_)));
+        assert!(matches!(app.dbs.teil_asam.as_ref().unwrap().2[0].1.ergebnis, AsamErgebnis::Mehrdeutig(_)));
 
         // Review-Fund: Bestätigung erneut setzen, dann die zugrunde liegende Quelle
         // komplett entfernen (-> ergebnis Keine) — der Fehlt-Hinweis muss trotzdem
@@ -1674,11 +1710,74 @@ mod tests {
             mit_db(|d| d.quelle_entfernen(quelle_id).map(|_| ())).unwrap();
         }
         app.teil_nachschlagen();
-        let (_, erg) = &app.dbs.teil_asam[0];
+        let (_, erg) = &app.dbs.teil_asam.as_ref().unwrap().2[0];
         assert_eq!(erg.ergebnis, AsamErgebnis::Keine, "{erg:?}");
         assert_eq!(erg.bestaetigung, Some(AsamPruefstand::Fehlt));
         bild(&mut app, &ctx);
         assert!(mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap());
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Review-Fund (Finding 1): Bestätigen muss die beim Nachschlagen gespeicherte
+    /// Teilenummer/Adresse verwenden, NICHT die Live-Eingabefelder — ändert der
+    /// Nutzer die Felder nach dem Nachschlagen, aber vor dem Klick auf
+    /// „Bestätigen“, darf die Bestätigung nicht für die neuen (ungesehenen)
+    /// Feldwerte landen. Anders als `asam_katalog_bestaetigen_in_der_oberflaeche`
+    /// ruft dieser Test die Methode auf, die der Knopf tatsächlich aufruft
+    /// (`asam_knopf_bestaetigen`), statt die Datenbank direkt anzusprechen.
+    #[test]
+    fn asam_katalog_bestaetigt_das_nachgeschlagene_geraet_nicht_die_geaenderten_live_felder() {
+        use ecu_werkbank::db::asam_katalog::AsamErgebnis;
+        use ecu_werkbank::db::paket::Datenpaket;
+        use ecu_werkbank::db::textkatalog::Textkatalog;
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-asam-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let p = Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 1\nname = \"Motor\"\nteilenummer = \"1K0907530AA\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"40.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        mit_db(|d| d.paket_importieren(&p, ecu_werkbank::db::QuellArt::User).map(|_| ())).unwrap();
+        let eintrag = |quelle: &str, sammlung: &str, id: &str| {
+            let k = Textkatalog::aus_text(&format!(
+                "[quelle]\nname = \"{quelle}\"\nversion = \"1\"\n\n[rod_textkatalog]\n\"ASAM/{sammlung}/DEMO_Motor.rod\" = \"DEMO_Motor.rod · {sammlung} · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID {id}\"\n"
+            ))
+            .unwrap();
+            mit_db(|d| d.textkatalog_importieren(&k).map(|_| ())).unwrap();
+        };
+        eintrag("Installer-Stand", "30.0.0", "123456");
+        eintrag("Lokale Prüfung", "Installation", "999999");
+
+        let mut app = App::new();
+        app.dbs.teil_suche = "1K0907530AA".into();
+        app.dbs.teil_adresse = "01".into();
+        app.teil_nachschlagen();
+        let kandidaten = match &app.dbs.teil_asam.as_ref().unwrap().2[0].1.ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => k.clone(),
+            other => panic!("erwartet Mehrdeutig, war {other:?}"),
+        };
+
+        // Eingabefelder auf ein anderes (nie nachgeschlagenes) Gerät ändern, OHNE
+        // erneut nachzuschlagen — wie wenn der Nutzer nach dem Nachschlagen
+        // weitertippt, bevor er auf „Bestätigen“ klickt.
+        app.dbs.teil_suche = "9Z9937081AC".into();
+        app.dbs.teil_adresse = "09".into();
+
+        // „Bestätigen“ — genau die Methode, die der Knopf aufruft.
+        assert!(app.asam_knopf_bestaetigen("DEMO_Motor.rod", &kandidaten[0]));
+
+        assert!(
+            mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap(),
+            "Bestätigung muss für das nachgeschlagene Gerät (1K0907530AA/01) gespeichert sein"
+        );
+        assert!(
+            !mit_db(|d| d.asam_katalog_bestaetigung_aufheben("9Z9937081AC", 0x09, "DEMO_Motor.rod")).unwrap(),
+            "darf NICHT für die geänderten, nie nachgeschlagenen Live-Feldwerte gespeichert sein"
+        );
 
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);

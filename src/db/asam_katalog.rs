@@ -340,9 +340,30 @@ pub fn zusatztext(e: &AsamZuordnungsErgebnis) -> Option<String> {
                 // Fehlt: unerreichbar bei Eindeutig (siehe Doc-Kommentar oben)
                 _ => String::new(),
             };
-            Some(crate::tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis))
+            Some(crate::tr!("→ {q} · {s} · Datensatz {d}{h}{a}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis, a = abschnitte_text(k)))
         }
         AsamErgebnis::Mehrdeutig(liste) => Some(crate::tr!("→ {n} Kandidaten im Textkatalog", n = liste.len())),
+    }
+}
+
+/// Lesbare/offene Abschnitte eines Kandidaten als Anzeigetext, z. B. „ · lesbar
+/// CMP, MWB · offen MWB“ — nur die nicht-leeren Teile, leer, wenn beide leer
+/// sind (manche Katalogeinträge melden keine Abschnitte). Auch für die
+/// GUI-Kandidatenliste bei Mehrdeutigkeit (siehe `datenbank_tab.rs`), daher
+/// `pub` (wie [`zusatztext`]) statt nur `pub(crate)` — GUI/CLI sind eigene
+/// Binärziele, kein Teil der Bibliothekscrate.
+pub fn abschnitte_text(k: &AsamKandidat) -> String {
+    let mut teile = Vec::new();
+    if !k.vorhanden.is_empty() {
+        teile.push(crate::tr!("lesbar {a}", a = k.vorhanden.join(", ")));
+    }
+    if !k.offen.is_empty() {
+        teile.push(crate::tr!("offen {a}", a = k.offen.join(", ")));
+    }
+    if teile.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", teile.join(" · "))
     }
 }
 
@@ -831,6 +852,27 @@ mod tests {
         // Warnhinweis muss trotzdem erscheinen, sonst sieht der Nutzer nach einer
         // entfernten Katalogquelle gar nichts von der ungültig gewordenen Bestätigung.
         assert_eq!(zusatztext(&r).as_deref(), Some("⚠ Katalogeintrag seit Bestätigung entfernt"));
+    }
+
+    /// Review-Fund: lesbare/offene Abschnitte werden geparst und in den
+    /// Fingerabdruck übernommen, aber nirgends angezeigt — `zusatztext()` muss
+    /// sie bei `Eindeutig` nennen (nur die nicht-leeren Teile).
+    #[test]
+    fn zusatztext_nennt_lesbare_und_offene_abschnitte() {
+        let k = AsamKandidat {
+            quelle_id: 1,
+            quelle: "Installer-Stand".into(),
+            quelle_version: "1".into(),
+            sammlung: "30.0.0".into(),
+            asam_kennung: "DEMO_Motor".into(),
+            datensatz_id: "123456".into(),
+            vorhanden: vec!["CMP".into(), "MWB".into()],
+            offen: vec!["MWB".into()],
+        };
+        let e = AsamZuordnungsErgebnis { ergebnis: AsamErgebnis::Eindeutig(k), bestaetigung: None };
+        let t = zusatztext(&e).unwrap();
+        assert!(t.contains("CMP") && t.contains("MWB"), "{t}");
+        assert!(t.contains("lesbar") && t.contains("offen"), "{t}");
     }
 
     #[test]
