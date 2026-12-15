@@ -307,8 +307,37 @@ impl Db {
             let v = i as u32 + 1;
             let tx = self.con.unchecked_transaction()?;
             tx.execute_batch(sql).with_context(|| crate::tr!("Migration {a}", a = v))?;
+            if v == 12 {
+                Self::asam_katalog_aus_textkatalog_nachtragen(&tx).with_context(|| crate::tr!("Migration {a}", a = v))?;
+            }
             tx.pragma_update(None, "user_version", v)?;
             tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Review-Fund (Finding 2): Schema-Version 12 legt `asam_katalog_eintrag`
+    /// nur leer an. Bereits vorher importierte Textkataloge (ASAM/…-Zeilen in
+    /// `text_catalog`, zentraler Anwendungsfall laut Spec) bekommen hier
+    /// rückwirkend ihre strukturierten Zeilen, ohne dass ein manueller Reimport
+    /// nötig wäre. Läuft nur beim eigentlichen Durchlaufen dieser Migration
+    /// (siehe `skip(ist as usize)` oben) — bei einer schon aktuellen Datenbank
+    /// oder einer Neuanlage im Speicher ist `text_catalog` zu diesem Zeitpunkt
+    /// ohnehin leer bzw. die Migration wird gar nicht erneut ausgeführt.
+    fn asam_katalog_aus_textkatalog_nachtragen(tx: &rusqlite::Transaction) -> Result<()> {
+        let zeilen: Vec<(i64, String, String)> = {
+            let mut sel = tx.prepare("SELECT source_id, ident, text FROM text_catalog WHERE kind = 'TEXT' AND ident LIKE 'ASAM/%'")?;
+            let v = sel.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        let mut ein = tx.prepare(
+            "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for (source_id, ident, text) in zeilen {
+            if let Some(e) = asam_katalog::asam_eintrag_parsen(&ident, &text) {
+                ein.execute(params![source_id, e.sammlung, e.dateiname, e.asam_kennung, e.datensatz_id, e.vorhanden.join(","), e.offen.join(",")])?;
+            }
         }
         Ok(())
     }
@@ -903,6 +932,40 @@ mod tests {
         let alt = Connection::open(&kopie).unwrap();
         assert_eq!(alt.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), 1);
         drop((db, alt));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review-Fund (Finding 2): die Migration auf Schema-Version 12 legt nur eine
+    /// leere `asam_katalog_eintrag`-Tabelle an. Bereits vorher importierte
+    /// Textkataloge (ASAM/…-Zeilen in `text_catalog`, wie sie der alte Import
+    /// schon angelegt hätte) müssen rückwirkend ihre strukturierten Zeilen
+    /// bekommen, ohne manuellen Reimport.
+    #[test]
+    fn migration_v12_traegt_bestehende_asam_textkataloge_nach() {
+        let dir = std::env::temp_dir().join(format!("ecuwb-mig-asam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.sqlite");
+        {
+            // Datei wie von einem Programm mit Schema 11 (vor `asam_katalog_eintrag`),
+            // mit einer ASAM/…-Zeile im Textkatalog wie vom alten Import angelegt.
+            let con = Db::alte_datei(&p, 11).unwrap();
+            con.execute("INSERT INTO data_source (source_type, source_name, imported_at) VALUES ('USER', 'Alter Katalog', 'x')", []).unwrap();
+            let q = con.last_insert_rowid();
+            con.execute(
+                "INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
+                 VALUES (?1, 'TEXT', '[rod_textkatalog]', '', 'ASAM/30.0.0/DEMO_Motor.rod', 'ASAM/30.0.0/DEMO_MOTOR.ROD', 0, ?2, ?2)",
+                params![q, "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456"],
+            )
+            .unwrap();
+        }
+        let db = Db::oeffnen(&p).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let eintraege = db.asam_eintraege_fuer("DEMO_Motor.rod").unwrap();
+        assert_eq!(eintraege.len(), 1, "{eintraege:?}");
+        assert_eq!(eintraege[0].1.sammlung, "30.0.0");
+        assert_eq!(eintraege[0].1.datensatz_id, "123456");
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
