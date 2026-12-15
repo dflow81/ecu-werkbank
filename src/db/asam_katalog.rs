@@ -199,12 +199,25 @@ impl Db {
     /// ist. Dabei sind zwei leere Zwischenergebnisse zu unterscheiden: Ist `name`
     /// selbst leer, wird der Namensfilter komplett übersprungen (die bisherige
     /// Liste bleibt unverändert). Ist `name` dagegen NICHT leer, aber kein
-    /// einziger Kandidat passt dazu, ist das ein echtes Nicht-Treffen (das Gerät
-    /// meldet eine ASAM-Kennung, die zu keinem Katalogeintrag mit diesem
-    /// Dateinamen gehört) — dann liefert die Funktion sofort [`AsamErgebnis::Keine`],
-    /// statt mit der vollen (unbereinigten) Liste weiterzumachen; sonst könnte der
-    /// nachfolgende Versionsfilter einen Kandidaten treffen, dessen `asam_kennung`
-    /// dem gemeldeten `name` aktiv widerspricht.
+    /// einziger Kandidat passt dazu, greift zuerst ein Ersatz-Beleg: der
+    /// Dateiname aus `rod` ohne `.rod`-Endung gilt ebenfalls als gemeldete
+    /// Identität, da das Gerät ihn selbst ausdrücklich angibt (manche Geräte
+    /// melden sonst nur einen generischen Plattform-Namen, der von der
+    /// Katalog-Kennung abweicht). Passt auch dieser Ersatz-Beleg bei keinem
+    /// Kandidaten, ist es ein echtes Nicht-Treffen — dann liefert die Funktion
+    /// sofort [`AsamErgebnis::Keine`], statt mit der vollen (unbereinigten) Liste
+    /// weiterzumachen; sonst könnte der nachfolgende Versionsfilter einen
+    /// Kandidaten treffen, dessen `asam_kennung` dem gemeldeten `name` aktiv
+    /// widerspricht.
+    ///
+    /// Die ASAM-Version (`version`) und der Katalog-Datenstand (`sammlung`)
+    /// sind unterschiedliche Angaben ohne gemeinsames Format — ein Vergleich
+    /// schlägt bei echten Daten oft fehl, obwohl der Dateiname/Name eindeutig
+    /// passt. Ist `version` nicht leer, aber kein Kandidat hat eine passende
+    /// `sammlung`, gilt der Datenstand als nicht bestätigt: selbst ein
+    /// einzelner verbleibender Kandidat wird dann NICHT automatisch als
+    /// [`AsamErgebnis::Eindeutig`] zurückgegeben, sondern zur manuellen Auswahl
+    /// als [`AsamErgebnis::Mehrdeutig`] angeboten.
     pub fn asam_katalog_kandidaten(&self, z: &AsamZuordnung) -> Result<AsamErgebnis> {
         let basisname = basisname(&z.rod);
         // Zusätzliche Verteidigungslinie (der Parser lässt so einen Kandidaten gar
@@ -242,23 +255,51 @@ impl Db {
         if !z.name.is_empty() {
             let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.asam_kennung == z.name).collect();
             if eingeschraenkt.is_empty() {
-                // `name` ist nicht leer, aber kein Kandidat passt dazu — echtes
-                // Nicht-Treffen, nicht nur ein übersprungener Filter. Mit der
-                // vollen Liste weiterzumachen würde dem Versionsfilter erlauben,
-                // einen zum `name` widersprüchlichen Kandidaten zu treffen.
-                return Ok(AsamErgebnis::Keine);
-            }
-            aktuelle = eingeschraenkt;
-        }
-
-        if !z.version.is_empty() {
-            let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.sammlung == z.version).collect();
-            if !eingeschraenkt.is_empty() {
+                // `name` ist nicht leer, aber kein Kandidat passt dazu. Bevor das
+                // als echtes Nicht-Treffen gilt: das Gerät hat über `rod` selbst
+                // eine zweite Identität ausdrücklich belegt (Dateiname ohne
+                // Endung) — manche Geräte melden einen eigenen (z. B.
+                // generischen Plattform-)Namen, der von der Katalog-Kennung
+                // abweicht, verweisen aber per `rod` exakt auf die passende
+                // Datei. Passt dieser Ersatz-Beleg, zählt er als Treffer; sonst
+                // bleibt es beim echten Nicht-Treffen (sofort `Keine`, nie mit
+                // der vollen, unbereinigten Liste weitermachen — sonst könnte
+                // der Versionsfilter einen zum `name` widersprüchlichen
+                // Kandidaten treffen).
+                let rod_kennung = basisname.strip_suffix(".rod").unwrap_or(basisname);
+                let ueber_rod: Vec<&AsamKandidat> = if rod_kennung.is_empty() {
+                    Vec::new()
+                } else {
+                    aktuelle.iter().copied().filter(|k| k.asam_kennung == rod_kennung).collect()
+                };
+                if ueber_rod.is_empty() {
+                    return Ok(AsamErgebnis::Keine);
+                }
+                aktuelle = ueber_rod;
+            } else {
                 aktuelle = eingeschraenkt;
             }
         }
 
-        if aktuelle.len() == 1 {
+        // Die ASAM-Version des Geräts (`z.version`) und der Katalog-Datenstand
+        // (`sammlung`) sind unterschiedliche Angaben (keine gemeinsame
+        // Formatvorgabe) — stimmen sie nicht überein, ist der konkrete
+        // Datenstand nicht bestätigt. Das darf selbst bei nur einem
+        // verbleibenden Kandidaten nicht stillschweigend als `Eindeutig`
+        // durchgehen: die Funktion muss ihn stattdessen zur manuellen Auswahl
+        // anbieten (`Mehrdeutig`), statt eine nicht bestätigte Übereinstimmung
+        // als sicher auszugeben.
+        let mut datenstand_unbestaetigt = false;
+        if !z.version.is_empty() {
+            let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.sammlung == z.version).collect();
+            if eingeschraenkt.is_empty() {
+                datenstand_unbestaetigt = true;
+            } else {
+                aktuelle = eingeschraenkt;
+            }
+        }
+
+        if aktuelle.len() == 1 && !datenstand_unbestaetigt {
             return Ok(AsamErgebnis::Eindeutig(aktuelle[0].clone()));
         }
 
@@ -775,6 +816,43 @@ mod tests {
         match db.asam_katalog_kandidaten(&z).unwrap() {
             AsamErgebnis::Eindeutig(k) => assert_eq!(k.sammlung, "30.0.0"),
             other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+    }
+
+    /// Praxisfall: Ein Gerät meldet einen eigenen (z. B. generischen
+    /// Plattform-)Namen, der nicht zur Katalog-ASAM-Kennung passt — verweist
+    /// aber per `rod` ausdrücklich auf genau die Datei, deren Kennung dem
+    /// Dateinamen ohne Endung entspricht. Diese vom Gerät selbst belegte
+    /// Beziehung muss den einzigen Dateinamen-Treffer am Namensfilter
+    /// vorbeiführen, statt ihn fälschlich als Nicht-Treffen zu verwerfen.
+    #[test]
+    fn rod_dateiname_ersetzt_namensfilter_wenn_gemeldeter_name_nicht_passt() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Testkatalog", "1", "30.0.0", "DEMO_Bauteil_BOSCH.rod", "DEMO_Bauteil_BOSCH", "123456");
+
+        let z = zuordnung("DEMO_PLATTFORM_BCM", "", "DEMO_Bauteil_BOSCH.rod");
+        match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Eindeutig(k) => assert_eq!(k.asam_kennung, "DEMO_Bauteil_BOSCH"),
+            other => panic!("erwartet Eindeutig (Treffer über rod-Dateiname), war {other:?}"),
+        }
+    }
+
+    /// Die ASAM-Version des Geräts (`AsamZuordnung::version`) und der
+    /// Katalog-Datenstand (`sammlung`) sind unterschiedliche Angaben und
+    /// müssen nicht im selben Format vorliegen — stimmen sie nicht überein,
+    /// ist der konkrete Datenstand nicht bestätigt. Das gilt auch, wenn nur
+    /// ein einziger Dateiname-Treffer übrig bleibt: der Resolver darf ihn
+    /// dann nicht automatisch als `Eindeutig` übernehmen, sondern muss ihn
+    /// zur manuellen Auswahl anbieten.
+    #[test]
+    fn einzelner_treffer_ohne_bestaetigten_datenstand_erfordert_auswahl() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Testkatalog", "1", "Beta 99.9.9.9", "DEMO_Bauteil.rod", "DEMO_Bauteil", "123456");
+
+        let z = zuordnung("DEMO_Bauteil", "012345", "DEMO_Bauteil.rod");
+        match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 1, "einziger Kandidat, aber nicht automatisch bestätigt"),
+            other => panic!("erwartet Mehrdeutig (Datenstand unbestätigt), war {other:?}"),
         }
     }
 
