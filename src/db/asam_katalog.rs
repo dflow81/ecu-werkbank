@@ -127,6 +127,15 @@ fn basisname(pfad: &str) -> &str {
     pfad.rsplit(['/', '\\']).next().unwrap_or(pfad)
 }
 
+/// Dateiname (ohne Pfadanteil) einer [`AsamZuordnung`], wie ihn
+/// [`Db::asam_katalog_zuordnung`] auch intern verwendet — für Aufrufer, die
+/// anschließend mit demselben Schlüssel [`Db::asam_katalog_bestaetigen`] oder
+/// [`Db::asam_katalog_bestaetigung_aufheben`] aufrufen wollen (z. B. die
+/// GUI-Kandidatenliste).
+pub fn dateiname(z: &AsamZuordnung) -> &str {
+    basisname(&z.rod)
+}
+
 impl Db {
     /// Strukturierte ASAM-Katalogeinträge zu einer `.rod`-Datei (über alle
     /// Quellen, falls mehrere Kataloge dieselbe Datei beschreiben).
@@ -287,6 +296,28 @@ pub struct AsamZuordnungsErgebnis {
     pub ergebnis: AsamErgebnis,
     /// `None`, wenn keine Bestätigung gespeichert ist
     pub bestaetigung: Option<AsamPruefstand>,
+}
+
+/// Kurzer Anzeige-Zusatz zu einem Resolver-Ergebnis, für reine Textzeilen
+/// (`swinfo::datenbank_zeilen`, `Db::teileansicht`): bei
+/// [`AsamErgebnis::Eindeutig`] Quelle, Sammlung und Datensatz-ID (mit Hinweis,
+/// falls eine gespeicherte Bestätigung nicht mehr zum aktuellen Katalog
+/// passt), bei [`AsamErgebnis::Mehrdeutig`] nur die Kandidatenzahl — Details
+/// dazu gehören in die GUI-Kandidatenliste (siehe [`Db::asam_katalog_bestaetigen`]).
+/// Bei [`AsamErgebnis::Keine`] `None` (nichts anzeigen).
+pub fn zusatztext(e: &AsamZuordnungsErgebnis) -> Option<String> {
+    match &e.ergebnis {
+        AsamErgebnis::Keine => None,
+        AsamErgebnis::Eindeutig(k) => {
+            let hinweis = match e.bestaetigung {
+                Some(AsamPruefstand::Geaendert) => format!(" ({})", crate::tr!("Katalog seit Bestätigung geändert")),
+                Some(AsamPruefstand::Fehlt) => format!(" ({})", crate::tr!("Katalogeintrag seit Bestätigung entfernt")),
+                _ => String::new(),
+            };
+            Some(crate::tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis))
+        }
+        AsamErgebnis::Mehrdeutig(liste) => Some(crate::tr!("→ {n} Kandidaten im Textkatalog", n = liste.len())),
+    }
 }
 
 /// Fingerabdruck eines Kandidaten (Quelle, Version, Sammlung, ASAM-Kennung,

@@ -579,9 +579,21 @@ impl Db {
         if let Some(w) = &w {
             z.extend(w.dids.iter().map(|d| crate::tr!("  Messwert {a}: {b} {c}", a = format!("{:#06x}", d.did), b = d.name, c = d.einheit)));
             // Messwertfeld-Namen stehen oben (adressgebunden); hier der Rest der Referenz
+            let asam_adresse = adresse.or(w.adresse);
             for d in &w.diagnose {
                 let rest = super::diagnosedaten::DiagnoseReferenz { messwertfelder: Vec::new(), ..d.clone() };
                 z.extend(rest.zeilen());
+                // Textkatalog-Zuordnung (Task „Diagnosekataloge Steuergeräten zuordnen“):
+                // eigene Textzeile je ASAM-Referenz, da `zeilen()` nur die reine
+                // Referenz kennt (keine Datenbank). Ohne bekannte Adresse (mehrere
+                // möglich, s. o.) wird nichts zugeordnet.
+                if let Some(a) = asam_adresse {
+                    for asam in &d.asam {
+                        if let Some(zusatz) = self.asam_katalog_zuordnung(teilenummer, a, asam).ok().as_ref().and_then(super::asam_katalog::zusatztext) {
+                            z.push(format!("    {zusatz}"));
+                        }
+                    }
+                }
             }
             if let Some(c) = &w.service {
                 z.push(crate::tr!("  Service-Rückstellung ({a} Kennung(en)):", a = c.werte.len()));
@@ -697,6 +709,8 @@ pub fn falls_vorhanden_mit(teilenummer: &str, adresse: Geraeteadresse, verbau: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::asam_katalog::AsamErgebnis;
+    use crate::db::diagnosedaten::AsamZuordnung;
     use crate::db::paket::Datenpaket;
     use crate::db::QuellArt;
 
@@ -753,6 +767,47 @@ mod tests {
         assert!(z.contains("Messwertblock 002.1: Feld A   [aus Labels (4H0907063GH.lbl)]"), "{z}");
         // der bisherige Teile-Lookup bleibt für andere Abnehmer, wie er war
         assert!(db.wissen_zur_teilenummer_an("4H0907063GH", Some(0x46)).unwrap().is_some_and(|w| w.kanal(23).is_some()));
+    }
+
+    /// Diagnosedaten-Zuordnung (Task „Diagnosekataloge Steuergeräten
+    /// zuordnen“): `teileansicht` (CLI `db teil`) zeigt zur ASAM-Referenz den
+    /// Textkatalog-Treffer — eindeutig mit Quelle/Sammlung/Datensatz-ID,
+    /// mehrdeutig nur die Kandidatenzahl.
+    #[test]
+    fn teileansicht_zeigt_asam_katalog_zuordnung() {
+        let db = Db::im_speicher().unwrap();
+        let p = Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 1\nname = \"Motor\"\nteilenummer = \"1K0907530AA\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&p, QuellArt::User).unwrap();
+        let eintrag = |quelle: &str, sammlung: &str, kennung: &str, id: &str| {
+            let source_id = db.quelle_anlegen(QuellArt::Community, quelle, "1", "frei", "Test").unwrap();
+            db.con
+                .execute(
+                    "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                     VALUES (?1, ?2, 'DEMO_Motor.rod', ?3, ?4, '', '')",
+                    rusqlite::params![source_id, sammlung, kennung, id],
+                )
+                .unwrap();
+        };
+        eintrag("Testkatalog", "30.0.0", "DEMO_Motor", "123456");
+
+        let z = db.teileansicht("1K0907530AA", Some(0x01)).unwrap().join("\n");
+        assert!(z.contains("ASAM DEMO_Motor 30.0.0 · DEMO_Motor.rod"), "{z}");
+        assert!(z.contains("Testkatalog") && z.contains("30.0.0") && z.contains("123456"), "{z}");
+        // GUI/CLI-Parität: derselbe Resolver, direkt aufgerufen, liefert denselben Treffer
+        let z2 = AsamZuordnung { name: "DEMO_Motor".into(), version: "30.0.0".into(), rod: "DEMO_Motor.rod".into() };
+        match db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z2).unwrap().ergebnis {
+            AsamErgebnis::Eindeutig(k) => assert!(z.contains(&k.quelle) && z.contains(&k.datensatz_id)),
+            other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+
+        // ein zweiter, ebenso passender Katalogeintrag macht es mehrdeutig
+        eintrag("Anderer Katalog", "30.0.0", "DEMO_Motor", "999999");
+        let z = db.teileansicht("1K0907530AA", Some(0x01)).unwrap().join("\n");
+        assert!(z.contains("2 Kandidaten im Textkatalog"), "{z}");
     }
 
     #[test]

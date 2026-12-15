@@ -109,6 +109,8 @@ pub(super) struct DatenbankSeite {
     teil_motor: String,
     /// Labelzuordnung zur nachgeschlagenen Teilenummer und Adresse
     teil_zuordnung: Option<db::labelwahl::Labelzuordnung>,
+    /// Textkatalog-Zuordnung (ASAM) je Referenz zur nachgeschlagenen Teilenummer und Adresse
+    teil_asam: Vec<(db::diagnosedaten::AsamZuordnung, db::asam_katalog::AsamZuordnungsErgebnis)>,
     fehler_suche: String,
     fehler_ergebnis: Vec<String>,
     katalog_suche: String,
@@ -144,6 +146,7 @@ impl Default for DatenbankSeite {
             teil_ergebnis: Vec::new(),
             teil_motor: String::new(),
             teil_zuordnung: None,
+            teil_asam: Vec::new(),
             fehler_suche: String::new(),
             fehler_ergebnis: Vec::new(),
             katalog_suche: String::new(),
@@ -508,6 +511,7 @@ impl App {
                 }
             });
             self.ui_labelzuordnung(ui);
+            self.ui_asam_katalog(ui);
         }
         for z in &self.dbs.meldungen {
             ui.monospace(z);
@@ -796,6 +800,21 @@ fn hex_opt(s: &str) -> Result<Option<u16>, ()> {
     }
 }
 
+/// Textkatalog-Zuordnung (ASAM) je `AsamZuordnung` der Diagnosereferenzen
+/// dieser Teilenummer/Adresse — für die Kandidatenliste in der Oberfläche
+/// (Bestätigen-Knopf). Leer, wenn keine ASAM-Referenz bekannt ist.
+fn asam_katalog_liste(d: &db::Db, teil: &str, adresse: u16) -> anyhow::Result<Vec<(db::diagnosedaten::AsamZuordnung, db::asam_katalog::AsamZuordnungsErgebnis)>> {
+    let mut v = Vec::new();
+    if let Some(w) = d.wissen_zur_teilenummer_an(teil, Some(adresse))? {
+        for r in &w.diagnose {
+            for z in &r.asam {
+                v.push((z.clone(), d.asam_katalog_zuordnung(teil, adresse, z)?));
+            }
+        }
+    }
+    Ok(v)
+}
+
 impl App {
     /// Abschnitt „Eigene Texte“: alles, was du selbst benannt hast, an einer Stelle.
     /// Teileansicht und (mit Adresse) die Labelzuordnung neu bestimmen.
@@ -804,6 +823,7 @@ impl App {
         let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
         let motor = Some(self.dbs.teil_motor.trim().to_ascii_uppercase()).filter(|m| !m.is_empty());
         self.dbs.teil_zuordnung = None;
+        self.dbs.teil_asam = Vec::new();
         self.dbs.teil_ergebnis = match (a.is_empty(), u16::from_str_radix(&a, 16)) {
             (true, _) => {
                 let mut z = mit_db(|d| d.teileansicht(&t, None)).unwrap_or_else(|e| vec![format!("{e:#}")]);
@@ -812,6 +832,7 @@ impl App {
             }
             (false, Ok(a)) => {
                 self.dbs.teil_zuordnung = mit_db(|d| d.rohlabel_zuordnung(&t, &[a], motor.as_deref())).ok();
+                self.dbs.teil_asam = mit_db(|d| asam_katalog_liste(d, &t, a)).unwrap_or_default();
                 mit_db(|d| d.teileansicht(&t, Some(a))).unwrap_or_else(|e| vec![format!("{e:#}")])
             }
             (false, Err(_)) => vec![tr!("Adresse hexadezimal angeben, z. B. 17.")],
@@ -861,6 +882,68 @@ impl App {
         if neu {
             self.teil_nachschlagen();
             self.reload_labels();
+        }
+    }
+
+    /// Textkatalog-Zuordnung (ASAM) je Diagnosereferenz: eindeutigen Treffer
+    /// anzeigen (mit Hinweis bei geänderter/entfernter Quelle und Knopf zum
+    /// Aufheben einer Bestätigung), bei Mehrdeutigkeit die Kandidaten mit
+    /// Bestätigen-Knopf — wie die Labelzuordnung oben, nur für den Textkatalog.
+    fn ui_asam_katalog(&mut self, ui: &mut egui::Ui) {
+        if self.dbs.teil_asam.is_empty() {
+            return;
+        }
+        let teil = self.dbs.teil_suche.clone();
+        let a = self.dbs.teil_adresse.trim().trim_start_matches("0x").to_string();
+        let Ok(adresse) = u16::from_str_radix(&a, 16) else { return };
+        let mut neu = false;
+        egui::CollapsingHeader::new(tr!("Textkatalog-Zuordnung (ASAM, an Adresse {a})", a = format!("{adresse:02X}"))).id_source("asam_katalog").default_open(true).show(ui, |ui| {
+            for (z, erg) in self.dbs.teil_asam.clone() {
+                let dateiname = db::asam_katalog::dateiname(&z).to_string();
+                ui.label(format!("{} {} · {}", z.name, z.version, z.rod));
+                match &erg.ergebnis {
+                    db::asam_katalog::AsamErgebnis::Keine => {
+                        ui.weak(tr!("Kein passender Eintrag im Textkatalog."));
+                    }
+                    db::asam_katalog::AsamErgebnis::Eindeutig(k) => {
+                        let hinweis = match erg.bestaetigung {
+                            Some(db::asam_katalog::AsamPruefstand::Geaendert) => format!(" ⚠ {}", tr!("Katalog seit Bestätigung geändert")),
+                            Some(db::asam_katalog::AsamPruefstand::Fehlt) => format!(" ⚠ {}", tr!("Katalogeintrag seit Bestätigung entfernt")),
+                            _ => String::new(),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis)).monospace()).wrap());
+                        if erg.bestaetigung.is_some() && ui.small_button(tr!("Bestätigung aufheben")).clicked() {
+                            self.status = match mit_db(|d| d.asam_katalog_bestaetigung_aufheben(&teil, adresse, &dateiname)) {
+                                Ok(_) => tr!("Bestätigung aufgehoben."),
+                                Err(e) => format!("{e:#}"),
+                            };
+                            neu = true;
+                        }
+                    }
+                    db::asam_katalog::AsamErgebnis::Mehrdeutig(liste) => {
+                        ui.weak(tr!("{a} Kandidaten im Textkatalog — bitte bestätigen:", a = liste.len()));
+                        egui::Grid::new(("asam_kandidaten", dateiname.clone())).striped(true).show(ui, |ui| {
+                            for k in liste {
+                                ui.label(&k.quelle);
+                                ui.label(&k.quelle_version);
+                                ui.label(&k.sammlung);
+                                ui.label(&k.datensatz_id);
+                                if ui.small_button(tr!("Bestätigen")).on_hover_text(tr!("Diesen Datensatz ausdrücklich für Teilenummer, Adresse und Datei verwenden. Wird der Katalog geändert oder entfernt, wird die Wahl erneut geprüft.")).clicked() {
+                                    self.status = match mit_db(|d| d.asam_katalog_bestaetigen(&teil, adresse, &dateiname, k)) {
+                                        Ok(()) => tr!("Datensatz {a} bestätigt.", a = &k.datensatz_id),
+                                        Err(e) => format!("{e:#}"),
+                                    };
+                                    neu = true;
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        if neu {
+            self.teil_nachschlagen();
         }
     }
 
@@ -1498,6 +1581,68 @@ mod tests {
         app.teil_nachschlagen();
         assert!(app.dbs.teil_zuordnung.is_none() && app.dbs.teil_ergebnis.last().is_some_and(|l| l.contains("Diagnoseadresse angeben")));
         assert!(mit_db(|d| d.rohlabel_bestaetigung_aufheben("9Z9937081AC", 0x09, "")).unwrap());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Textkatalog-Zuordnung (ASAM) in der Datenbank-Ansicht: Mehrdeutigkeit mit
+    /// Kandidatenliste, Bestätigen (wird verwendet, auch im Bild), aufheben.
+    #[test]
+    fn asam_katalog_bestaetigen_in_der_oberflaeche() {
+        use ecu_werkbank::db::asam_katalog::{AsamErgebnis, AsamPruefstand};
+        use ecu_werkbank::db::paket::Datenpaket;
+        use ecu_werkbank::db::textkatalog::Textkatalog;
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-asam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let p = Datenpaket::aus_text(
+            // Version passt zu keiner der beiden Sammlungen exakt — bleibt mehrdeutig
+            // (wie `asam_katalog::tests::mehrdeutig_bei_gleichem_dateinamen_verschiedener_sammlung`)
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 1\nname = \"Motor\"\nteilenummer = \"1K0907530AA\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"40.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        mit_db(|d| d.paket_importieren(&p, ecu_werkbank::db::QuellArt::User).map(|_| ())).unwrap();
+        // zwei erfundene Textkatalog-Quellen mit je einem ASAM-Eintrag zur selben
+        // .rod-Datei — beide Kataloge bleiben über den Textkatalog-Import, wie
+        // beim echten Import (keine rohe SQL-Manipulation nötig)
+        let eintrag = |quelle: &str, sammlung: &str, id: &str| {
+            let k = Textkatalog::aus_text(&format!(
+                "[quelle]\nname = \"{quelle}\"\nversion = \"1\"\n\n[rod_textkatalog]\n\"ASAM/{sammlung}/DEMO_Motor.rod\" = \"DEMO_Motor.rod · {sammlung} · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID {id}\"\n"
+            ))
+            .unwrap();
+            mit_db(|d| d.textkatalog_importieren(&k).map(|_| ())).unwrap();
+        };
+        eintrag("Installer-Stand", "30.0.0", "123456");
+        eintrag("Lokale Prüfung", "Installation", "999999");
+
+        let mut app = App::new();
+        app.dbs.teil_suche = "1K0907530AA".into();
+        app.dbs.teil_adresse = "01".into();
+        app.teil_nachschlagen();
+        assert_eq!(app.dbs.teil_asam.len(), 1);
+        let kandidaten = match &app.dbs.teil_asam[0].1.ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => k.clone(),
+            other => panic!("erwartet Mehrdeutig, war {other:?}"),
+        };
+        assert_eq!(kandidaten.len(), 2);
+        let ctx = egui::Context::default();
+        bild(&mut app, &ctx);
+
+        // Bestätigen (wie der Knopf)
+        mit_db(|d| d.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &kandidaten[0])).unwrap();
+        app.teil_nachschlagen();
+        let (_, erg) = &app.dbs.teil_asam[0];
+        assert!(matches!(erg.ergebnis, AsamErgebnis::Eindeutig(_)), "{erg:?}");
+        assert_eq!(erg.bestaetigung, Some(AsamPruefstand::Gueltig));
+        assert!(app.dbs.teil_ergebnis.iter().any(|l| l.contains(&kandidaten[0].quelle)), "Teileansicht nutzt die Bestätigung: {:?}", app.dbs.teil_ergebnis);
+        bild(&mut app, &ctx);
+
+        // Aufheben
+        assert!(mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap());
+        app.teil_nachschlagen();
+        assert!(matches!(app.dbs.teil_asam[0].1.ergebnis, AsamErgebnis::Mehrdeutig(_)));
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }

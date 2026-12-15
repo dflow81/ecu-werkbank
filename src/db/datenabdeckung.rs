@@ -13,6 +13,7 @@
 //! Antwort stehen nicht im Scan und darum auch nicht hier.
 
 use super::anzeigenamen::{Anzeigenamen, Eintrag, Geraeteadresse, Rohstand};
+use super::asam_katalog::{AsamErgebnis, AsamZuordnungsErgebnis};
 use super::Db;
 use crate::report::{ModuleReport, ScanReport};
 use anyhow::Result;
@@ -101,6 +102,9 @@ pub struct GeraetAbdeckung {
     pub adresse_abgeleitet: Option<String>,
     /// was die Rohlabels beigetragen haben (verwendet oder warum nicht)
     pub rohlabel: Option<Rohstand>,
+    /// Textkatalog-Zuordnung je `AsamZuordnung` des Geräts (leer, wenn keine
+    /// vorhanden oder die Adresse nicht eindeutig ist)
+    pub asam_katalog: Vec<AsamZuordnungsErgebnis>,
 }
 
 impl GeraetAbdeckung {
@@ -231,6 +235,7 @@ impl Db {
                 adresse_angenommen: false,
                 adresse_abgeleitet: None,
                 rohlabel: None,
+                asam_katalog: Vec::new(),
             };
             if teil.is_empty() {
                 g.hinweise.push(crate::tr!("Keine Teilenummer im Scan — Namen lassen sich keinem Gerät sicher zuordnen."));
@@ -296,6 +301,27 @@ impl Db {
                     a = g.adressen.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(", ")
                 ));
             }
+            // Textkatalog-Zuordnung (ASAM) je Referenz des Geräts — nur bei genau einer
+            // bekannten Adresse (sonst ist schon die Namenszuordnung selbst unsicher,
+            // siehe `mehrdeutig` oben).
+            if g.adressen.len() == 1 {
+                let adr = g.adressen[0];
+                if let Some(w) = self.wissen_zur_teilenummer_an(&teil, Some(adr))? {
+                    for d in &w.diagnose {
+                        for z in &d.asam {
+                            let erg = self.asam_katalog_zuordnung(&teil, adr, z)?;
+                            if matches!(erg.ergebnis, AsamErgebnis::Mehrdeutig(_)) {
+                                mehrdeutig = true;
+                                g.hinweise.push(crate::tr!(
+                                    "ASAM-Datensatz {a} im Textkatalog mehrdeutig — in der Datenbank-Ansicht (Teilenummer) bestätigen.",
+                                    a = &z.rod
+                                ));
+                            }
+                            g.asam_katalog.push(erg);
+                        }
+                    }
+                }
+            }
             g.rohlabel = a.rohlabel.clone();
             match &a.rohlabel {
                 Some(r @ Rohstand::Offen(_)) => {
@@ -334,6 +360,48 @@ mod tests {
 
     fn modul(protokoll: &str, adresse: Option<u16>, name: &str, ident: &[&str]) -> ModuleReport {
         ModuleReport { protocol: protokoll.into(), address: adresse, name: name.into(), can: String::new(), ident: ident.iter().map(|s| s.to_string()).collect(), vin: None, dtcs: Some(Vec::new()) }
+    }
+
+    /// Diagnosedaten-Zuordnung (Task „Diagnosekataloge Steuergeräten zuordnen“):
+    /// ein Gerät mit einer ASAM-Referenz, zu der zwei mehrdeutige
+    /// Textkatalog-Einträge passen, erscheint in `GeraetAbdeckung.asam_katalog`
+    /// und als Hinweis — konsistent mit dem Resolver direkt.
+    #[test]
+    fn datenabdeckung_zeigt_asam_katalog_zuordnung() {
+        let db = Db::im_speicher().unwrap();
+        let paket = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"9Z9906021A\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&paket, crate::db::QuellArt::User).unwrap();
+        let eintrag = |quelle: &str, sammlung: &str, kennung: &str, id: &str| {
+            let source_id = db.quelle_anlegen(crate::db::QuellArt::Community, quelle, "1", "frei", "Test").unwrap();
+            db.con
+                .execute(
+                    "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                     VALUES (?1, ?2, 'DEMO_Motor.rod', ?3, ?4, '', '')",
+                    rusqlite::params![source_id, sammlung, kennung, id],
+                )
+                .unwrap();
+        };
+        // zwei Kandidaten, über Sammlung/Kennung nicht weiter einschränkbar → mehrdeutig
+        eintrag("Installer-Stand", "Installation", "DEMO_Motor", "123456");
+        eintrag("Lokale Prüfung", "Installation2", "DEMO_Motor", "999999");
+
+        let scan = ScanReport { created: "2026-12-15 10:00".into(), modules: vec![modul("UDS", Some(0x01), "Motor", &["9Z9906021A  0001"])], ..Default::default() };
+        let a = db.datenabdeckung(&scan).unwrap();
+        let g = &a.geraete[0];
+        assert_eq!(g.asam_katalog.len(), 1, "{:?}", g.asam_katalog);
+        match &g.asam_katalog[0].ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
+            other => panic!("erwartet Mehrdeutig, war {other:?}"),
+        }
+        // dieselbe Anfrage direkt über den Resolver liefert dasselbe Ergebnis (GUI/CLI-Parität)
+        let z = crate::db::diagnosedaten::AsamZuordnung { name: "DEMO_Motor".into(), version: "30.0.0".into(), rod: "DEMO_Motor.rod".into() };
+        assert_eq!(db.asam_katalog_zuordnung("9Z9906021A", 0x01, &z).unwrap(), g.asam_katalog[0]);
+        assert!(g.hinweise.iter().any(|h| h.contains("mehrdeutig")), "{:?}", g.hinweise);
+        assert_eq!(g.stand, Stand::Mehrdeutig, "{:?}", g);
     }
 
     #[test]

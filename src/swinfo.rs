@@ -94,13 +94,23 @@ pub fn kennung_text(did: u16, d: &[u8]) -> Option<String> {
 pub fn datenbank_zeilen(teilenummer: &str, adresse: Option<u16>) -> Vec<(String, String)> {
     let Some(w) = crate::db::teile::wissen_falls_vorhanden(teilenummer, adresse) else { return Vec::new() };
     let mut z = vec![(tr!("Fahrzeug-Datenbank"), w.zusammenfassung())];
+    // Textkatalog-Zuordnung (Task „Diagnosekataloge Steuergeräten zuordnen“):
+    // eigene, nur lesende Verbindung — wenn sie fehlschlägt (keine Datenbank
+    // oder altes Schema), bleibt die ASAM-Zeile einfach ohne Zusatz.
+    let katalog_db = crate::db::Db::nur_lesen(&crate::db::standard_pfad()).ok();
     // ASAM-Datensätze (zum Vergleich mit F19E) und UDS-Anpassungen als Referenz:
     // Name und Kennung aus dem Datensatz — welcher Kanal am Gerät dahinter
     // liegt, steht dort nicht, darum wird nichts davon gelesen oder geschrieben.
-    let asam = |w: &crate::db::teile::SgWissen, z: &mut Vec<(String, String)>, wo: String| {
+    let asam = |w: &crate::db::teile::SgWissen, z: &mut Vec<(String, String)>, wo: String, adresse: Option<u16>| {
         for r in &w.diagnose {
             for a in &r.asam {
-                z.push((tr!("ASAM-Datensatz (Datenbank){a}", a = wo.clone()), format!("{} {} · {}", a.name, a.version, a.rod)));
+                let mut wert = format!("{} {} · {}", a.name, a.version, a.rod);
+                if let (Some(db), Some(adr)) = (&katalog_db, adresse) {
+                    if let Some(zusatz) = db.asam_katalog_zuordnung(teilenummer, adr, a).ok().as_ref().and_then(crate::db::asam_katalog::zusatztext) {
+                        wert = format!("{wert} {zusatz}");
+                    }
+                }
+                z.push((tr!("ASAM-Datensatz (Datenbank){a}", a = wo.clone()), wert));
             }
         }
         for r in &w.diagnose {
@@ -112,11 +122,11 @@ pub fn datenbank_zeilen(teilenummer: &str, adresse: Option<u16>) -> Vec<(String,
     if w.adresse.is_none() && !w.andere_adressen.is_empty() {
         for a in &w.andere_adressen {
             if let Some(wa) = crate::db::teile::wissen_falls_vorhanden(teilenummer, Some(*a)) {
-                asam(&wa, &mut z, format!(" [{a:02X}]"));
+                asam(&wa, &mut z, format!(" [{a:02X}]"), Some(*a));
             }
         }
     } else {
-        asam(&w, &mut z, String::new());
+        asam(&w, &mut z, String::new(), w.adresse.or(adresse));
     }
     z
 }
@@ -307,6 +317,69 @@ pub fn compare(old: &Stand, new: &Stand) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Legt in der Standard-Datenbank (VAG_DATA_DIR) ein Steuergerät mit einer
+    /// ASAM-Referenz an und gibt die Teilenummer/Adresse zurück.
+    fn geraet_mit_asam_anlegen(db: &crate::db::Db) {
+        let p = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Testquelle\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 1\nname = \"Motor\"\nteilenummer = \"1K0907530AA\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&p, crate::db::QuellArt::User).unwrap();
+    }
+
+    fn katalogeintrag_anlegen(db: &crate::db::Db, quelle_name: &str, sammlung: &str, asam_kennung: &str, datensatz_id: &str) {
+        let source_id = db.quelle_anlegen(crate::db::QuellArt::Community, quelle_name, "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                 VALUES (?1, ?2, 'DEMO_Motor.rod', ?3, ?4, '', '')",
+                rusqlite::params![source_id, sammlung, asam_kennung, datensatz_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn datenbank_zeilen_zeigt_katalog_zuordnung() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-swinfo-asam-eindeutig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        let db = crate::db::Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+        geraet_mit_asam_anlegen(&db);
+        katalogeintrag_anlegen(&db, "Testkatalog", "30.0.0", "DEMO_Motor", "123456");
+        drop(db);
+
+        let z = datenbank_zeilen("1K0907530AA", Some(0x01));
+        let (_, wert) = z.iter().find(|(k, _)| k.contains("ASAM-Datensatz")).expect("ASAM-Zeile erwartet");
+        assert!(wert.contains("Testkatalog") && wert.contains("30.0.0") && wert.contains("123456"), "{wert}");
+
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn datenbank_zeilen_zeigt_mehrdeutige_katalog_zuordnung() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-swinfo-asam-mehrdeutig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        let db = crate::db::Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+        geraet_mit_asam_anlegen(&db);
+        // zwei Kandidaten, beide ohne Treffer über ASAM-Kennung/Sammlung → mehrdeutig
+        katalogeintrag_anlegen(&db, "Installer-Stand", "Installation", "DEMO_Motor", "123456");
+        katalogeintrag_anlegen(&db, "Lokale Prüfung", "Installation2", "DEMO_Motor", "999999");
+        drop(db);
+
+        let z = datenbank_zeilen("1K0907530AA", Some(0x01));
+        let (_, wert) = z.iter().find(|(k, _)| k.contains("ASAM-Datensatz")).expect("ASAM-Zeile erwartet");
+        assert!(wert.contains("2 Kandidaten"), "{wert}");
+
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn kennung_text_obd_und_ident() {
@@ -316,8 +389,6 @@ mod tests {
         assert_eq!(kennung_text(0xF4FE, &[0x00]), None);
         assert_eq!(kennung_text(0x2002, &[0x02, 0xD4]), None);
     }
-
-    use super::*;
 
     #[test]
     fn betriebsnummer_wie_am_golf6() {
