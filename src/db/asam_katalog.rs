@@ -27,9 +27,10 @@ pub struct AsamEintrag {
 }
 
 use super::diagnosedaten::AsamZuordnung;
+use super::teile::norm;
 use super::Db;
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 /// Bekannte Label/Wert-Felder im Rest eines ASAM-Katalogwerts (nach dem Kopf).
 /// Unbekannte Labels werden ignoriert (Vorwärtskompatibilität mit künftigen
@@ -261,6 +262,116 @@ pub enum AsamErgebnis {
     Keine,
     Eindeutig(AsamKandidat),
     Mehrdeutig(Vec<AsamKandidat>),
+}
+
+/// Ergebnis der erneuten Prüfung einer gespeicherten Bestätigung (wie
+/// `labelwahl::Pruefstand`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsamPruefstand {
+    /// einer der aktuellen Kandidaten hat noch denselben Fingerabdruck
+    Gueltig,
+    /// Kandidaten zu dieser Datei vorhanden, aber keiner mit unverändertem Inhalt
+    Geaendert,
+    /// kein Katalogeintrag mehr zu dieser Datei (Quelle entfernt oder ersetzt)
+    Fehlt,
+}
+
+/// Resolver-Ergebnis, ergänzt um eine ggf. gültige gespeicherte Bestätigung.
+/// Eine gültige Bestätigung geht einem neuen `Mehrdeutig` vor: `ergebnis`
+/// zeigt dann bereits `Eindeutig` mit dem bestätigten Kandidaten. Bei
+/// `Geaendert`/`Fehlt` bleibt `ergebnis` dagegen unverändert (das rohe
+/// Resolver-Ergebnis, z. B. weiterhin `Mehrdeutig`) — die alte Bestätigung
+/// wird dann NICHT blind weiterverwendet, `bestaetigung` zeigt nur den Hinweis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsamZuordnungsErgebnis {
+    pub ergebnis: AsamErgebnis,
+    /// `None`, wenn keine Bestätigung gespeichert ist
+    pub bestaetigung: Option<AsamPruefstand>,
+}
+
+/// Fingerabdruck eines Kandidaten (Quelle, Version, Sammlung, ASAM-Kennung,
+/// Datensatz-ID, lesbare/offene Abschnitte, in fester Reihenfolge) — ändert
+/// sich garantiert, wenn sich der Inhalt eines Reimports ändert (Review Focus:
+/// gleicher Dateiname, aber andere Datensatz-ID/Abschnitte darf eine alte
+/// Bestätigung nicht stillschweigend weiter gültig erscheinen lassen).
+fn asam_fingerabdruck(k: &AsamKandidat) -> String {
+    let text = format!("{}\0{}\0{}\0{}\0{}\0{}\0{}", k.quelle, k.quelle_version, k.sammlung, k.asam_kennung, k.datensatz_id, k.vorhanden.join(","), k.offen.join(","));
+    crate::update::sha256(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Die aktuellen Kandidaten eines Resolver-Ergebnisses als Liste (für den
+/// Abgleich mit einer gespeicherten Bestätigung).
+fn kandidatenliste(e: &AsamErgebnis) -> Vec<AsamKandidat> {
+    match e {
+        AsamErgebnis::Keine => Vec::new(),
+        AsamErgebnis::Eindeutig(k) => vec![k.clone()],
+        AsamErgebnis::Mehrdeutig(ks) => ks.clone(),
+    }
+}
+
+impl Db {
+    /// Eine Bestätigung erneut prüfen: passt einer der aktuellen Kandidaten
+    /// (gleicher Fingerabdruck) noch zur gespeicherten Bestätigung?
+    fn asam_bestaetigung_pruefen(&self, aktuelle: &[AsamKandidat], fp: &str) -> AsamPruefstand {
+        if aktuelle.is_empty() {
+            return AsamPruefstand::Fehlt;
+        }
+        if aktuelle.iter().any(|k| asam_fingerabdruck(k) == fp) {
+            AsamPruefstand::Gueltig
+        } else {
+            AsamPruefstand::Geaendert
+        }
+    }
+
+    /// Einen Kandidaten für Teilenummer, Diagnoseadresse und Dateiname
+    /// ausdrücklich bestätigen (Mehrdeutigkeit manuell auflösen).
+    pub fn asam_katalog_bestaetigen(&self, teilenummer: &str, adresse: u16, dateiname: &str, kandidat: &AsamKandidat) -> Result<()> {
+        let teil = norm(teilenummer);
+        let fp = asam_fingerabdruck(kandidat);
+        self.con.execute(
+            "INSERT INTO asam_katalog_beleg (part_number, diagnostic_address, dateiname, fingerprint, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (part_number, diagnostic_address, dateiname) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at",
+            params![teil, adresse, dateiname, fp, crate::report::now_local()],
+        )?;
+        Ok(())
+    }
+
+    /// Bestätigung aufheben; `true` = es gab eine.
+    pub fn asam_katalog_bestaetigung_aufheben(&self, teilenummer: &str, adresse: u16, dateiname: &str) -> Result<bool> {
+        let n = self.con.execute(
+            "DELETE FROM asam_katalog_beleg WHERE part_number = ?1 AND diagnostic_address = ?2 AND dateiname = ?3",
+            params![norm(teilenummer), adresse, dateiname],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Wie [`Db::asam_katalog_kandidaten`], ergänzt um eine ggf. gespeicherte,
+    /// erneut geprüfte Bestätigung (siehe [`AsamZuordnungsErgebnis`]).
+    pub fn asam_katalog_zuordnung(&self, teilenummer: &str, adresse: u16, z: &AsamZuordnung) -> Result<AsamZuordnungsErgebnis> {
+        let teil = norm(teilenummer);
+        let dateiname = basisname(&z.rod);
+        let ergebnis = self.asam_katalog_kandidaten(z)?;
+        let gespeichert: Option<String> = self
+            .con
+            .query_row(
+                "SELECT fingerprint FROM asam_katalog_beleg WHERE part_number = ?1 AND diagnostic_address = ?2 AND dateiname = ?3",
+                params![teil, adresse, dateiname],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(fp) = gespeichert else {
+            return Ok(AsamZuordnungsErgebnis { ergebnis, bestaetigung: None });
+        };
+        let aktuelle = kandidatenliste(&ergebnis);
+        Ok(match self.asam_bestaetigung_pruefen(&aktuelle, &fp) {
+            AsamPruefstand::Gueltig => {
+                let k = aktuelle.into_iter().find(|k| asam_fingerabdruck(k) == fp).expect("gerade als vorhanden geprüft");
+                AsamZuordnungsErgebnis { ergebnis: AsamErgebnis::Eindeutig(k), bestaetigung: Some(AsamPruefstand::Gueltig) }
+            }
+            stand => AsamZuordnungsErgebnis { ergebnis, bestaetigung: Some(stand) },
+        })
+    }
 }
 
 #[cfg(test)]
@@ -530,6 +641,126 @@ mod tests {
         match db.asam_katalog_kandidaten(&z).unwrap() {
             AsamErgebnis::Eindeutig(k) => assert_eq!(k.sammlung, "30.0.0"),
             other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+    }
+
+    // ------------------------------------------------- Bestätigung (Task 4)
+
+    fn mehrdeutig(db: &Db, z: &AsamZuordnung) -> Vec<AsamKandidat> {
+        match db.asam_katalog_kandidaten(z).unwrap() {
+            AsamErgebnis::Mehrdeutig(k) => k,
+            other => panic!("erwartet Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bestaetigung_wird_bei_naechstem_abruf_verwendet() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        eintrag_anlegen(&db, "Lokale Prüfung", "1", "Installation", "DEMO_Motor.rod", "DEMO_Motor", "999999");
+        let z = zuordnung("DEMO_Motor", "40.0.0", "DEMO_Motor.rod");
+        let kandidaten = mehrdeutig(&db, &z);
+        assert_eq!(kandidaten.len(), 2);
+
+        db.asam_katalog_bestaetigen("1K0 907 530 AA", 0x01, "DEMO_Motor.rod", &kandidaten[1]).unwrap();
+
+        let r = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Gueltig));
+        match r.ergebnis {
+            AsamErgebnis::Eindeutig(k) => assert_eq!(k, kandidaten[1]),
+            other => panic!("erwartet Eindeutig (bestätigt), war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bestaetigung_nach_geaenderter_quelle_erkannt() {
+        // Review Focus: eine Bestätigung, deren Quelle inhaltlich geändert
+        // reimportiert wurde (gleicher Dateiname, andere Datensatz-ID), darf
+        // NICHT blind weiterverwendet werden.
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        eintrag_anlegen(&db, "Lokale Prüfung", "1", "Installation", "DEMO_Motor.rod", "DEMO_Motor", "999999");
+        let z = zuordnung("DEMO_Motor", "40.0.0", "DEMO_Motor.rod");
+        let kandidaten = mehrdeutig(&db, &z);
+        db.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &kandidaten[1]).unwrap();
+
+        // dieselbe Quelle ("Lokale Prüfung") liefert jetzt eine andere Datensatz-ID
+        // für denselben Dateinamen
+        db.con.execute("UPDATE asam_katalog_eintrag SET datensatz_id = '888888' WHERE sammlung = 'Installation'", []).unwrap();
+
+        let r = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Geaendert));
+        // weiterhin die aktuelle (rohe) Kandidatenliste, keine stille Übernahme
+        match r.ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
+            other => panic!("erwartet weiterhin Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bestaetigung_nach_entfernter_quelle_erkannt() {
+        let db = Db::im_speicher().unwrap();
+        let q1 = eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        let z = zuordnung("DEMO_Motor", "30.0.0", "DEMO_Motor.rod");
+        let k = match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Eindeutig(k) => k,
+            other => panic!("erwartet Eindeutig, war {other:?}"),
+        };
+        db.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &k).unwrap();
+
+        // einzige Quelle dieses Dateinamens entfernt — kein Kandidat mehr
+        assert!(db.quelle_entfernen(q1).unwrap());
+
+        let r = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Fehlt));
+        assert_eq!(r.ergebnis, AsamErgebnis::Keine, "Quelle entfernt — kein Kandidat mehr");
+    }
+
+    #[test]
+    fn bestaetigung_aufheben_entfernt_sie() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        eintrag_anlegen(&db, "Lokale Prüfung", "1", "Installation", "DEMO_Motor.rod", "DEMO_Motor", "999999");
+        let z = zuordnung("DEMO_Motor", "40.0.0", "DEMO_Motor.rod");
+        let kandidaten = mehrdeutig(&db, &z);
+        db.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &kandidaten[0]).unwrap();
+        assert!(matches!(db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap().ergebnis, AsamErgebnis::Eindeutig(_)));
+
+        assert!(db.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod").unwrap());
+        assert!(!db.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod").unwrap(), "zweites Aufheben: keine mehr da");
+
+        let r = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap();
+        assert_eq!(r.bestaetigung, None);
+        match r.ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
+            other => panic!("erwartet wieder das rohe Resolver-Ergebnis Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verschiedene_dateinamen_desselben_geraets_unabhaengig_bestaetigt() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        eintrag_anlegen(&db, "Lokale Prüfung", "1", "Installation", "DEMO_Motor.rod", "DEMO_Motor", "999999");
+        eintrag_anlegen(&db, "Installer-Stand", "1", "30.0.0", "DEMO_Getriebe.rod", "DEMO_Getriebe", "111111");
+        eintrag_anlegen(&db, "Lokale Prüfung", "1", "Installation", "DEMO_Getriebe.rod", "DEMO_Getriebe", "222222");
+
+        let motor = zuordnung("DEMO_Motor", "40.0.0", "DEMO_Motor.rod");
+        let getriebe = zuordnung("DEMO_Getriebe", "40.0.0", "DEMO_Getriebe.rod");
+        let motor_kandidaten = mehrdeutig(&db, &motor);
+
+        // nur die Motor-Datei bestätigen
+        db.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &motor_kandidaten[0]).unwrap();
+
+        let r_motor = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &motor).unwrap();
+        assert!(matches!(r_motor.ergebnis, AsamErgebnis::Eindeutig(_)));
+
+        // die Getriebe-Datei desselben Geräts bleibt unberührt (weiterhin mehrdeutig)
+        let r_getriebe = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &getriebe).unwrap();
+        assert_eq!(r_getriebe.bestaetigung, None);
+        match r_getriebe.ergebnis {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
+            other => panic!("erwartet weiterhin Mehrdeutig für die Getriebe-Datei, war {other:?}"),
         }
     }
 }
