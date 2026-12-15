@@ -13,7 +13,7 @@
 //! Antwort stehen nicht im Scan und darum auch nicht hier.
 
 use super::anzeigenamen::{Anzeigenamen, Eintrag, Geraeteadresse, Rohstand};
-use super::asam_katalog::{AsamErgebnis, AsamZuordnungsErgebnis};
+use super::asam_katalog::{zusatztext, AsamErgebnis, AsamZuordnungsErgebnis};
 use super::Db;
 use crate::report::{ModuleReport, ScanReport};
 use anyhow::Result;
@@ -317,6 +317,12 @@ impl Db {
                                     a = &z.rod
                                 ));
                             }
+                            // Review-Fund: bisher nur bei `Mehrdeutig` ein Hinweis — weder der
+                            // positive Treffer (`Eindeutig`) noch eine ungültig gewordene
+                            // Bestätigung (`Geaendert`/`Fehlt`) erschienen hier.
+                            if let Some(t) = zusatztext(&erg) {
+                                g.hinweise.push(t);
+                            }
                             g.asam_katalog.push(erg);
                         }
                     }
@@ -402,6 +408,74 @@ mod tests {
         assert_eq!(db.asam_katalog_zuordnung("9Z9906021A", 0x01, &z).unwrap(), g.asam_katalog[0]);
         assert!(g.hinweise.iter().any(|h| h.contains("mehrdeutig")), "{:?}", g.hinweise);
         assert_eq!(g.stand, Stand::Mehrdeutig, "{:?}", g);
+    }
+
+    /// Review-Fund (Finding 4): bei `Eindeutig` erscheint bisher NICHTS in
+    /// `hinweise` — der Nutzer sieht den Treffer nur über den (umständlicheren)
+    /// Weg der Teileansicht. `datenabdeckung` muss den Treffer auch hier nennen.
+    #[test]
+    fn datenabdeckung_nennt_eindeutigen_asam_treffer_als_hinweis() {
+        let db = Db::im_speicher().unwrap();
+        let paket = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"9Z9906021A\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&paket, crate::db::QuellArt::User).unwrap();
+        let source_id = db.quelle_anlegen(crate::db::QuellArt::Community, "Installer-Stand", "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                 VALUES (?1, '30.0.0', 'DEMO_Motor.rod', 'DEMO_Motor', '123456', '', '')",
+                rusqlite::params![source_id],
+            )
+            .unwrap();
+
+        let scan = ScanReport { created: "2026-12-15 10:00".into(), modules: vec![modul("UDS", Some(0x01), "Motor", &["9Z9906021A  0001"])], ..Default::default() };
+        let a = db.datenabdeckung(&scan).unwrap();
+        let g = &a.geraete[0];
+        assert_eq!(g.asam_katalog.len(), 1, "{:?}", g.asam_katalog);
+        assert!(matches!(g.asam_katalog[0].ergebnis, AsamErgebnis::Eindeutig(_)), "{:?}", g.asam_katalog);
+        assert!(g.hinweise.iter().any(|h| h.contains("Installer-Stand") && h.contains("123456")), "{:?}", g.hinweise);
+    }
+
+    /// Review-Fund (Finding 4): bei einer jetzt ungültigen Bestätigung
+    /// (`Geaendert`, auch bei `Eindeutig`) erscheint bisher kein Warnhinweis in
+    /// `hinweise`.
+    #[test]
+    fn datenabdeckung_nennt_warnhinweis_bei_geaenderter_bestaetigung() {
+        let db = Db::im_speicher().unwrap();
+        let paket = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"9Z9906021A\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&paket, crate::db::QuellArt::User).unwrap();
+        let source_id = db.quelle_anlegen(crate::db::QuellArt::Community, "Installer-Stand", "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                 VALUES (?1, '30.0.0', 'DEMO_Motor.rod', 'DEMO_Motor', '123456', '', '')",
+                rusqlite::params![source_id],
+            )
+            .unwrap();
+
+        let z = crate::db::diagnosedaten::AsamZuordnung { name: "DEMO_Motor".into(), version: "30.0.0".into(), rod: "DEMO_Motor.rod".into() };
+        let kandidat = match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Eindeutig(k) => k,
+            other => panic!("erwartet Eindeutig, war {other:?}"),
+        };
+        db.asam_katalog_bestaetigen("9Z9906021A", 0x01, "DEMO_Motor.rod", &kandidat).unwrap();
+        // einzige Quelle liefert jetzt eine andere Datensatz-ID — Bestätigung ungültig,
+        // Resolver bleibt trotzdem Eindeutig (nur dieser eine Kandidat existiert)
+        db.con.execute("UPDATE asam_katalog_eintrag SET datensatz_id = '777777' WHERE source_id = ?1", rusqlite::params![source_id]).unwrap();
+
+        let scan = ScanReport { created: "2026-12-15 10:00".into(), modules: vec![modul("UDS", Some(0x01), "Motor", &["9Z9906021A  0001"])], ..Default::default() };
+        let a = db.datenabdeckung(&scan).unwrap();
+        let g = &a.geraete[0];
+        assert!(matches!(g.asam_katalog[0].ergebnis, AsamErgebnis::Eindeutig(_)), "{:?}", g.asam_katalog);
+        assert_eq!(g.asam_katalog[0].bestaetigung, Some(crate::db::asam_katalog::AsamPruefstand::Geaendert));
+        assert!(g.hinweise.iter().any(|h| h.contains("geändert")), "{:?}", g.hinweise);
     }
 
     #[test]
