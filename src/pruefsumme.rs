@@ -39,10 +39,10 @@ pub enum Algorithmus {
     Xor,
 }
 
-/// Berechnet die Prüfsumme von `bytes` nach `algo`. Reine Funktion, keine
-/// Fehlerquelle — ungültige Parameter (z. B. `breite` außerhalb von
-/// 8/16/32) werden in [`Algorithmus::Additiv`] auf die nächstliegende
-/// sinnvolle Breite abgebildet, siehe dort.
+/// Berechnet die Prüfsumme von `bytes` nach `algo`. Reine Funktion; setzt
+/// voraus, dass eine mitgegebene [`Algorithmus::Additiv`]-Breite bereits
+/// geprüft ist (8/16/32 — das stellt `plugins::pruefsumme_profil` beim Laden
+/// sicher), siehe [`maske_fuer_breite`].
 pub fn berechnen(algo: &Algorithmus, bytes: &[u8]) -> u64 {
     match *algo {
         Algorithmus::Crc16 { poly, init, refin, refout, xorout } => {
@@ -59,14 +59,16 @@ pub fn berechnen(algo: &Algorithmus, bytes: &[u8]) -> u64 {
     }
 }
 
-/// Bitmaske für eine Additiv-Breite. Nur 8/16/32 sind sinnvoll (passend zu
-/// den üblichen Byte-Bild-Wortbreiten); jede andere Breite wird auf 32 Bit
-/// begrenzt, damit die Funktion nicht überläuft oder panict.
+/// Bitmaske für eine Additiv-Breite. Nur 8/16/32 sind gültig (passend zu den
+/// üblichen Byte-Bild-Wortbreiten); jede andere Breite ist ein Lade-Zeit-
+/// Fehler (siehe `plugins::pruefsumme_profil`) und erreicht diese Funktion
+/// nie — kein stiller Fallback mehr auf 32 Bit.
 fn maske_fuer_breite(breite: u8) -> u64 {
     match breite {
         8 => 0xFF,
         16 => 0xFFFF,
-        _ => 0xFFFF_FFFF,
+        32 => 0xFFFF_FFFF,
+        _ => unreachable!("Additiv-Breite {breite} ist ungültig — muss bereits beim Laden abgelehnt worden sein"),
     }
 }
 
@@ -231,6 +233,11 @@ pub fn pruefen(bild: &[u8], p: &Profil) -> Result<Befund> {
 
 /// Korrigiert die Prüfsumme in `bild` nach `p`, falls sie falsch ist.
 /// Gibt zurück, ob etwas geändert wurde.
+///
+/// Liest das Feld nach dem Schreiben zur Sicherheit noch einmal: weicht es
+/// vom erwarteten Wert ab, meldet die Funktion einen Fehler statt `Ok(true)`
+/// — „korrigiert“ ist so nur möglich, wenn das Schreiben tatsächlich
+/// angekommen ist.
 pub fn korrigieren(bild: &mut [u8], p: &Profil) -> Result<bool> {
     let eingabe = gesammelte_bytes(bild, p)?;
     let erwartet = berechnen(&p.algorithmus, &eingabe);
@@ -239,6 +246,13 @@ pub fn korrigieren(bild: &mut [u8], p: &Profil) -> Result<bool> {
         return Ok(false);
     }
     schreibe_wert(bild, p, erwartet)?;
+    let nachher = lese_wert(bild, p)?;
+    if nachher != erwartet {
+        bail!(
+            "Prüfsumme „{name}“: nach dem Schreiben steht 0x{nachher:X} im Feld, erwartet war 0x{erwartet:X}.",
+            name = p.name
+        );
+    }
     Ok(true)
 }
 

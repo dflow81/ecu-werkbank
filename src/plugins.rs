@@ -208,12 +208,55 @@ fn pruefsumme_algorithmus(r: AlgorithmusRoh, profil_name: &str) -> Result<pruefs
     }
 }
 
+/// Ergebnisbreite (Bit) eines Algorithmus — für den Lade-Zeit-Abgleich mit
+/// der Feldbreite `breite` des Profils. Crc16/Crc32/Xor liefern immer dieselbe
+/// Breite; bei Additiv ist es die eigene, ebenfalls geprüfte Breite.
+fn algorithmus_breite(algo: &pruefsumme::Algorithmus) -> u8 {
+    match *algo {
+        pruefsumme::Algorithmus::Crc16 { .. } => 16,
+        pruefsumme::Algorithmus::Crc32 { .. } => 32,
+        pruefsumme::Algorithmus::Additiv { breite } => breite,
+        pruefsumme::Algorithmus::Xor => 8,
+    }
+}
+
 /// Roh-Profil in den geprüften [`pruefsumme::Profil`] umwandeln.
+///
+/// Prüft zusätzlich zur reinen Umwandlung, dass die Feldbreite `breite` (und
+/// bei Additiv die algorithmuseigene Breite) eine der unterstützten Breiten
+/// 8/16/32 Bit ist und dass der Algorithmus nicht mehr Bits liefert, als das
+/// Feld aufnehmen kann — sonst schriebe `korrigieren` nichts, zu wenig, oder
+/// (bei sehr großer Breite) über das Feld hinaus in die Datei.
 fn pruefsumme_profil(r: PruefsummeRoh) -> Result<pruefsumme::Profil> {
     if r.name.trim().is_empty() {
         bail!(tr!("Prüfsumme ohne Namen"));
     }
     let algorithmus = pruefsumme_algorithmus(r.algorithmus, &r.name)?;
+    if let pruefsumme::Algorithmus::Additiv { breite } = algorithmus {
+        if !matches!(breite, 8 | 16 | 32) {
+            bail!(tr!(
+                "Prüfsumme „{a}“: additiv-Breite {b} ist ungültig (erlaubt sind nur 8, 16 oder 32 Bit)",
+                a = r.name,
+                b = breite
+            ));
+        }
+    }
+    if !matches!(r.breite, 8 | 16 | 32) {
+        bail!(tr!(
+            "Prüfsumme „{a}“: Feldbreite {b} ist ungültig (erlaubt sind nur 8, 16 oder 32 Bit)",
+            a = r.name,
+            b = r.breite
+        ));
+    }
+    let algo_breite = algorithmus_breite(&algorithmus);
+    if algo_breite > r.breite {
+        bail!(tr!(
+            "Prüfsumme „{a}“: Algorithmus liefert {b} Bit, das Feld ist aber nur {c} Bit breit",
+            a = r.name,
+            b = algo_breite,
+            c = r.breite
+        ));
+    }
     Ok(pruefsumme::Profil { name: r.name, bereiche: r.bereiche, algorithmus, summe_bei: r.summe_bei, breite: r.breite, big_endian: r.big_endian })
 }
 
@@ -759,6 +802,108 @@ xorout = 0x0000
             }
             _ => panic!("falscher Algorithmus: {:?}", profil.algorithmus),
         }
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn ungueltige_feldbreite_wird_beim_laden_abgelehnt() {
+        let (basis, o) = ordner_mit(
+            "pruefbreite",
+            r#"[plugin]
+name = "PruefBreite"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 4]]
+summe_bei = 4
+breite = 4
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "xor"
+"#,
+            &[],
+        );
+        let e = Plugin::laden(&o).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains("beispiel"), "{text}");
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn breitere_algorithmus_ausgabe_als_feldbreite_wird_beim_laden_abgelehnt() {
+        let (basis, o) = ordner_mit(
+            "pruefzubreit",
+            r#"[plugin]
+name = "PruefZuBreit"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 4]]
+summe_bei = 4
+breite = 16
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "crc32"
+poly = 0x04C11DB7
+init = 0xFFFFFFFF
+refin = true
+refout = true
+xorout = 0xFFFFFFFF
+"#,
+            &[],
+        );
+        let e = Plugin::laden(&o).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains("beispiel"), "{text}");
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn ungueltige_additiv_breite_wird_beim_laden_abgelehnt() {
+        let (basis, o) = ordner_mit(
+            "pruefadditivbreite",
+            r#"[plugin]
+name = "PruefAdditivBreite"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 4]]
+summe_bei = 4
+breite = 8
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "additiv"
+breite = 4
+"#,
+            &[],
+        );
+        let e = Plugin::laden(&o).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains("beispiel"), "{text}");
+        let _ = std::fs::remove_dir_all(basis);
+    }
+
+    #[test]
+    fn sehr_grosse_feldbreite_wird_beim_laden_abgelehnt() {
+        let (basis, o) = ordner_mit(
+            "pruefriesig",
+            r#"[plugin]
+name = "PruefRiesig"
+
+[[pruefsumme]]
+name = "beispiel"
+bereiche = [[0, 4]]
+summe_bei = 4
+breite = 80
+big_endian = true
+[pruefsumme.algorithmus]
+typ = "xor"
+"#,
+            &[],
+        );
+        let e = Plugin::laden(&o).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains("beispiel"), "{text}");
         let _ = std::fs::remove_dir_all(basis);
     }
 
