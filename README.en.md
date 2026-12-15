@@ -1398,6 +1398,15 @@ missing or differently wanted texts are entered as `[[fehlerart]]` in the data p
 own take precedence). Typos in the package are reported, not silently skipped. Plan and
 structure: [ROADMAP.md](ROADMAP.md), “Plan: Fahrzeug-Datenbank”.
 
+**Text catalogue assignment (ASAM):** When a recognised control unit has an ASAM diagnostic
+reference (live diagnosis or data package), ECUWerkbank automatically shows the matching entry
+from an imported text catalogue — source, revision, record ID and readable sections (software
+info, data coverage, vehicle database). With several matching entries a candidate list appears
+for confirmation, just like with the label assignment. The text catalogue remains a pure
+reference source for fault texts, measured-value names and adaptation channels — only this
+display link is new, and only for live diagnosis/data package; the scan report import is
+unchanged.
+
 ### Texts for measured values with text numbers (TP 2.0)
 
 Some measured values are delivered by the control unit as a text number (formula F25);

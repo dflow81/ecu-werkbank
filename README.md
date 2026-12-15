@@ -1432,6 +1432,15 @@ eingebaut; fehlende oder anders gewünschte Texte trägt man als `[[fehlerart]]`
 Datenpaket ein (eigene haben Vorrang). Tippfehler im Paket werden gemeldet,
 nicht still übergangen. Plan und Aufbau: [ROADMAP.md](ROADMAP.md), „Plan: Fahrzeug-Datenbank“.
 
+**Textkatalog-Zuordnung (ASAM):** Hat ein erkanntes Steuergerät eine ASAM-Diagnosereferenz
+(Live-Diagnose oder Datenpaket), zeigt ECUWerkbank automatisch den passenden Eintrag aus einem
+importierten Textkatalog — Quelle, Datenstand, Datensatz-ID und lesbare Abschnitte (Software-Info,
+Datenabdeckung, Fahrzeug-Datenbank). Bei mehreren passenden Einträgen erscheint eine
+Kandidatenliste zur Bestätigung, wie bei der Labelzuordnung. Der Textkatalog bleibt dabei eine
+reine Referenzquelle für Fehlertexte, Messwertnamen und Anpassungskanäle — nur dieser
+Anzeige-Link ist neu, und nur für Live-Diagnose/Datenpaket; der Scan-Report-Import ist
+unverändert.
+
 ### Texte für Messwerte mit Textnummer (TP 2.0)
 
 Manche Messwerte liefert das Steuergerät als Textnummer (Formel F25), ECUWerkbank zeigt

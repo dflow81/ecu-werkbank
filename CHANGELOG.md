@@ -46,6 +46,12 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Bild steht) — reine Datei-Mathematik, fasst nie das Fahrzeug an. Es wird kein Profil für eine echte VAG-
   oder Hersteller-Steuergeräte-Familie mitgeliefert, nur der generische Algorithmus-Kern und öffentliche
   Testvektoren.
+- **Textkatalog-Zuordnung (ASAM):** Hat ein Steuergerät eine ASAM-Diagnosereferenz (Live-Diagnose oder
+  Datenpaket), wird automatisch der passende Eintrag aus einem importierten Textkatalog angezeigt —
+  Quelle, Datenstand, Datensatz-ID und lesbare Abschnitte (Software-Info, Datenabdeckung,
+  Fahrzeug-Datenbank). Bei mehreren passenden Einträgen erscheint eine Kandidatenliste zur Bestätigung,
+  wie bei der Labelzuordnung, erneut geprüft bei Reimport. Betrifft nur Live-Diagnose/Datenpaket; der
+  Scan-Report-Import ist unverändert, der Textkatalog bleibt eine reine Referenzquelle.
 
 ### Geändert
 - **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur
