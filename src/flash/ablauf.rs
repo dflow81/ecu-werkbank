@@ -249,12 +249,23 @@ fn lauf_innen(uds: &Uds, tp: &dyn Transport, be: &Backend, plan: &FlashPlan, fz:
 
     // 1+2: erweiterte Sitzung, Fehlerspeicher und Kommunikation aus — oder Wiederaufnahme
     fortschritt(Schritt::Sitzung);
-    match uds.diagnostic_session(uds::SESSION_EXTENDED) {
+    let sitzung = uds.diagnostic_session(uds::SESSION_EXTENDED);
+    // Identität unmittelbar vor allem Schreibenden selbst prüfen — die Vorprüfung kann
+    // veraltet sein (andere Verbindung, anderes Fahrzeug). Fehlende Angaben im Plan hat
+    // die Vorprüfung bestätigen lassen; ein Widerspruch bricht ab, nichts gesendet.
+    let id = sitzung.as_ref().ok().map(|_| vorpruefung::identitaet(uds, plan));
+    // Manche Bootloader nehmen 10 03 an, liefern aber keine (oder eine eigene) Kennung. Liegt
+    // ein Abbruchstand mit genau diesem Plan vor, ist das die Wiederaufnahme — wie in der
+    // Vorprüfung entfällt dann die Identitätsprüfung. Passt die Kennung, gilt der normale Lauf.
+    let sitzung = match (sitzung, &id) {
+        (Ok(_), Some(b)) if !b.ok && !b.uebergehbar && stand_lesen(fz, tx).is_some_and(|st| st.plan == *plan) => {
+            Err(anyhow!(tr!("Kennung im Bootloader nicht lesbar: {a}", a = b.text)))
+        }
+        (s, _) => s,
+    };
+    match sitzung {
         Ok(_) => {
-            // Identität unmittelbar vor allem Schreibenden selbst prüfen — die Vorprüfung kann
-            // veraltet sein (andere Verbindung, anderes Fahrzeug). Fehlende Angaben im Plan hat
-            // die Vorprüfung bestätigen lassen; ein Widerspruch bricht hier ab, nichts gesendet.
-            let id = vorpruefung::identitaet(uds, plan);
+            let id = id.unwrap_or_else(|| vorpruefung::identitaet(uds, plan));
             if !id.ok && !id.uebergehbar {
                 bail!(tr!("Steuergerät passt nicht zum Plan — nichts geschrieben: {a}", a = id.text));
             }
@@ -788,6 +799,40 @@ mod tests {
         r.unwrap();
         assert!(schritte.contains(&Schritt::Wiederaufnahme));
         assert_eq!(sim_flash::zustand().software, "0002");
+    }
+
+    /// Bootloader, der die erweiterte Sitzung annimmt, aber keine Kennung liefert: mit
+    /// gespeichertem Stand desselben Plans geht es als Wiederaufnahme weiter (wie in der
+    /// Vorprüfung), statt an der Identitätsprüfung hängenzubleiben.
+    #[test]
+    fn wiederaufnahme_wenn_bootloader_erweiterte_sitzung_annimmt() {
+        let _u = umgebung(true);
+        let p = plan();
+        sim_vorbereiten(&p);
+        sim_flash::setze_fehler(Fehler::parse("abbruch:1,erweitert").unwrap());
+        assert!(lauf(&p).0.is_err());
+        let stand = wiederaufnahme_stand("TESTFZ", sim_flash::TX).expect("Stand");
+        assert!(sim_flash::zustand().im_bootloader);
+        let (r, schritte) = lauf(&stand);
+        let a = r.unwrap();
+        assert!(schritte.contains(&Schritt::Wiederaufnahme), "{schritte:?}");
+        assert_eq!(a.software_vorher, vec!["0001".to_string()], "aus dem gespeicherten Stand");
+        assert_eq!(sim_flash::zustand().software, "0002");
+        assert!(wiederaufnahme_stand("TESTFZ", sim_flash::TX).is_none());
+    }
+
+    /// Ohne gespeicherten Stand bleibt es dabei: keine Kennung, kein Schreiben.
+    #[test]
+    fn bootloader_ohne_stand_schreibt_nichts() {
+        let _u = umgebung(true);
+        let p = plan();
+        sim_vorbereiten(&p);
+        sim_flash::setze_fehler(Fehler::parse("abbruch:1,erweitert").unwrap());
+        assert!(lauf(&p).0.is_err());
+        stand_loeschen("TESTFZ", sim_flash::TX);
+        let (r, schritte) = lauf(&p);
+        assert!(format!("{:#}", r.unwrap_err()).contains("nichts geschrieben"));
+        assert!(!schritte.contains(&Schritt::Freischalten), "{schritte:?}");
     }
 
     #[test]

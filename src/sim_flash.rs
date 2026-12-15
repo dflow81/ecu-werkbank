@@ -13,7 +13,7 @@ pub const TEST_PROGRAMM: &[u8] = &[0x81, 0x93, 0x13, 0x57, 0x9B, 0xDF, 0x87, 0xA
 pub const TX: u16 = 0x7E5;
 pub const RX: u16 = 0x7ED;
 
-/// Fehlerbilder aus `flash=abbruch:<n>,crc,freischaltung,bootloader,pending`.
+/// Fehlerbilder aus `flash=abbruch:<n>,crc,freischaltung,bootloader,pending,ohnestatus,erweitert`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fehler {
     /// Nach dem n-ten Datenblock antwortet das Gerät einmal nicht und fällt in den Bootloader.
@@ -28,6 +28,9 @@ pub struct Fehler {
     pub pending: bool,
     /// Prüfsummen-Routine antwortet positiv, aber ohne Status-Byte.
     pub ohnestatus: bool,
+    /// Im Bootloader wird die erweiterte Sitzung (10 03) angenommen (statt abgelehnt);
+    /// die Kennung fehlt trotzdem.
+    pub erweitert: bool,
 }
 
 impl Fehler {
@@ -42,7 +45,8 @@ impl Fehler {
                 "bootloader" => f.bootloader = true,
                 "pending" => f.pending = true,
                 "ohnestatus" => f.ohnestatus = true,
-                _ => anyhow::bail!("flash={t}: unbekannt (abbruch:<n>, crc, freischaltung, bootloader, pending, ohnestatus)"),
+                "erweitert" => f.erweitert = true,
+                _ => anyhow::bail!("flash={t}: unbekannt (abbruch:<n>, crc, freischaltung, bootloader, pending, ohnestatus, erweitert)"),
             }
         }
         Ok(f)
@@ -228,7 +232,7 @@ impl Sim {
                 if !(1..=3).contains(&sub) {
                     return neg(sid, 0x12);
                 }
-                if self.im_bootloader && sub != 2 {
+                if self.im_bootloader && sub != 2 && !(sub == 3 && self.fehler.erweitert) {
                     return neg(sid, 0x22);
                 }
                 if sub != self.sitzung {
