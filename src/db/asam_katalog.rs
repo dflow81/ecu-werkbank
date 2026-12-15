@@ -49,10 +49,15 @@ pub(crate) fn asam_eintrag_parsen(schluessel: &str, wert: &str) -> Option<AsamEi
     if schluesselteile.len() != 3 || schluesselteile[0] != "ASAM" {
         return None;
     }
+    let [_, sammlung, dateiname] = schluesselteile[..] else { unreachable!("Länge oben geprüft") };
 
+    // Kopf des Werts dient nur der Formatprüfung (Muster „Dateiname · Sammlung ·
+    // Lesbarkeit"); Sammlung/Dateiname kommen aus dem strukturell geprüften
+    // Schlüssel, nicht aus diesem unstrukturierten Anzeigetext — der kann vom
+    // Schlüssel abweichen (z. B. andere Normalisierung von Sonderzeichen).
     let (kopf, rest) = wert.split_once(" | ")?;
     let kopfteile: Vec<&str> = kopf.split(" · ").collect();
-    let [dateiname, sammlung, _lesbarkeit] = kopfteile[..] else { return None };
+    let [_dateiname_kopf, _sammlung_kopf, _lesbarkeit] = kopfteile[..] else { return None };
 
     let mut asam_kennung = None;
     let mut datensatz_id = None;
@@ -166,5 +171,20 @@ mod tests {
             asam_eintrag_parsen("ASAM/30.0.0/DEMO_Motor.rod", "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Lesbare Abschnitte CMP, MWB"),
             None
         );
+    }
+
+    #[test]
+    fn sammlung_und_dateiname_stammen_aus_dem_schluessel_nicht_aus_dem_wert_kopf() {
+        // Schlüssel und Wert-Kopf laufen absichtlich auseinander (z. B. durch
+        // abweichende Normalisierung zwischen Schlüssel und Anzeigetext) —
+        // sammlung/dateiname müssen trotzdem den strukturell geprüften
+        // Schlüsselteilen entsprechen, nicht dem unstrukturierten Anzeigetext.
+        let e = asam_eintrag_parsen(
+            "ASAM/30.0.0/DEMO_Motor.rod",
+            "ANDERER_NAME.rod · 99.9.9 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456 | Lesbare Abschnitte CMP",
+        )
+        .unwrap();
+        assert_eq!(e.dateiname, "DEMO_Motor.rod", "Dateiname kommt aus dem Schlüssel");
+        assert_eq!(e.sammlung, "30.0.0", "Sammlung kommt aus dem Schlüssel");
     }
 }
