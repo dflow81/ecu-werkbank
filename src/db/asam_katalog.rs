@@ -170,15 +170,23 @@ impl Db {
     /// Gibt es mehrere Kandidaten mit demselben Dateinamen, wird zuerst versucht,
     /// über `asam_kennung == name` einzuschränken, danach — auf dem dadurch schon
     /// eingeschränkten Rest, nicht erneut auf der vollen Liste — über
-    /// `sammlung == version`. Beide Einschränkungen greifen jeweils nur, wenn das
-    /// zugehörige Zuordnungs-Feld selbst nicht leer ist UND die Einschränkung die
-    /// *aktuelle* Kandidatenliste nicht auf null reduziert (sonst bleibt die
-    /// bisherige Liste unverändert bestehen). Die Verkettung ist wichtig: würde
-    /// der Versionsfilter stattdessen unabhängig auf die volle Ausgangsliste
+    /// `sammlung == version`. Die Verkettung ist wichtig: würde der
+    /// Versionsfilter stattdessen unabhängig auf die volle Ausgangsliste
     /// angewendet, könnte er einen Kandidaten liefern, dessen `asam_kennung` dem
-    /// gemeldeten `name` widerspricht — eine leere `name`/`version` darf ohnehin
-    /// nie allein durch ein ebenso leeres/fehlendes Katalogfeld zu einer
-    /// scheinbaren Eindeutigkeit führen.
+    /// gemeldeten `name` widerspricht.
+    ///
+    /// Eine leere `name`/`version` darf nie allein durch ein ebenso leeres/fehlendes
+    /// Katalogfeld zu einer scheinbaren Eindeutigkeit führen — deshalb wird der
+    /// jeweilige Filter nur angewendet, wenn das Zuordnungs-Feld selbst nicht leer
+    /// ist. Dabei sind zwei leere Zwischenergebnisse zu unterscheiden: Ist `name`
+    /// selbst leer, wird der Namensfilter komplett übersprungen (die bisherige
+    /// Liste bleibt unverändert). Ist `name` dagegen NICHT leer, aber kein
+    /// einziger Kandidat passt dazu, ist das ein echtes Nicht-Treffen (das Gerät
+    /// meldet eine ASAM-Kennung, die zu keinem Katalogeintrag mit diesem
+    /// Dateinamen gehört) — dann liefert die Funktion sofort [`AsamErgebnis::Keine`],
+    /// statt mit der vollen (unbereinigten) Liste weiterzumachen; sonst könnte der
+    /// nachfolgende Versionsfilter einen Kandidaten treffen, dessen `asam_kennung`
+    /// dem gemeldeten `name` aktiv widerspricht.
     pub fn asam_katalog_kandidaten(&self, z: &AsamZuordnung) -> Result<AsamErgebnis> {
         let basisname = basisname(&z.rod);
 
@@ -207,9 +215,14 @@ impl Db {
 
         if !z.name.is_empty() {
             let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.asam_kennung == z.name).collect();
-            if !eingeschraenkt.is_empty() {
-                aktuelle = eingeschraenkt;
+            if eingeschraenkt.is_empty() {
+                // `name` ist nicht leer, aber kein Kandidat passt dazu — echtes
+                // Nicht-Treffen, nicht nur ein übersprungener Filter. Mit der
+                // vollen Liste weiterzumachen würde dem Versionsfilter erlauben,
+                // einen zum `name` widersprüchlichen Kandidaten zu treffen.
+                return Ok(AsamErgebnis::Keine);
             }
+            aktuelle = eingeschraenkt;
         }
 
         if !z.version.is_empty() {
@@ -434,6 +447,42 @@ mod tests {
             }
             other => panic!("erwartet Mehrdeutig mit {{K2, K3}}, war {other:?}"),
         }
+    }
+
+    /// Re-Review-Fund zu `versionsfilter_wirkt_nur_auf_die_bereits_namensgefilterten_kandidaten`:
+    /// passt der Namensfilter auf KEINEN einzigen Kandidaten (nicht weil `name`
+    /// leer ist, sondern weil keiner zur gemeldeten Kennung passt), darf das
+    /// nicht wie ein übersprungener Filter behandelt werden — sonst sucht der
+    /// Versionsfilter wieder auf der vollen, unbereinigten Liste und kann einen
+    /// Kandidaten liefern, dessen `asam_kennung` dem gemeldeten `name` aktiv
+    /// widerspricht.
+    #[test]
+    fn kein_falscher_treffer_wenn_name_zu_keinem_kandidaten_passt() {
+        let db = Db::im_speicher().unwrap();
+        // Keiner der beiden Kandidaten hat die gemeldete Kennung "A".
+        eintrag_anlegen(&db, "Katalog K1", "1", "X", "DEMO_Motor.rod", "FREMD", "111111");
+        eintrag_anlegen(&db, "Katalog K2", "1", "Y", "DEMO_Motor.rod", "FREMD2", "222222");
+
+        let z = zuordnung("A", "X", "DEMO_Motor.rod");
+        let ergebnis = db.asam_katalog_kandidaten(&z).unwrap();
+        // K1 passt zufällig über die Sammlung ("X") — darf aber NICHT als
+        // Eindeutig zurückkommen, da seine asam_kennung ("FREMD") dem
+        // gemeldeten name ("A") widerspricht.
+        assert_ne!(
+            ergebnis,
+            AsamErgebnis::Eindeutig(AsamKandidat {
+                quelle_id: 1,
+                quelle: "Katalog K1".into(),
+                quelle_version: "1".into(),
+                sammlung: "X".into(),
+                asam_kennung: "FREMD".into(),
+                datensatz_id: "111111".into(),
+                vorhanden: vec![],
+                offen: vec![],
+            }),
+            "K1 (FREMD) widerspricht dem gemeldeten name und darf nicht als Treffer zurückkommen"
+        );
+        assert_eq!(ergebnis, AsamErgebnis::Keine, "kein Kandidat passt zur gemeldeten ASAM-Kennung");
     }
 
     #[test]
