@@ -261,6 +261,21 @@ impl Db {
                     ein.execute(params![q, art.sql(), d, "", kennung, kennung_schluessel(kennung), 0, text, text.to_lowercase()])?;
                 }
             }
+            // zusätzlich zur normalen Kennung→Text-Zeile oben: Zeilen, die eine
+            // konkrete .rod-Katalogdatei beschreiben (Schlüssel `ASAM/…`),
+            // strukturiert ablegen (Task „Diagnosekataloge Steuergeräten
+            // zuordnen"). Unerwartetes Format oder eine normale Kennung ergibt
+            // `None` und wird hier übersprungen — die Zeile bleibt oben als
+            // gewöhnlicher Volltext erhalten.
+            let mut asam_ein = tx.prepare(
+                "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (kennung, text) in &k.rod_textkatalog {
+                if let Some(e) = super::asam_katalog::asam_eintrag_parsen(kennung, text) {
+                    asam_ein.execute(params![q, e.sammlung, e.dateiname, e.asam_kennung, e.datensatz_id, e.vorhanden.join(","), e.offen.join(",")])?;
+                }
+            }
             for f in &k.quelle_datei {
                 for (i, zeile) in f.zeilen.iter().enumerate() {
                     let kennung = label_kennung(zeile);
@@ -456,6 +471,113 @@ zeilen = ["B060,0,Grundeinstellung Test"]
         let q = db.quellen().unwrap();
         assert_eq!((q.len(), q[0].zeilen), (1, 8));
         assert_eq!(db.katalog_suchen("neu", Suchfeld::Text, 10).unwrap().1, 0);
+    }
+
+    /// Erfundene Beispieldaten: ASAM-Katalogeinträge im `[rod_textkatalog]`
+    /// (siehe `asam_katalog::asam_eintrag_parsen`).
+    const ASAM_BEISPIEL: &str = r#"
+[quelle]
+name = "ASAM-Testkatalog"
+version = "1"
+
+[rod_textkatalog]
+"000003" = "100m - 125m,7,02562"
+"ASAM/30.0.0/DEMO_Motor.rod" = "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456 | Lesbare Abschnitte CMP, MWB"
+"ASAM/Installation/DEMO_Getriebe.rod" = "DEMO_Getriebe.rod · Installation · Teilweise lesbar | ASAM-Kennung DEMO_Getriebe | Datensatz-ID 0087654321 | Lesbare Abschnitte CMP | Offene Abschnitte MWB"
+"#;
+
+    #[test]
+    fn import_speichert_asam_eintraege_strukturiert() {
+        let db = Db::im_speicher().unwrap();
+        db.textkatalog_importieren(&Textkatalog::aus_text(ASAM_BEISPIEL).unwrap()).unwrap();
+
+        // genau 2 ASAM-Zeilen, die normale Kennung-Zeile landet nicht dort
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM asam_katalog_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 2);
+
+        let treffer = db.asam_eintraege_fuer("DEMO_Motor.rod").unwrap();
+        assert_eq!(treffer.len(), 1);
+        let (_, e) = &treffer[0];
+        assert_eq!(e.sammlung, "30.0.0");
+        assert_eq!(e.dateiname, "DEMO_Motor.rod");
+        assert_eq!(e.asam_kennung, "DEMO_Motor");
+        assert_eq!(e.datensatz_id, "123456");
+        assert_eq!(e.vorhanden, vec!["CMP".to_string(), "MWB".to_string()]);
+        assert_eq!(e.offen, Vec::<String>::new());
+
+        let treffer2 = db.asam_eintraege_fuer("DEMO_Getriebe.rod").unwrap();
+        assert_eq!(treffer2.len(), 1);
+        assert_eq!(treffer2[0].1.datensatz_id, "0087654321", "führende Null bleibt erhalten");
+
+        // die normale text_catalog-Zeile für die ASAM-Kennung bleibt bestehen
+        // (Volltextsuche unverändert)
+        let n: i64 = db.con.query_row("SELECT COUNT(*) FROM text_catalog WHERE ident = ?1", params!["ASAM/30.0.0/DEMO_Motor.rod"], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn import_ueberspringt_asam_zeile_mit_unerwartetem_format_ohne_absturz() {
+        let db = Db::im_speicher().unwrap();
+        let kaputt = r#"
+[quelle]
+name = "ASAM-Testkatalog kaputt"
+version = "1"
+
+[rod_textkatalog]
+"ASAM/30.0.0/DEMO_Motor.rod" = "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456 | Lesbare Abschnitte CMP, MWB"
+"ASAM/30.0.0/DEMO_Kaputt.rod" = "kein gültiges ASAM-Wertformat"
+"#;
+        let k = Textkatalog::aus_text(kaputt).unwrap();
+        let e = db.textkatalog_importieren(&k).unwrap();
+        assert_eq!(e.katalog_texte, 2, "Import läuft trotz kaputter ASAM-Zeile vollständig durch");
+
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM asam_katalog_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 1, "nur die gültige Zeile landet strukturiert");
+        assert_eq!(db.asam_eintraege_fuer("DEMO_Motor.rod").unwrap().len(), 1);
+        assert!(db.asam_eintraege_fuer("DEMO_Kaputt.rod").unwrap().is_empty());
+
+        // beide Zeilen bleiben als Volltext erhalten
+        let n: i64 = db.con.query_row("SELECT COUNT(*) FROM text_catalog WHERE source_id = ?1", params![e.quelle_id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn reimport_derselben_quelle_ersetzt_asam_eintraege_ohne_duplikate() {
+        let db = Db::im_speicher().unwrap();
+        let erste = r#"
+[quelle]
+name = "ASAM-Testkatalog Reimport"
+version = "1"
+
+[rod_textkatalog]
+"ASAM/30.0.0/DEMO_Motor.rod" = "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456 | Lesbare Abschnitte CMP, MWB"
+"ASAM/30.0.0/DEMO_Getriebe.rod" = "DEMO_Getriebe.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Getriebe | Datensatz-ID 654321 | Lesbare Abschnitte CMP"
+"#;
+        let e1 = db.textkatalog_importieren(&Textkatalog::aus_text(erste).unwrap()).unwrap();
+        let alte_quelle = e1.quelle_id;
+        assert_eq!(db.con.query_row::<i64, _, _>("SELECT COUNT(*) FROM asam_katalog_eintrag", [], |r| r.get(0)).unwrap(), 2);
+
+        let zweite = r#"
+[quelle]
+name = "ASAM-Testkatalog Reimport"
+version = "2"
+
+[rod_textkatalog]
+"ASAM/30.0.0/DEMO_Motor.rod" = "DEMO_Motor.rod · 30.0.0 · Teilweise lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 999999 | Lesbare Abschnitte CMP | Offene Abschnitte MWB"
+"#;
+        db.textkatalog_importieren(&Textkatalog::aus_text(zweite).unwrap()).unwrap();
+
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM asam_katalog_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 1, "keine Duplikate nach Reimport derselben Quelle");
+        // die alte DEMO_Getriebe-Zeile ist keine Waise: sie ist (durch
+        // ON DELETE CASCADE beim Ersetzen der data_source-Zeile) komplett weg,
+        // nicht nur ungenutzt
+        assert!(db.asam_eintraege_fuer("DEMO_Getriebe.rod").unwrap().is_empty());
+
+        let treffer = db.asam_eintraege_fuer("DEMO_Motor.rod").unwrap();
+        assert_eq!(treffer.len(), 1);
+        assert_eq!(treffer[0].0, alte_quelle, "Quelle gleichen Namens behält ihre id");
+        assert_eq!(treffer[0].1.datensatz_id, "999999");
     }
 
     #[test]

@@ -26,6 +26,10 @@ pub struct AsamEintrag {
     pub offen: Vec<String>,
 }
 
+use super::Db;
+use anyhow::Result;
+use rusqlite::params;
+
 /// Bekannte Label/Wert-Felder im Rest eines ASAM-Katalogwerts (nach dem Kopf).
 /// Unbekannte Labels werden ignoriert (Vorwärtskompatibilität mit künftigen
 /// Katalogfeldern), siehe [`asam_eintrag_parsen`].
@@ -102,6 +106,41 @@ fn label_und_wert(segment: &str) -> Option<(&'static str, &str)> {
 /// `", "`-getrennte Liste (z. B. Abschnittsnamen), getrimmt.
 fn liste(s: &str) -> Vec<String> {
     s.split(", ").map(|t| t.trim().to_string()).collect()
+}
+
+/// `,`-getrennte Liste wie in der Datenbank abgelegt (siehe
+/// [`Db::asam_eintraege_fuer`]), leere Einträge werden übersprungen — so
+/// ergibt ein leerer Text eine leere Liste statt `[""]`.
+fn liste_aus_spalte(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+impl Db {
+    /// Strukturierte ASAM-Katalogeinträge zu einer `.rod`-Datei (über alle
+    /// Quellen, falls mehrere Kataloge dieselbe Datei beschreiben).
+    /// `i64` ist die `source_id` der jeweiligen Katalogquelle.
+    pub fn asam_eintraege_fuer(&self, dateiname: &str) -> Result<Vec<(i64, AsamEintrag)>> {
+        let mut st = self.con.prepare(
+            "SELECT source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen
+               FROM asam_katalog_eintrag WHERE dateiname = ?1 ORDER BY source_id",
+        )?;
+        let v = st
+            .query_map(params![dateiname], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    AsamEintrag {
+                        sammlung: r.get(1)?,
+                        dateiname: r.get(2)?,
+                        asam_kennung: r.get(3)?,
+                        datensatz_id: r.get(4)?,
+                        vorhanden: liste_aus_spalte(&r.get::<_, String>(5)?),
+                        offen: liste_aus_spalte(&r.get::<_, String>(6)?),
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
 }
 
 #[cfg(test)]
