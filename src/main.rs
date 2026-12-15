@@ -180,6 +180,26 @@ enum PluginAktion {
 }
 
 #[derive(Subcommand)]
+enum PruefsummeAktion {
+    /// Prüfsumme in einer lokalen Datei prüfen (nur lesen, schreibt nie) — nie am Fahrzeug
+    Pruefen {
+        /// Zu prüfende Datei
+        #[arg(long)]
+        datei: PathBuf,
+        /// Name des Prüfsummen-Profils aus einem geladenen Plugin
+        #[arg(long)]
+        profil: String,
+    },
+    /// Prüfsumme in einer lokalen Datei korrigieren (schreibt die Datei nur bei falscher Summe) — nie am Fahrzeug
+    Korrigieren {
+        #[arg(long)]
+        datei: PathBuf,
+        #[arg(long)]
+        profil: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum DbAktion {
     /// Übersicht: Speicherort, Schema-Version, Anzahl Einträge (Standard)
     Status,
@@ -1311,6 +1331,11 @@ enum Command {
     Skript {
         datei: PathBuf,
     },
+    /// Prüfsumme einer lokalen Datei nach einem Plugin-Profil prüfen oder korrigieren — fasst nie das Fahrzeug an
+    Pruefsumme {
+        #[command(subcommand)]
+        aktion: PruefsummeAktion,
+    },
     /// REST-Schnittstelle auf die Fahrzeug-Datenbank: nur lesen, nur dieser Rechner, mit Schlüssel (Strg-C beendet)
     Api {
         #[arg(long, default_value_t = 8787)]
@@ -2036,6 +2061,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Plugin { aktion } => plugin_cmd(aktion, &be, db),
+        Command::Pruefsumme { aktion } => pruefsumme_cmd(aktion),
         Command::Flash { aktion: Some(FlashAktion::Plan { datei, geraet, rx, sicherung }), .. } => flash_plan_cmd(&be, &datei, geraet, rx, sicherung),
         Command::Flash { aktion: None, lauf } => {
             let datei = lauf.datei.context(tr!("Bitte die Flash-Datei angeben."))?;
@@ -3719,6 +3745,10 @@ use cli_flash::*;
 mod cli_pruefen;
 #[allow(unused_imports)]
 use cli_pruefen::*;
+#[path = "cli/pruefsumme.rs"]
+mod cli_pruefsumme;
+#[allow(unused_imports)]
+use cli_pruefsumme::*;
 #[path = "cli/werkstatt.rs"]
 mod cli_werkstatt;
 #[allow(unused_imports)]
