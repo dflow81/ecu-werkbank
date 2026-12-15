@@ -1020,6 +1020,26 @@ only verified in the simulation):
   connection). Other connections (J2534, SocketCAN, DoIP) report no live voltage — there only the
   one check before the start applies.
 
+## Checksums (verify and correct a file)
+
+With `pruefsumme pruefen`/`pruefsumme korrigieren` you can verify or correct the internal
+checksum of a local file (e.g. before flashing) using a profile — independent of the transfer
+checksum that the flash module checks anyway. The command only reads/writes the given file on
+disk and **never touches the vehicle**.
+
+The profile (CRC16/CRC32 algorithm with parameters, additive or XOR, address ranges, where the
+sum sits in the image) comes from a plugin (`[[pruefsumme]]` in `plugin.toml`, see the
+"Plugins" section). **ECUWerkbank does not ship a profile for a real VAG or manufacturer
+control-unit family** — only the generic algorithm engine and publicly documented conformance
+test vectors (CRC-16/ARC, CRC-32/ISO-HDLC). Anyone who wants to use the tool on a real control
+unit's firmware has to supply the matching profile parameters themselves, obtained legitimately
+(own measurement, verified community data) — a made-up profile would be more dangerous than
+none at all.
+
+```bash
+ecu-werkbank pruefsumme pruefen --datei firmware.bin --profil mein-profil
+```
+
 ## Complete backup for emergencies (spare part pass)
 
 In case a control unit breaks: **one click backs up everything you need for the
@@ -1277,6 +1297,7 @@ can bring three things:
 | `[[funktion]]` | a Rhai script with the same functions as under Scripts — **read-only** on the car |
 | `[[decoder]]` | converts the raw bytes of a UDS identifier (DID) to text with `fn dekodieren(daten)`; no access to the car, limited computing time; used when the database does not know the identifier |
 | `[[importer]]` | reads an own file format (`endungen = ["wtab"]`): `fn umwandeln(text)` returns the text of a data package; no access to the car or the file system, limited computing time; the result is checked strictly like any data package. Then the file goes in with `db import --datei …`, the file dialog or drag and drop. Built-in formats (.dbc, .toml …) cannot be replaced |
+| `[[pruefsumme]]` | a checksum profile (name, address ranges, CRC16/CRC32/additive/XOR algorithm, where the sum sits in the image) for `pruefsumme pruefen`/`korrigieren` — pure file math, no access to the car |
 
 ```bash
 ./target/release/ecu-werkbank plugin neu "My plugin"     # template with examples

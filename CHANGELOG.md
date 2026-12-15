@@ -40,6 +40,12 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   nie umgangen und keine Hersteller-Dateien mitgeliefert. Kommandozeile: `flash plan` (nur lesen) und `flash`
   nur gegen die Simulation; am echten Auto nur über die Oberfläche. Alles ist an einem simulierten Bootloader
   geprüft; das echte Steuergerät folgt.
+- **Prüfsummen:** `pruefsumme pruefen`/`pruefsumme korrigieren --datei <Datei> --profil <Name>` prüft bzw.
+  korrigiert die interne Prüfsumme einer lokalen Datei nach einem Profil aus einem Plugin
+  (`[[pruefsumme]]` in `plugin.toml`: Adressbereiche, Algorithmus CRC16/CRC32/additiv/XOR, wo die Summe im
+  Bild steht) — reine Datei-Mathematik, fasst nie das Fahrzeug an. Es wird kein Profil für eine echte VAG-
+  oder Hersteller-Steuergeräte-Familie mitgeliefert, nur der generische Algorithmus-Kern und öffentliche
+  Testvektoren.
 
 ### Geändert
 - **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur

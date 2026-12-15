@@ -1041,6 +1041,26 @@ bestätigt, nur in der Simulation geprüft):
   Verbindung). Andere Verbindungen (J2534, SocketCAN, DoIP) liefern keine laufende Spannung — dort
   gilt nur die eine Prüfung vor dem Start.
 
+## Prüfsummen (Datei prüfen und korrigieren)
+
+Mit `pruefsumme pruefen`/`pruefsumme korrigieren` lässt sich die interne Prüfsumme einer
+lokalen Datei (z. B. vor dem Flashen) nach einem Profil prüfen oder korrigieren — unabhängig
+von der Übertragungs-Prüfsumme, die das Flash-Modul ohnehin prüft. Der Befehl liest/schreibt
+ausschließlich die angegebene Datei auf der Festplatte und **fasst nie das Fahrzeug an**.
+
+Das Profil (Algorithmus CRC16/CRC32 mit Parametern, additiv oder XOR, Adressbereiche, wo die
+Summe im Bild steht) kommt aus einem Plugin (`[[pruefsumme]]` in `plugin.toml`, siehe
+Abschnitt „Plugins“). **ECUWerkbank liefert kein Profil für eine echte VAG- oder
+Hersteller-Steuergeräte-Familie mit** — nur den generischen Algorithmus-Kern und öffentlich
+dokumentierte Testvektoren (CRC-16/ARC, CRC-32/ISO-HDLC). Wer das Werkzeug an der Firmware
+eines echten Steuergeräts nutzen will, muss die passenden Profil-Parameter selbst mitbringen
+und auf legitimem Weg besorgt haben (eigene Messung, verifizierte Community-Daten) — ein
+erfundenes Profil wäre gefährlicher als keins.
+
+```bash
+ecu-werkbank pruefsumme pruefen --datei firmware.bin --profil mein-profil
+```
+
 ## Komplett-Sicherung für den Notfall (Ersatzteil-Pass)
 
 Für den Fall, dass ein Steuergerät kaputtgeht: **ein Klick sichert alles, was
@@ -1307,6 +1327,7 @@ Ein Plugin ist ein Ordner unter `<Datenordner>/plugins/` (oder `VAG_PLUGINS`) mi
 | `[[funktion]]` | ein Rhai-Skript mit denselben Funktionen wie unter Skripte — **nur lesen** am Auto |
 | `[[decoder]]` | rechnet die Rohbytes einer UDS-Kennung (DID) mit `fn dekodieren(daten)` in Text um; ohne Zugriff aufs Auto, mit Rechenzeit-Grenze; gilt, wenn die Datenbank die Kennung nicht kennt |
 | `[[importer]]` | liest ein eigenes Dateiformat (`endungen = ["wtab"]`): `fn umwandeln(text)` liefert den Text eines Datenpakets; ohne Zugriff aufs Auto und aufs Dateisystem, mit Rechenzeit-Grenze; das Ergebnis wird wie jedes Datenpaket streng geprüft. Danach geht die Datei mit `db import --datei …`, per Dateiauswahl oder Ablegen. Eingebaute Formate (.dbc, .toml …) lassen sich nicht ersetzen |
+| `[[pruefsumme]]` | ein Prüfsummen-Profil (Name, Adressbereiche, Algorithmus CRC16/CRC32/additiv/XOR, wo die Summe im Bild steht) für `pruefsumme pruefen`/`korrigieren` — reine Datei-Mathematik, kein Zugriff aufs Auto |
 
 ```bash
 ./target/release/ecu-werkbank plugin neu "Mein Plugin"     # Vorlage mit Beispielen
