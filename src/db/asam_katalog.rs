@@ -304,14 +304,24 @@ pub struct AsamZuordnungsErgebnis {
 /// falls eine gespeicherte Bestätigung nicht mehr zum aktuellen Katalog
 /// passt), bei [`AsamErgebnis::Mehrdeutig`] nur die Kandidatenzahl — Details
 /// dazu gehören in die GUI-Kandidatenliste (siehe [`Db::asam_katalog_bestaetigen`]).
-/// Bei [`AsamErgebnis::Keine`] `None` (nichts anzeigen).
+/// Bei [`AsamErgebnis::Keine`] `None`, AUSSER es gab eine jetzt ungültige
+/// Bestätigung ([`AsamPruefstand::Fehlt`]) — dann ein Warnhinweis statt
+/// stillschweigend nichts anzuzeigen.
+///
+/// Review Focus: `AsamPruefstand::Fehlt` tritt laut Resolver
+/// (`Db::asam_bestaetigung_pruefen`) ausschließlich auf, wenn die aktuelle
+/// Kandidatenliste leer ist — und das ist nur bei `AsamErgebnis::Keine` der
+/// Fall (`kandidatenliste()`/`asam_katalog_kandidaten()` garantieren bei
+/// `Eindeutig`/`Mehrdeutig` mindestens einen Kandidaten). Die Kombination
+/// `Eindeutig` + `Fehlt` kann also nie eintreten; der Hinweis gehört deshalb
+/// in den `Keine`-Zweig, nicht in den `Eindeutig`-Zweig.
 pub fn zusatztext(e: &AsamZuordnungsErgebnis) -> Option<String> {
     match &e.ergebnis {
-        AsamErgebnis::Keine => None,
+        AsamErgebnis::Keine => (e.bestaetigung == Some(AsamPruefstand::Fehlt)).then(|| format!("⚠ {}", crate::tr!("Katalogeintrag seit Bestätigung entfernt"))),
         AsamErgebnis::Eindeutig(k) => {
             let hinweis = match e.bestaetigung {
                 Some(AsamPruefstand::Geaendert) => format!(" ({})", crate::tr!("Katalog seit Bestätigung geändert")),
-                Some(AsamPruefstand::Fehlt) => format!(" ({})", crate::tr!("Katalogeintrag seit Bestätigung entfernt")),
+                // Fehlt: unerreichbar bei Eindeutig (siehe Doc-Kommentar oben)
                 _ => String::new(),
             };
             Some(crate::tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis))
@@ -745,6 +755,10 @@ mod tests {
         let r = db.asam_katalog_zuordnung("1K0907530AA", 0x01, &z).unwrap();
         assert_eq!(r.bestaetigung, Some(AsamPruefstand::Fehlt));
         assert_eq!(r.ergebnis, AsamErgebnis::Keine, "Quelle entfernt — kein Kandidat mehr");
+        // Review-Fund: `Fehlt` tritt nur bei `Keine` auf (nie bei `Eindeutig`) — der
+        // Warnhinweis muss trotzdem erscheinen, sonst sieht der Nutzer nach einer
+        // entfernten Katalogquelle gar nichts von der ungültig gewordenen Bestätigung.
+        assert_eq!(zusatztext(&r).as_deref(), Some("⚠ Katalogeintrag seit Bestätigung entfernt"));
     }
 
     #[test]

@@ -902,13 +902,30 @@ impl App {
                 let dateiname = db::asam_katalog::dateiname(&z).to_string();
                 ui.label(format!("{} {} · {}", z.name, z.version, z.rod));
                 match &erg.ergebnis {
+                    // Review Focus: `AsamPruefstand::Fehlt` kann nur hier auftreten, nie bei
+                    // `Eindeutig` (der Resolver liefert `Fehlt` ausschließlich, wenn die
+                    // aktuelle Kandidatenliste leer ist — das ist nur bei `Keine` der Fall).
+                    // Ohne diesen Zweig sähe der Nutzer nach einer entfernten Katalogquelle
+                    // weder einen Hinweis noch eine Möglichkeit, die veraltete Bestätigung
+                    // aufzuheben.
                     db::asam_katalog::AsamErgebnis::Keine => {
-                        ui.weak(tr!("Kein passender Eintrag im Textkatalog."));
+                        if erg.bestaetigung == Some(db::asam_katalog::AsamPruefstand::Fehlt) {
+                            ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {}", tr!("Katalogeintrag seit Bestätigung entfernt")));
+                            if ui.small_button(tr!("Bestätigung aufheben")).clicked() {
+                                self.status = match mit_db(|d| d.asam_katalog_bestaetigung_aufheben(&teil, adresse, &dateiname)) {
+                                    Ok(_) => tr!("Bestätigung aufgehoben."),
+                                    Err(e) => format!("{e:#}"),
+                                };
+                                neu = true;
+                            }
+                        } else {
+                            ui.weak(tr!("Kein passender Eintrag im Textkatalog."));
+                        }
                     }
                     db::asam_katalog::AsamErgebnis::Eindeutig(k) => {
                         let hinweis = match erg.bestaetigung {
                             Some(db::asam_katalog::AsamPruefstand::Geaendert) => format!(" ⚠ {}", tr!("Katalog seit Bestätigung geändert")),
-                            Some(db::asam_katalog::AsamPruefstand::Fehlt) => format!(" ⚠ {}", tr!("Katalogeintrag seit Bestätigung entfernt")),
+                            // Fehlt: unerreichbar bei Eindeutig (siehe Hinweis oben bei `Keine`)
                             _ => String::new(),
                         };
                         ui.add(egui::Label::new(egui::RichText::new(tr!("→ {q} · {s} · Datensatz {d}{h}", q = &k.quelle, s = &k.sammlung, d = &k.datensatz_id, h = hinweis)).monospace()).wrap());
@@ -1643,6 +1660,26 @@ mod tests {
         assert!(mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap());
         app.teil_nachschlagen();
         assert!(matches!(app.dbs.teil_asam[0].1.ergebnis, AsamErgebnis::Mehrdeutig(_)));
+
+        // Review-Fund: Bestätigung erneut setzen, dann die zugrunde liegende Quelle
+        // komplett entfernen (-> ergebnis Keine) — der Fehlt-Hinweis muss trotzdem
+        // erscheinen (nicht nur „Kein passender Eintrag“ ohne Kontext), das Bild darf
+        // dabei nicht abstürzen, und Aufheben muss weiterhin möglich sein.
+        mit_db(|d| d.asam_katalog_bestaetigen("1K0907530AA", 0x01, "DEMO_Motor.rod", &kandidaten[0])).unwrap();
+        // beide Quellen dieser Datei entfernen — erst dann ist die Kandidatenliste
+        // wirklich leer (ergebnis Keine); nur eine zu entfernen ließe die andere als
+        // letzten, jetzt „geänderten“ Kandidaten übrig (Eindeutig + Geaendert)
+        for k in &kandidaten {
+            let quelle_id = mit_db(|d| Ok(d.quellen()?.into_iter().find(|q| q.name == k.quelle).unwrap().id)).unwrap();
+            mit_db(|d| d.quelle_entfernen(quelle_id).map(|_| ())).unwrap();
+        }
+        app.teil_nachschlagen();
+        let (_, erg) = &app.dbs.teil_asam[0];
+        assert_eq!(erg.ergebnis, AsamErgebnis::Keine, "{erg:?}");
+        assert_eq!(erg.bestaetigung, Some(AsamPruefstand::Fehlt));
+        bild(&mut app, &ctx);
+        assert!(mit_db(|d| d.asam_katalog_bestaetigung_aufheben("1K0907530AA", 0x01, "DEMO_Motor.rod")).unwrap());
+
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }
