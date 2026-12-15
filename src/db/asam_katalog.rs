@@ -168,12 +168,17 @@ impl Db {
     /// Geräte melden den `.rod`-Namen teils mit Pfadanteil).
     ///
     /// Gibt es mehrere Kandidaten mit demselben Dateinamen, wird zuerst versucht,
-    /// über `asam_kennung == name` auf einen einzigen einzuschränken, danach über
-    /// `sammlung == version`. Beide Einschränkungen greifen nur, wenn das
-    /// jeweilige Zuordnungs-Feld selbst nicht leer ist UND die Einschränkung die
-    /// Kandidatenzahl wirklich auf höchstens einen reduziert — eine leere
-    /// `name`/`version` darf nie allein durch ein ebenso leeres/fehlendes
-    /// Katalogfeld zu einer scheinbaren Eindeutigkeit führen.
+    /// über `asam_kennung == name` einzuschränken, danach — auf dem dadurch schon
+    /// eingeschränkten Rest, nicht erneut auf der vollen Liste — über
+    /// `sammlung == version`. Beide Einschränkungen greifen jeweils nur, wenn das
+    /// zugehörige Zuordnungs-Feld selbst nicht leer ist UND die Einschränkung die
+    /// *aktuelle* Kandidatenliste nicht auf null reduziert (sonst bleibt die
+    /// bisherige Liste unverändert bestehen). Die Verkettung ist wichtig: würde
+    /// der Versionsfilter stattdessen unabhängig auf die volle Ausgangsliste
+    /// angewendet, könnte er einen Kandidaten liefern, dessen `asam_kennung` dem
+    /// gemeldeten `name` widerspricht — eine leere `name`/`version` darf ohnehin
+    /// nie allein durch ein ebenso leeres/fehlendes Katalogfeld zu einer
+    /// scheinbaren Eindeutigkeit führen.
     pub fn asam_katalog_kandidaten(&self, z: &AsamZuordnung) -> Result<AsamErgebnis> {
         let basisname = basisname(&z.rod);
 
@@ -196,25 +201,29 @@ impl Db {
             return Ok(AsamErgebnis::Keine);
         }
 
+        // Verkettet: der Versionsfilter arbeitet auf `aktuelle`, also auf dem
+        // Ergebnis des Namensfilters — nie wieder auf der vollen `kandidaten`-Liste.
+        let mut aktuelle: Vec<&AsamKandidat> = kandidaten.iter().collect();
+
         if !z.name.is_empty() {
-            let passende: Vec<&AsamKandidat> = kandidaten.iter().filter(|k| k.asam_kennung == z.name).collect();
-            if passende.len() == 1 {
-                return Ok(AsamErgebnis::Eindeutig(passende[0].clone()));
+            let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.asam_kennung == z.name).collect();
+            if !eingeschraenkt.is_empty() {
+                aktuelle = eingeschraenkt;
             }
         }
 
         if !z.version.is_empty() {
-            let passende: Vec<&AsamKandidat> = kandidaten.iter().filter(|k| k.sammlung == z.version).collect();
-            if passende.len() == 1 {
-                return Ok(AsamErgebnis::Eindeutig(passende[0].clone()));
+            let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.sammlung == z.version).collect();
+            if !eingeschraenkt.is_empty() {
+                aktuelle = eingeschraenkt;
             }
         }
 
-        if kandidaten.len() == 1 {
-            return Ok(AsamErgebnis::Eindeutig(kandidaten.into_iter().next().expect("len geprüft")));
+        if aktuelle.len() == 1 {
+            return Ok(AsamErgebnis::Eindeutig(aktuelle[0].clone()));
         }
 
-        Ok(AsamErgebnis::Mehrdeutig(kandidaten))
+        Ok(AsamErgebnis::Mehrdeutig(aktuelle.into_iter().cloned().collect()))
     }
 }
 
@@ -392,6 +401,38 @@ mod tests {
         match db.asam_katalog_kandidaten(&z).unwrap() {
             AsamErgebnis::Eindeutig(k) => assert_eq!(k.sammlung, "30.0.0"),
             other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+    }
+
+    /// Review-Fund: der Versionsfilter darf nicht unabhängig auf der vollen
+    /// Kandidatenliste suchen, sondern nur auf dem Rest, den der Namensfilter
+    /// schon übrig gelassen hat — sonst könnte er einen Kandidaten liefern,
+    /// dessen `asam_kennung` dem gemeldeten `name` widerspricht.
+    #[test]
+    fn versionsfilter_wirkt_nur_auf_die_bereits_namensgefilterten_kandidaten() {
+        let db = Db::im_speicher().unwrap();
+        // K1 passt nur über die Sammlung/Version ("X"), nicht über den Namen.
+        eintrag_anlegen(&db, "Katalog K1", "1", "X", "DEMO_Motor.rod", "FREMD", "111111");
+        // K2, K3 passen über den Namen ("A"), aber keiner von beiden über die
+        // Sammlung/Version ("X").
+        eintrag_anlegen(&db, "Katalog K2", "1", "Y", "DEMO_Motor.rod", "A", "222222");
+        eintrag_anlegen(&db, "Katalog K3", "1", "Z", "DEMO_Motor.rod", "A", "333333");
+
+        let z = zuordnung("A", "X", "DEMO_Motor.rod");
+        match db.asam_katalog_kandidaten(&z).unwrap() {
+            // Namensfilter schränkt zuerst auf {K2, K3} ein. Würde der
+            // Versionsfilter danach unabhängig auf der vollen Liste {K1,K2,K3}
+            // nach sammlung == "X" suchen, träfe er K1 (asam_kennung "FREMD")
+            // und würde fälschlich Eindeutig(K1) liefern. Verkettet bleibt es
+            // bei {K2, K3} (keiner passt zur Version) — also weiterhin
+            // Mehrdeutig, ohne K1.
+            AsamErgebnis::Mehrdeutig(k) => {
+                assert_eq!(k.len(), 2);
+                assert!(k.iter().all(|c| c.asam_kennung == "A"), "K1 (FREMD) darf nicht im Ergebnis auftauchen");
+                assert_eq!(k[0].sammlung, "Y");
+                assert_eq!(k[1].sammlung, "Z");
+            }
+            other => panic!("erwartet Mehrdeutig mit {{K2, K3}}, war {other:?}"),
         }
     }
 
