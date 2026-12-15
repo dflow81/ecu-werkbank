@@ -184,6 +184,10 @@ pub struct ImportErgebnis {
     pub katalog_texte: usize,
     pub katalog_einheiten: usize,
     pub katalog_labelzeilen: usize,
+    /// `ASAM/…`-präfigierte Zeilen, die nicht dem erwarteten Format entsprachen
+    /// (siehe `asam_eintrag_parsen`) — übersprungen, aber laut Spec gemeldet,
+    /// nicht nur stillschweigend ignoriert.
+    pub katalog_asam_uebersprungen: usize,
 }
 
 impl ImportErgebnis {
@@ -205,6 +209,7 @@ impl ImportErgebnis {
             (self.katalog_texte, crate::trs!("Katalogtexte")),
             (self.katalog_einheiten, crate::trs!("Einheiten")),
             (self.katalog_labelzeilen, crate::trs!("Labelzeilen")),
+            (self.katalog_asam_uebersprungen, crate::trs!("ASAM-Katalogeinträge übersprungen (unerwartetes Format)")),
         ] {
             if n > 0 {
                 t.push(format!("{n} {was}"));

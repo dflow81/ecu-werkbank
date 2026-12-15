@@ -238,6 +238,7 @@ impl Db {
         let q = self.quelle_fuer_import(QuellArt::User, super::Importart::Textkatalog, &k.quelle.name, &k.quelle.version, &k.quelle.lizenz, herkunft.trim())?;
         // immer lokal — egal, was in der Datei steht
         tx.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", [q])?;
+        let mut asam_uebersprungen = 0usize;
         {
             let mut info = tx.prepare("INSERT INTO text_catalog_info (source_id, key, value) VALUES (?1, ?2, ?3)")?;
             for (key, wert) in &k.umfang {
@@ -272,8 +273,14 @@ impl Db {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for (kennung, text) in &k.rod_textkatalog {
-                if let Some(e) = super::asam_katalog::asam_eintrag_parsen(kennung, text) {
-                    asam_ein.execute(params![q, e.sammlung, e.dateiname, e.asam_kennung, e.datensatz_id, e.vorhanden.join(","), e.offen.join(",")])?;
+                match super::asam_katalog::asam_eintrag_parsen(kennung, text) {
+                    Some(e) => {
+                        asam_ein.execute(params![q, e.sammlung, e.dateiname, e.asam_kennung, e.datensatz_id, e.vorhanden.join(","), e.offen.join(",")])?;
+                    }
+                    // nur `ASAM/…`-Zeilen zählen als übersprungen — eine normale
+                    // Kennung wird gar nicht erst als ASAM-Zeile erwartet (Finding 6).
+                    None if kennung.starts_with("ASAM/") => asam_uebersprungen += 1,
+                    None => {}
                 }
             }
             for f in &k.quelle_datei {
@@ -290,6 +297,7 @@ impl Db {
             katalog_texte: k.rod_textkatalog.len(),
             katalog_einheiten: k.rod_einheiten.len(),
             katalog_labelzeilen: k.labelzeilen(),
+            katalog_asam_uebersprungen: asam_uebersprungen,
             ..Default::default()
         })
     }
@@ -530,6 +538,9 @@ version = "1"
         let k = Textkatalog::aus_text(kaputt).unwrap();
         let e = db.textkatalog_importieren(&k).unwrap();
         assert_eq!(e.katalog_texte, 2, "Import läuft trotz kaputter ASAM-Zeile vollständig durch");
+        // Review-Fund (Finding 6, Spec-Anforderung): eine übersprungene ASAM-Zeile
+        // wird gemeldet, nicht nur stillschweigend übersprungen.
+        assert_eq!(e.katalog_asam_uebersprungen, 1, "kaputte ASAM-Zeile wird als übersprungen gezählt");
 
         let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM asam_katalog_eintrag", [], |r| r.get(0)).unwrap();
         assert_eq!(gesamt, 1, "nur die gültige Zeile landet strukturiert");
