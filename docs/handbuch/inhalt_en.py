@@ -165,10 +165,10 @@ tabelle(["Level", "What it allows"], [
                             "test and basic setting from the database"],
     ["Coding", "Additionally coding, adaptation, restoring backups, control-unit login, reading memory, restarting a "
                "control unit, teaching a service reset and the free page “Expert: routine &amp; actuator”. Needs a PIN."],
-    ["Flashing", "Prepared, no function yet"],
+    ["Flashing", "Additionally reprogramming control units (chapter 14). Needs a PIN."],
 ], [32, 138])
 p("Buttons your level is not enough for are greyed out; their hint names the level needed. On the demo vehicle and "
-  "on virtual CAN everything up to “Coding” is allowed; the top right then shows “Simulation”. ECUWerkbank "
+  "on virtual CAN everything is allowed, including “Flashing”; the top right then shows “Simulation”. ECUWerkbank "
   "recognises virtual CAN by name: every interface whose name starts with <font face='DV-M'>vcan</font> — a real "
   "adapter must never be named like that.")
 p("<b>Manage:</b> accounts with the “Manage” tick see the page <b>Users</b> under Tools: create and delete accounts, "
@@ -704,9 +704,11 @@ h2("Which files work")
 liste(
     "<b>Free/open files</b> — self-built firmware as BIN (with a start address), Intel-HEX or Motorola-S19. "
     "Whatever the file does not carry itself (control unit, erase range, unlock, expected identification) goes "
-    "in a small description beside it (<font face='DV-M'>&lt;file&gt;.flash.toml</font>) or is entered in the interface.",
+    "in a small description beside it (<font face='DV-M'>&lt;file&gt;.flash.toml</font>). If the expected identification "
+    "is missing there, you confirm that once in the interface; it can only be entered in the description.",
     "<b>Unencrypted manufacturer files that you own yourself</b> (ODX/PDX, e.g. bought via erWin) — including "
-    "reading out and saving the existing software first, as far as the control unit allows.",
+    "reading out and saving the existing software first, as far as the control unit allows. ODX/PDX name no CAN "
+    "IDs: you give the control unit's request and response ID in the interface.",
 )
 kasten("What ECUWerkbank never does",
        "Decrypt encrypted containers (FRF or similar), bypass signature checks, rebuild the manufacturer's "
@@ -715,30 +717,37 @@ kasten("What ECUWerkbank never does",
        "to the control unit unchanged, which unpacks them itself.", GELB)
 h2("In three steps")
 schritte(
-    "<b>Choose file</b> — the format is detected; for free files, enter the missing details.",
-    "<b>Check plan</b> — blocks, addresses, sizes and estimated duration, plus every pre-check in green/red: "
-    "level and permit, file intact (checksums, no overlap), control unit answers and the identification (part "
-    "number, hardware and software level) matches the file, voltage ≥ 12.5 V, backup made. Only when everything "
-    "is green is the plan “ready”.",
+    "<b>Choose file</b> — the format is detected; for ODX/PDX give the control unit (request/response ID), for "
+    "free files confirm a missing identification once.",
+    "<b>Check plan</b> — blocks, addresses and sizes, plus every pre-check in green/red: level and permit; file "
+    "in order (data present, no overlap, blocks inside the erase range, procedure known); control unit answers "
+    "and the identification (part number, hardware and software level) matches the file; voltage ≥ 12.5 V; a "
+    "backup of the control unit is in the vehicle folder (otherwise “Create backup”, read-only). Only when "
+    "everything is green is the plan “ready”. If you change connection or vehicle, the results lapse; right "
+    "before writing, the run checks the identification again itself. The control unit checks the checksums "
+    "after each block. The page does not show an estimated duration yet.",
     "<b>Flash</b> — confirm with the PIN, progress per block, a before/after comparison at the end.",
 )
 bild("flashen-plan", "Tools → Flashing: the checked plan with its blocks and the pre-checks in green/red.", 120)
 bild("flashen", "Tools → Flashing: progress while writing (simulation).", 120)
 p("Every run is in the <b>intervention log</b> (who, when, control unit, software old → new, file with "
   "checksum, result). There is also <b>Read out software</b>: it saves an image with a description that can be "
-  "flashed back.")
+  "flashed back; a loaded plan stays unchanged.")
 h2("Abort and resume")
 p("Aborting is only possible <b>between two blocks</b>; afterwards the control unit stays in the bootloader. "
   "The state is saved in the vehicle folder. On the next attempt ECUWerkbank detects that the device only "
-  "answers in the programming session and offers to run the same plan again (always all blocks).")
+  "answers in the programming session and offers to run the same plan again (always all blocks). The "
+  "identification check is then skipped (it is missing in the bootloader); the pre-check shows this for you to "
+  "confirm.")
 p("In the terminal, <font face='DV-M'>flash plan &lt;file&gt;</font> shows the plan and the pre-check (read "
   "only); <font face='DV-M'>flash</font> itself only flashes the simulation (<font face='DV-M'>-t demo</font>) "
   "— on a real car flashing only works through the interface.")
 kasten("Not yet verified on a real device",
        "Some details follow the open standard (ISO 14229) but are <b>assumptions</b> not yet confirmed on a "
        "real control unit: the identifier for the fingerprint, the parameters of the erase routine and the "
-       "status rule of the checksum routine. The live voltage measurement during flashing only works with an "
-       "ELM327 adapter; on other adapters only the one check before the start applies.")
+       "status rule of the checksum routine, the default routines (0xFF00, 0xFF01, 0x0202). Between blocks the "
+       "voltage is only measured again with an ELM327 adapter, over the same connection; on other adapters "
+       "only the one check before the start applies.")
 
 # ---------------------------------------------------------------- 15
 h1("15  Problems and solutions")
@@ -772,7 +781,7 @@ tabelle(["Problem", "Cause and solution"], [
 h1("16  Commands for the terminal")
 p("The terminal program <font face='DV-M'>ecu-werkbank</font> is a development and test tool: it is not in any "
   "package, you build it from source. It has no accounts — on a real car it only allows “Read &amp; workshop”, "
-  "on the simulation up to “Coding”.")
+  "on the simulation everything (including “Flashing”).")
 p("Everything from the GUI also works in the terminal. Without an adapter: add <font face='DV-M'>-t demo</font> or "
   "<font face='DV-M'>-t golf6</font>. Help for every command: <font face='DV-M'>ecu-werkbank &lt;command&gt; --help</font>. "
   "Command names and options are German; <font face='DV-M'>--sprache en</font> switches the output to English.")

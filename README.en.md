@@ -128,19 +128,21 @@ start you create the first account.
 - After 15 minutes without input (adjustable, 1–240) only “Read & workshop” applies; 🔓 at the top
   right and the PIN bring the level back. Never during a write.
 - From the third wrong PIN in a row, login waits (5 s, then twice as long each time, at most 5 minutes).
-- On the demo vehicle and on virtual CAN everything up to “Coding” is allowed and not logged; the top
+- On the demo vehicle and on virtual CAN everything is allowed, including “Flashing”, and not logged; the top
   right shows “Simulation”. Virtual CAN is recognised **by name**: every interface whose name starts
   with `vcan`. A real adapter must therefore never be named like that.
 - **Change log:** every write to the car and every blocked attempt goes into
   `fahrzeuge/<vehicle>/eingriffe.jsonl` (append-only) and shows up in the history, the repair report
   and the vehicle file. If it cannot be written, nothing is written to the car.
 - **Safety net:** writing services only go out with a permit, otherwise “Blocked: … nothing sent”.
-  The flash services (UDS 34–37, 3D, 28, 85, programming session 10 02) only go out with the
-  `Flashing` permit; without it they stay blocked.
+  The flash services (UDS 34, 36 with data, 3D, 28, 85, programming session 10 02 — also as 10 82 —
+  and the erase and dependency routines 31 … FF00/FF01) only go out with the `Flashing` permit;
+  without it they stay blocked. The pure read path of an upload (35, 36 without data, 37) is also
+  allowed under “Read memory”, for reading out software.
 - **Forgotten PIN:** another manager sets a new one, or delete `benutzer.toml` in the data folder and
   set up again.
 - The terminal program `ecu-werkbank` is a development and test tool without accounts (not in the
-  packages): only “Read & workshop” on a real car, up to “Coding” on the simulation.
+  packages): only “Read & workshop” on a real car, everything (including “Flashing”) on the simulation.
 
 ## Try it without an adapter (demo vehicle)
 
@@ -952,10 +954,13 @@ With the **Flashing** level you can write new software into a control unit. Allo
 
 - **free/open flash files** — self-built firmware as `.bin` (with a start address), Intel-HEX
   or Motorola-S19. Details the file does not carry itself (control unit, erase range, unlock,
-  expected identification) go into a small description next to it (`<file>.flash.toml`) or are
-  entered in the interface;
+  expected identification) go into a small description next to it (`<file>.flash.toml`). If the
+  expected identification is missing there, you must confirm that once in the interface — it can
+  only be entered in the description;
 - **unencrypted manufacturer files the user owns themselves** (ODX/PDX, e.g. bought via erWin) —
   including first reading out and backing up the existing software, as far as the control unit allows.
+  ODX/PDX name no CAN IDs: request and response ID of the control unit are given in the interface
+  (or with `--geraet`/`--rx`); without them the plan cannot run.
 
 The **unlock procedure** (at VW the usual bytecode, SA2) always comes only from the user's file.
 ECUWerkbank ships no procedure and no keys.
@@ -967,29 +972,39 @@ control unit unpacks them itself.
 
 **Steps in the interface** (Tools → Flashing, only from the Flashing level, with PIN):
 
-1. **Choose file** — the format is detected; for free files enter the missing details.
-2. **Check plan** — blocks, addresses, sizes and estimated duration, plus all pre-checks in
-   green/red: level and permit, file intact (checksums, no overlap), control unit responds and
-   its identification (part number, hardware and software version) matches the file, voltage
-   ≥ 12.5 V, backup made. Only when all are green is the plan “ready”.
+1. **Choose file** — the format is detected; for ODX/PDX give the control unit (request/response
+   ID), for free files confirm a missing identification once.
+2. **Check plan** — blocks, addresses and sizes, plus all pre-checks in green/red: level and
+   permit; file in order (data present, no overlap, blocks inside the erase range, unlock
+   procedure known, control unit set); control unit responds and its identification (part number,
+   hardware and software version) matches the file; voltage ≥ 12.5 V; a backup of the control unit
+   (identification, coding, adaptations) is in the vehicle folder — if not, “Create backup” makes
+   one (read-only). Only when all are green is the plan “ready”. The results only hold for the
+   connection and vehicle they were made with; right before writing, the run checks the
+   identification again itself. The file's checksums are checked by the control unit after each
+   block (check routine); without one in the file ECUWerkbank sends the CRC32 of the bytes sent.
+   An estimated duration is not shown yet.
 3. **Flash** — confirm with PIN, progress per block, a before/after comparison at the end. Every
    run goes into the change log (who, when, control unit, software old → new, file with SHA-256, result).
 
 Alongside there is **read out software** (building on reading memory, UDS 0x23, otherwise
-0x35/0x36/0x37), saving a `.bin` with a description that can be flashed again.
+0x35/0x36/0x37), saving a `.bin` with a description that can be flashed again. A plan that is
+already loaded stays unchanged.
 
 **Abort and resume:** aborting is only possible between two blocks; the control unit then stays
 in the bootloader. The state is saved in the vehicle folder. On the next attempt ECUWerkbank
 notices that the unit only answers in the programming session and offers to run the same plan
-again (always all blocks).
+again (always all blocks). As the identification is missing in the bootloader, its check is
+then skipped; the pre-check shows this as a result that must be confirmed.
 
 **Command line:** `flash plan <file>` shows the plan and pre-checks (read-only);
 `flash <file> --geraet <addr>` flashes the simulation only (`-t demo`). On a real car flashing
-via the command line is blocked — it only works through the interface.
+via the command line is blocked — it only works through the interface. For ODX/PDX add
+`--rx <addr>`; `--sicherung` creates the control unit's backup if the vehicle folder has none yet.
 
 ```bash
-ecu-werkbank -t demo flash plan neu.bin                          # view plan + pre-checks
-ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --bestaetigen  # against the simulated bootloader
+ecu-werkbank -t demo flash plan neu.bin                                       # view plan + pre-checks
+ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --sicherung --bestaetigen  # against the simulated bootloader
 ```
 
 **Known limits** (own implementation of an open standard, not yet confirmed on real hardware,
@@ -997,11 +1012,13 @@ only verified in the simulation):
 
 - The DID for the fingerprint, the parameters of the erase routine and the status-byte convention
   of the checksum routine follow common UDS practice (ISO 14229), but are **assumptions** and
-  unverified on a real control unit.
-- Live voltage monitoring during flashing only works with an ELM327 adapter (`ATRV`). Other
-  connections (J2534, SocketCAN, DoIP) report no live voltage — there only the one check before
-  the start applies. The ELM327 opens a fresh connection per query, which can be slow or
-  disruptive on a real device.
+  unverified on a real control unit. Without `[routinen]` in the description (and for ODX/PDX)
+  erase 0xFF00 and dependencies 0xFF01 (ISO 14229) plus check memory 0x0202 (common VW practice)
+  apply — also assumptions.
+- The voltage is checked before the start. Between blocks it is only measured again if the adapter
+  reports it itself over the connection already open (ELM327 `ATRV` — never over a second
+  connection). Other connections (J2534, SocketCAN, DoIP) report no live voltage — there only the
+  one check before the start applies.
 
 ## Complete backup for emergencies (spare part pass)
 

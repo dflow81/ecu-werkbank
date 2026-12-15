@@ -164,10 +164,10 @@ tabelle(["Stufe", "Was sie erlaubt"], [
     ["Codieren", "Zusätzlich Codieren, Anpassen, Sicherungen zurückschreiben, Steuergeräte-Login, Speicher lesen, "
                  "Steuergerät neu starten, Service-Rückstellung anlernen und der freie Bereich „Experten: Routine &amp; "
                  "Stellglied“. Braucht eine PIN."],
-    ["Flashen", "Vorbereitet, noch ohne Funktion"],
+    ["Flashen", "Zusätzlich Steuergeräte neu beschreiben (Kapitel 14). Braucht eine PIN."],
 ], [32, 138])
 p("Knöpfe, für die deine Stufe nicht reicht, sind ausgegraut; der Hinweis daran nennt die nötige Stufe. Am "
-  "Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt; oben rechts steht dann „Simulation“. "
+  "Demo-Fahrzeug und an virtuellem CAN ist alles erlaubt, auch „Flashen“; oben rechts steht dann „Simulation“. "
   "Virtuelles CAN erkennt ECUWerkbank am Namen: jedes Interface, das mit <font face='DV-M'>vcan</font> beginnt — ein "
   "echter Adapter darf nie so heißen.")
 p("<b>Verwalten:</b> Wer den Haken „Verwalten“ hat, sieht unter Werkzeuge die Seite <b>Benutzer</b>: Konten anlegen "
@@ -721,9 +721,11 @@ liste(
     "<b>Freie/offene Dateien</b> — selbst gebaute Firmware als BIN (mit Startadresse), Intel-HEX oder "
     "Motorola-S19. Was die Datei nicht selbst trägt (Steuergerät, Löschbereich, Freischaltung, erwartete "
     "Kennung), steht in einer kleinen Beschreibung daneben (<font face='DV-M'>&lt;datei&gt;.flash.toml</font>) "
-    "oder wird in der Oberfläche eingegeben.",
+    "Fehlt dort die erwartete Kennung, bestätigst du das in der Oberfläche einmal ausdrücklich; eintragen "
+    "lässt sie sich nur in der Beschreibung.",
     "<b>Unverschlüsselte Hersteller-Dateien, die du selbst besitzt</b> (ODX/PDX, z. B. über erWin gekauft) — "
-    "samt vorherigem Auslesen und Sichern der vorhandenen Software, soweit das Steuergerät es zulässt.",
+    "samt vorherigem Auslesen und Sichern der vorhandenen Software, soweit das Steuergerät es zulässt. ODX/PDX "
+    "nennen keine CAN-IDs: Anfrage- und Antwort-ID des Steuergeräts gibst du in der Oberfläche an.",
 )
 kasten("Was ECUWerkbank nie tut",
        "Verschlüsselte Container (FRF o. Ä.) entschlüsseln, Signaturprüfungen umgehen, die Online-Freigabe "
@@ -733,30 +735,36 @@ kasten("Was ECUWerkbank nie tut",
        "entpackt.", GELB)
 h2("In drei Schritten")
 schritte(
-    "<b>Datei wählen</b> — das Format wird erkannt; bei freien Dateien fehlende Angaben eintragen.",
-    "<b>Plan prüfen</b> — Blöcke, Adressen, Größen und geschätzte Dauer, dazu jede Vorprüfung mit grün/rot: "
-    "Stufe und Freigabe, Datei unversehrt (Prüfsummen, keine Überlappung), Steuergerät antwortet und die "
-    "Kennung (Teilenummer, Hard- und Softwarestand) passt zur Datei, Spannung ≥ 12,5 V, Sicherung angelegt. "
-    "Erst wenn alles grün ist, ist der Plan „bereit“.",
+    "<b>Datei wählen</b> — das Format wird erkannt; bei ODX/PDX das Steuergerät (Anfrage-/Antwort-ID) angeben, "
+    "bei freien Dateien eine fehlende Kennung einmal bestätigen.",
+    "<b>Plan prüfen</b> — Blöcke, Adressen und Größen, dazu jede Vorprüfung mit grün/rot: Stufe und Freigabe; "
+    "Datei in Ordnung (Daten vorhanden, keine Überlappung, Blöcke im Löschbereich, Verfahren bekannt); "
+    "Steuergerät antwortet und die Kennung (Teilenummer, Hard- und Softwarestand) passt zur Datei; Spannung "
+    "≥ 12,5 V; eine Sicherung des Steuergeräts liegt im Fahrzeugordner (sonst „Sicherung anlegen“, nur lesen). "
+    "Erst wenn alles grün ist, ist der Plan „bereit“. Wechselst du Verbindung oder Fahrzeug, verfallen die "
+    "Befunde; direkt vor dem Schreiben prüft der Ablauf die Kennung noch einmal selbst. Die Prüfsummen prüft "
+    "das Steuergerät nach jedem Block. Eine geschätzte Dauer zeigt die Seite noch nicht.",
     "<b>Flashen</b> — mit PIN bestätigen, Fortschritt je Block, am Ende ein Vergleich vorher/nachher.",
 )
 bild("flashen-plan", "Werkzeuge → Flashen: der geprüfte Plan mit Blöcken und den Vorprüfungen in grün/rot.", 120)
 bild("flashen", "Werkzeuge → Flashen: der Fortschritt während des Schreibens (Simulation).", 120)
 p("Jeder Lauf steht im <b>Eingriffsprotokoll</b> (wer, wann, Steuergerät, Software alt → neu, Datei mit "
   "Prüfsumme, Ergebnis). Daneben gibt es <b>Software auslesen</b>: es speichert ein Abbild mit Beschreibung, "
-  "das sich wieder flashen lässt.")
+  "das sich wieder flashen lässt; ein geladener Plan bleibt dabei unverändert.")
 h2("Abbruch und Wiederaufnahme")
 p("Abbrechen geht nur <b>zwischen zwei Blöcken</b>; danach bleibt das Steuergerät im Bootloader. Der Stand "
   "wird im Fahrzeugordner gesichert. Beim nächsten Versuch erkennt ECUWerkbank, dass das Gerät nur noch in "
-  "der Programmiersitzung antwortet, und bietet an, denselben Plan erneut auszuführen (immer alle Blöcke).")
+  "der Programmiersitzung antwortet, und bietet an, denselben Plan erneut auszuführen (immer alle Blöcke). "
+  "Die Kennungsprüfung entfällt dann (im Bootloader fehlt sie); die Vorprüfung zeigt das zum Bestätigen.")
 p("Im Terminal zeigt <font face='DV-M'>flash plan &lt;datei&gt;</font> Plan und Vorprüfung (nur lesen); "
   "<font face='DV-M'>flash</font> selbst flasht nur die Simulation (<font face='DV-M'>-t demo</font>) — am "
   "echten Auto geht Flashen nur über die Oberfläche.")
 kasten("Noch nicht am echten Gerät geprüft",
        "Einige Feinheiten folgen der offenen Norm (ISO 14229), sind aber <b>Annahmen</b> und am echten "
        "Steuergerät noch nicht bestätigt: die Kennung für den Fingerprint, die Parameter der Löschroutine und "
-       "die Status-Regel der Prüfsummen-Routine. Die laufende Spannungsmessung während des Flashens geht nur "
-       "mit einem ELM327-Adapter; an anderen Adaptern gilt nur die eine Prüfung vor dem Start.")
+       "die Status-Regel der Prüfsummen-Routine, die Standard-Routinen (0xFF00, 0xFF01, 0x0202). Zwischen den "
+       "Blöcken wird die Spannung nur mit einem ELM327-Adapter nachgemessen, über dieselbe Verbindung; an "
+       "anderen Adaptern gilt nur die eine Prüfung vor dem Start.")
 
 # ---------------------------------------------------------------- 15
 h1("15  Probleme und Lösungen")
@@ -790,7 +798,7 @@ tabelle(["Problem", "Ursache und Lösung"], [
 h1("16  Befehle für das Terminal")
 p("Das Terminal-Programm <font face='DV-M'>ecu-werkbank</font> ist ein Entwicklungs- und Testwerkzeug: Es liegt "
   "keinem Paket bei, man baut es aus dem Quellcode. Es kennt keine Konten — am echten Auto erlaubt es nur „Lesen "
-  "&amp; Werkstatt“, an der Simulation bis „Codieren“.")
+  "&amp; Werkstatt“, an der Simulation alles (auch „Flashen“).")
 p("Alles aus der GUI geht auch im Terminal. Ohne Adapter: <font face='DV-M'>-t demo</font> oder "
   "<font face='DV-M'>-t golf6</font> anhängen. Hilfe zu jedem Befehl: <font face='DV-M'>ecu-werkbank &lt;befehl&gt; --help</font>.")
 tabelle(["Befehl", "Was er tut"], [

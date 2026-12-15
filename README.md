@@ -126,19 +126,21 @@ beim allerersten Start legt man das erste Konto an.
 - Nach 15 Minuten ohne Eingabe (einstellbar, 1–240) gilt nur noch „Lesen & Werkstatt“; 🔓 oben rechts
   und die PIN holen die Stufe zurück. Während eines Schreibvorgangs wird nie zurückgestuft.
 - Ab dem dritten falschen PIN in Folge wartet die Anmeldung (5 s, dann doppelt so lange, höchstens 5 Minuten).
-- Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“ erlaubt; das wird nicht
+- Am Demo-Fahrzeug und an virtuellem CAN ist alles erlaubt, auch „Flashen“; das wird nicht
   protokolliert, und oben rechts steht „Simulation“. Virtuelles CAN erkennt das Programm **am Namen**:
   jedes Interface, das mit `vcan` beginnt. Ein echter Adapter darf deshalb nie so heißen.
 - **Eingriffsprotokoll:** Jeder Schreibvorgang am Auto und jeder gesperrte Versuch steht in
   `fahrzeuge/<Fahrzeug>/eingriffe.jsonl` (nur ergänzt) und erscheint in der Historie, im
   Reparaturbericht und in der Fahrzeugakte. Lässt es sich nicht schreiben, wird nicht ans Auto geschrieben.
 - **Sicherheitsnetz:** Schreibende Dienste gehen nur mit einer Freigabe hinaus, sonst „Gesperrt: … nichts
-  gesendet“. Die Flash-Dienste (UDS 34–37, 3D, 28, 85, Programmiersitzung 10 02) gehen nur mit der Freigabe
-  `Flashen` hinaus; ohne sie bleiben sie gesperrt.
+  gesendet“. Die Flash-Dienste (UDS 34, 36 mit Daten, 3D, 28, 85, Programmiersitzung 10 02 — auch als 10 82 —
+  sowie die Lösch- und Abhängigkeitsroutine 31 … FF00/FF01) gehen nur mit der Freigabe `Flashen` hinaus;
+  ohne sie bleiben sie gesperrt. Den reinen Lesepfad des Uploads (35, 36 ohne Daten, 37) darf außerdem
+  „Speicher lesen“, für das Auslesen von Software.
 - **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
   neu einrichten.
 - Das Terminal-Programm `ecu-werkbank` ist ein Entwicklungs- und Testwerkzeug ohne Konten (nicht in den
-  Paketen): am echten Auto nur „Lesen & Werkstatt“, an der Simulation bis „Codieren“.
+  Paketen): am echten Auto nur „Lesen & Werkstatt“, an der Simulation alles (auch „Flashen“).
 
 ## Ohne Adapter ausprobieren (Demo-Fahrzeug)
 
@@ -971,10 +973,12 @@ Mit der Stufe **Flashen** lässt sich neue Software in ein Steuergerät schreibe
 - **freie/offene Flash-Dateien** — selbst gebaute Firmware als `.bin` (mit Startadresse),
   Intel-HEX oder Motorola-S19. Angaben, die die Datei nicht selbst trägt (Steuergerät,
   Löschbereich, Freischaltung, erwartete Identifikation), stehen in einer kleinen
-  Beschreibung daneben (`<datei>.flash.toml`) oder werden in der Oberfläche eingegeben;
+  Beschreibung daneben (`<datei>.flash.toml`). Fehlt dort die erwartete Identifikation, muss man
+  das in der Oberfläche einmal ausdrücklich bestätigen — eintragen lässt sie sich nur in der Beschreibung;
 - **unverschlüsselte Hersteller-Dateien, die der Nutzer selbst besitzt** (ODX/PDX, z. B. über
   erWin gekauft) — samt vorherigem Auslesen und Sichern der vorhandenen Software, soweit das
-  Steuergerät es zulässt.
+  Steuergerät es zulässt. ODX/PDX nennen keine CAN-IDs: Anfrage- und Antwort-ID des Steuergeräts
+  gibt man in der Oberfläche (bzw. mit `--geraet`/`--rx`) an; ohne sie ist der Plan nicht ausführbar.
 
 Das **Freischaltverfahren** (bei VW der übliche Bytecode, SA2) stammt immer nur aus der Datei
 des Nutzers. ECUWerkbank liefert kein Verfahren und keine Schlüssel mit.
@@ -986,30 +990,42 @@ unverändert übertragen; das Steuergerät entpackt sie selbst.
 
 **Ablauf in der Oberfläche** (Werkzeuge → Flashen, nur ab Stufe Flashen, mit PIN):
 
-1. **Datei wählen** — das Format wird erkannt; bei freien Dateien fehlende Angaben eintragen.
-2. **Plan prüfen** — Blöcke, Adressen, Größen und geschätzte Dauer, dazu alle Vorprüfungen
-   mit grün/rot: Stufe und Freigabe, Datei unversehrt (Prüfsummen, keine Überlappung),
-   Steuergerät antwortet und die Identifikation (Teilenummer, Hard- und Softwarestand) passt
-   zur Datei, Spannung ≥ 12,5 V, Sicherung angelegt. Erst wenn alles grün ist, ist der Plan „bereit“.
+1. **Datei wählen** — das Format wird erkannt; bei ODX/PDX das Steuergerät (Anfrage-/Antwort-ID)
+   angeben, bei freien Dateien eine fehlende Identifikation einmal bestätigen.
+2. **Plan prüfen** — Blöcke, Adressen und Größen, dazu alle Vorprüfungen mit grün/rot: Stufe und
+   Freigabe; Datei in Ordnung (Daten vorhanden, keine Überlappung, Blöcke im Löschbereich,
+   Freischaltverfahren bekannt, Steuergerät festgelegt); Steuergerät antwortet und die
+   Identifikation (Teilenummer, Hard- und Softwarestand) passt zur Datei; Spannung ≥ 12,5 V;
+   eine Sicherung des Steuergeräts (Kennung, Codierung, Anpassungen) liegt im Fahrzeugordner —
+   fehlt sie, legt „Sicherung anlegen“ sie an (nur lesen). Erst wenn alles grün ist, ist der Plan
+   „bereit“. Die Befunde gelten nur für die Verbindung und das Fahrzeug, mit denen sie entstanden
+   sind; unmittelbar vor dem Schreiben prüft der Ablauf die Identifikation noch einmal selbst.
+   Die Prüfsummen der Datei prüft das Steuergerät nach jedem Block (Prüfroutine); ohne Angabe in
+   der Datei schickt ECUWerkbank die CRC32 der gesendeten Bytes mit. Eine geschätzte Dauer wird
+   noch nicht angezeigt.
 3. **Flashen** — Bestätigung mit PIN, Fortschritt je Block, am Ende Vorher/Nachher-Vergleich.
    Jeder Lauf steht im Eingriffsprotokoll (wer, wann, Steuergerät, Software alt → neu, Datei
    mit SHA-256, Ergebnis).
 
 Daneben **Software auslesen** (baut auf dem Speicher-Lesen auf, UDS 0x23, sonst 0x35/0x36/0x37)
-und speichert ein `.bin` mit Beschreibung, das sich wieder flashen lässt.
+und speichert ein `.bin` mit Beschreibung, das sich wieder flashen lässt. Ein schon geladener Plan
+bleibt dabei unverändert.
 
 **Abbruch und Wiederaufnahme:** Abbrechen geht nur zwischen zwei Blöcken; das Steuergerät
 bleibt danach im Bootloader. Der Stand wird im Fahrzeugordner gesichert. Beim nächsten Versuch
 erkennt ECUWerkbank, dass das Gerät nur noch in der Programmiersitzung antwortet, und bietet an,
-denselben Plan erneut auszuführen (immer alle Blöcke).
+denselben Plan erneut auszuführen (immer alle Blöcke). Weil im Bootloader die Identifikation fehlt,
+entfällt ihre Prüfung dann; die Vorprüfung zeigt das als Befund, der bestätigt werden muss.
 
 **Kommandozeile:** `flash plan <datei>` zeigt Plan und Vorprüfung (nur lesen);
 `flash <datei> --geraet <adr>` flasht ausschließlich die Simulation (`-t demo`). Am echten Auto
-ist das Flashen über die Kommandozeile gesperrt — es geht nur über die Oberfläche.
+ist das Flashen über die Kommandozeile gesperrt — es geht nur über die Oberfläche. Bei ODX/PDX
+kommt `--rx <adr>` dazu; `--sicherung` legt die Sicherung des Steuergeräts an, falls im
+Fahrzeugordner noch keine liegt.
 
 ```bash
-ecu-werkbank -t demo flash plan neu.bin                       # Plan + Vorprüfung ansehen
-ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --bestaetigen  # gegen den simulierten Bootloader
+ecu-werkbank -t demo flash plan neu.bin                                    # Plan + Vorprüfung ansehen
+ecu-werkbank -t demo flash neu.bin --geraet 0x7E5 --sicherung --bestaetigen  # gegen den simulierten Bootloader
 ```
 
 **Bekannte Grenzen** (aus eigener Umsetzung nach offener Norm, am echten Gerät noch nicht
@@ -1017,11 +1033,13 @@ bestätigt, nur in der Simulation geprüft):
 
 - Die Kennung für den Fingerprint, die Parameter der Löschroutine und die Status-Byte-Regel
   der Prüfsummen-Routine folgen gängiger UDS-Praxis (ISO 14229), sind aber **Annahmen** und am
-  echten Steuergerät nicht verifiziert.
-- Die laufende Spannungsmessung während des Flashens funktioniert nur mit einem ELM327-Adapter
-  (`ATRV`). Andere Verbindungen (J2534, SocketCAN, DoIP) liefern keine laufende Spannung — dort
-  gilt nur die eine Prüfung vor dem Start. Der ELM327 öffnet je Abfrage eine eigene Verbindung,
-  was am echten Gerät langsam oder störend sein kann.
+  echten Steuergerät nicht verifiziert. Ohne `[routinen]` in der Beschreibung (und bei ODX/PDX)
+  gelten Löschen 0xFF00 und Abhängigkeiten 0xFF01 (ISO 14229) sowie Speicher prüfen 0x0202
+  (gängige VW-Praxis) — ebenfalls Annahmen.
+- Die Spannung wird vor dem Start geprüft. Zwischen den Blöcken wird sie nur nachgemessen, wenn der
+  Adapter sie selbst über die schon offene Verbindung liefert (ELM327 `ATRV` — nie über eine zweite
+  Verbindung). Andere Verbindungen (J2534, SocketCAN, DoIP) liefern keine laufende Spannung — dort
+  gilt nur die eine Prüfung vor dem Start.
 
 ## Komplett-Sicherung für den Notfall (Ersatzteil-Pass)
 

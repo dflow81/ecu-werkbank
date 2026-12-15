@@ -44,7 +44,7 @@ Steuergerät entpackt sie selbst (Datenformat-Kennung in 0x34). ECUWerkbank ents
 
 ## Einschränkungen
 
-- cargo nur mit `-j 2`; Tests mit eigenem Datenordner; kein Wort „VCDS“ in Texten.
+- cargo nur mit `-j 2`; Tests mit eigenem Datenordner; kein Wort für den alten Fremdprogramm-Namen in Texten.
 - Alle Texte über `tr!`, englische Übersetzung vollständig.
 - Daten aus ODX/PDX bleiben lokal (Quelle `ODX`/`PDX`, nie exportiert), wie beim bestehenden Import.
 

@@ -21,8 +21,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   Fahrzeugakte. Lässt sich das Protokoll nicht schreiben, wird auch nicht ans Auto geschrieben.
 - **Sicherheitsnetz:** Schreibende Dienste (UDS, KWP2000, TP 2.0, K-Leitung) gehen nur mit einer Freigabe
   hinaus; ohne kommt „Gesperrt: … nichts gesendet“. Die Flash-Dienste gehen nur mit der Freigabe `Flashen`
-  hinaus; ohne sie bleiben sie gesperrt. Am Demo-Fahrzeug und an virtuellem CAN ist alles bis „Codieren“
-  erlaubt und wird nicht protokolliert.
+  hinaus (den reinen Lesepfad des Uploads darf auch „Speicher lesen“); ohne sie bleiben sie gesperrt. Am
+  Demo-Fahrzeug und an virtuellem CAN ist alles erlaubt, auch „Flashen“, und wird nicht protokolliert.
   Virtuelles CAN wird am Namen erkannt (Interface beginnt mit `vcan`); oben rechts steht dann „Simulation“.
 - **PIN vergessen:** ein anderer Verwalter setzt sie neu, oder `benutzer.toml` im Datenordner löschen und
   neu einrichten. Ab dem dritten falschen PIN in Folge wartet die Eingabe (5 s, verdoppelt, höchstens 5 Minuten).
@@ -33,8 +33,8 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
   aus freien/offenen Dateien (selbst gebaute Firmware als BIN/HEX/S19 mit `.flash.toml`-Beschreibung) und aus
   unverschlüsselten ODX/PDX-Dateien, die der Nutzer selbst besitzt, samt vorherigem Auslesen der vorhandenen
   Software. Jede Datei wird zu einem Flash-Plan; die Oberfläche (Werkzeuge → Flashen) führt durch Datei wählen,
-  Plan prüfen (alle Vorprüfungen grün: Stufe/Freigabe, Datei unversehrt, Steuergerät und Identifikation,
-  Spannung ≥ 12,5 V, Sicherung) und Flashen mit PIN, Fortschritt je Block und Vorher/Nachher. Ablauf nach
+  Plan prüfen (alle Vorprüfungen grün: Stufe/Freigabe, Datei in Ordnung, Steuergerät und Identifikation,
+  Spannung ≥ 12,5 V, Sicherung des Steuergeräts im Fahrzeugordner — sonst „Sicherung anlegen“) und Flashen mit PIN, Fortschritt je Block und Vorher/Nachher. Ablauf nach
   ISO 14229 mit Prüfsummen, Abbruch nur zwischen Blöcken und Wiederaufnahme nach Abbruch. Das Freischaltverfahren
   (SA2) stammt nur aus der Datei des Nutzers; verschlüsselte Container werden nie entschlüsselt, Signaturprüfungen
   nie umgangen und keine Hersteller-Dateien mitgeliefert. Kommandozeile: `flash plan` (nur lesen) und `flash`
@@ -45,7 +45,7 @@ Alle für Nutzer wichtigen Änderungen. Neueste oben.
 - **Pakete ohne Terminal-Programm:** .deb, AppImage, Windows- und Mac-ZIP und `install.sh` enthalten nur
   noch die Oberfläche (und das Test-Steuergerät, wo es bisher dabei war). Das Terminal-Programm
   `ecu-werkbank` bleibt ein Entwicklungs- und Testwerkzeug ohne Konten: am echten Auto nur „Lesen &
-  Werkstatt“, an der Simulation bis „Codieren“. Wer ein Windows- oder Mac-ZIP über die eingebaute
+  Werkstatt“, an der Simulation alles (auch „Flashen“). Wer ein Windows- oder Mac-ZIP über die eingebaute
   Aktualisierung erneuert, kann `ecu-werkbank.exe` bzw. `ecu-werkbank` im Programmordner löschen; das .deb
   entfernt es selbst.
 
