@@ -213,11 +213,17 @@ impl Db {
     /// Die ASAM-Version (`version`) und der Katalog-Datenstand (`sammlung`)
     /// sind unterschiedliche Angaben ohne gemeinsames Format — ein Vergleich
     /// schlägt bei echten Daten oft fehl, obwohl der Dateiname/Name eindeutig
-    /// passt. Ist `version` nicht leer, aber kein Kandidat hat eine passende
-    /// `sammlung`, gilt der Datenstand als nicht bestätigt: selbst ein
-    /// einzelner verbleibender Kandidat wird dann NICHT automatisch als
-    /// [`AsamErgebnis::Eindeutig`] zurückgegeben, sondern zur manuellen Auswahl
-    /// als [`AsamErgebnis::Mehrdeutig`] angeboten.
+    /// passt. Der Datenstand gilt NUR dann als bestätigt, wenn `version`
+    /// nicht leer ist UND mindestens ein Kandidat eine passende `sammlung`
+    /// hat. Eine leere `version` bestätigt nichts — der Datenstand bleibt
+    /// dann ebenfalls offen, selbst wenn nach dem Namensfilter nur ein
+    /// einziger Kandidat übrig ist (z. B. weil der Katalog für diesen
+    /// Dateinamen ohnehin nur einen Treffer enthält): ein nicht bestätigter
+    /// Datenstand wird NIE automatisch als [`AsamErgebnis::Eindeutig`]
+    /// zurückgegeben, sondern immer zur manuellen Auswahl als
+    /// [`AsamErgebnis::Mehrdeutig`] angeboten. Eine spätere manuelle
+    /// Bestätigung ([`Db::asam_katalog_zuordnung`]) zeigt den Kandidaten
+    /// danach trotzdem direkt an.
     pub fn asam_katalog_kandidaten(&self, z: &AsamZuordnung) -> Result<AsamErgebnis> {
         let basisname = basisname(&z.rod);
         // Zusätzliche Verteidigungslinie (der Parser lässt so einen Kandidaten gar
@@ -283,23 +289,28 @@ impl Db {
 
         // Die ASAM-Version des Geräts (`z.version`) und der Katalog-Datenstand
         // (`sammlung`) sind unterschiedliche Angaben (keine gemeinsame
-        // Formatvorgabe) — stimmen sie nicht überein, ist der konkrete
-        // Datenstand nicht bestätigt. Das darf selbst bei nur einem
-        // verbleibenden Kandidaten nicht stillschweigend als `Eindeutig`
+        // Formatvorgabe) — der konkrete Datenstand gilt nur dann als bestätigt,
+        // wenn `z.version` nicht leer ist UND mindestens ein verbleibender
+        // Kandidat eine passende `sammlung` hat. Eine leere `z.version`
+        // bestätigt nichts: auch dann bleibt der Datenstand offen, selbst wenn
+        // nur ein einziger Kandidat übrig ist (Randfall aus echten Daten —
+        // Gerät ohne gemeldete ASAM-Version, Katalog mit genau einem Treffer
+        // für den Dateinamen). Das darf nicht stillschweigend als `Eindeutig`
         // durchgehen: die Funktion muss ihn stattdessen zur manuellen Auswahl
         // anbieten (`Mehrdeutig`), statt eine nicht bestätigte Übereinstimmung
-        // als sicher auszugeben.
-        let mut datenstand_unbestaetigt = false;
+        // als sicher auszugeben. Eine spätere manuelle Bestätigung
+        // (`Db::asam_katalog_zuordnung`) darf ihn danach trotzdem direkt
+        // anzeigen — sie prüft unabhängig davon jeden aktuellen Kandidaten.
+        let mut datenstand_bestaetigt = false;
         if !z.version.is_empty() {
             let eingeschraenkt: Vec<&AsamKandidat> = aktuelle.iter().copied().filter(|k| k.sammlung == z.version).collect();
-            if eingeschraenkt.is_empty() {
-                datenstand_unbestaetigt = true;
-            } else {
+            if !eingeschraenkt.is_empty() {
                 aktuelle = eingeschraenkt;
+                datenstand_bestaetigt = true;
             }
         }
 
-        if aktuelle.len() == 1 && !datenstand_unbestaetigt {
+        if aktuelle.len() == 1 && datenstand_bestaetigt {
             return Ok(AsamErgebnis::Eindeutig(aktuelle[0].clone()));
         }
 
@@ -756,7 +767,11 @@ mod tests {
         eintrag_anlegen(&db, "Katalog A", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
         eintrag_anlegen(&db, "Katalog B", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Getriebe", "654321");
 
-        let z = zuordnung("DEMO_Getriebe", "", "DEMO_Motor.rod");
+        // version bestätigt hier zusätzlich den Datenstand (beide Kandidaten
+        // teilen dieselbe Sammlung) — dieser Test prüft isoliert den
+        // Namens-Tie-Breaker, nicht die Datenstand-Bestätigung (siehe dazu
+        // `leere_version_bei_einzelnem_kandidaten_erfordert_auswahl`).
+        let z = zuordnung("DEMO_Getriebe", "30.0.0", "DEMO_Motor.rod");
         match db.asam_katalog_kandidaten(&z).unwrap() {
             AsamErgebnis::Eindeutig(k) => assert_eq!(k.asam_kennung, "DEMO_Getriebe"),
             other => panic!("erwartet Eindeutig, war {other:?}"),
@@ -830,10 +845,33 @@ mod tests {
         let db = Db::im_speicher().unwrap();
         eintrag_anlegen(&db, "Testkatalog", "1", "30.0.0", "DEMO_Bauteil_BOSCH.rod", "DEMO_Bauteil_BOSCH", "123456");
 
-        let z = zuordnung("DEMO_PLATTFORM_BCM", "", "DEMO_Bauteil_BOSCH.rod");
+        // version bestätigt hier zusätzlich den Datenstand — dieser Test prüft
+        // isoliert den rod-Dateiname-Beleg im Namensfilter, nicht die
+        // Datenstand-Bestätigung (siehe dazu
+        // `leere_version_bei_einzelnem_kandidaten_erfordert_auswahl`).
+        let z = zuordnung("DEMO_PLATTFORM_BCM", "30.0.0", "DEMO_Bauteil_BOSCH.rod");
         match db.asam_katalog_kandidaten(&z).unwrap() {
             AsamErgebnis::Eindeutig(k) => assert_eq!(k.asam_kennung, "DEMO_Bauteil_BOSCH"),
             other => panic!("erwartet Eindeutig (Treffer über rod-Dateiname), war {other:?}"),
+        }
+    }
+
+    /// Randfall (echte Daten): fehlt die ASAM-Version am Gerät vollständig und
+    /// enthält der Katalog genau einen Treffer für den Dateinamen, bleibt der
+    /// konkrete Datenstand trotzdem offen — der Resolver darf das nicht
+    /// automatisch als `Eindeutig` werten, sondern muss den einzigen
+    /// Kandidaten zur Auswahl anbieten. Erst eine passende Version oder eine
+    /// manuelle Bestätigung (`asam_katalog_zuordnung`) darf ihn direkt
+    /// anzeigen.
+    #[test]
+    fn leere_version_bei_einzelnem_kandidaten_erfordert_auswahl() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Testkatalog", "1", "30.0.0", "DEMO_Bauteil.rod", "DEMO_Bauteil", "123456");
+
+        let z = zuordnung("DEMO_Bauteil", "", "DEMO_Bauteil.rod");
+        match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 1, "einziger Kandidat, Datenstand aber unbestätigt"),
+            other => panic!("erwartet Mehrdeutig (Datenstand offen), war {other:?}"),
         }
     }
 
