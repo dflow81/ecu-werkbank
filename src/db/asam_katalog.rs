@@ -56,6 +56,12 @@ pub(crate) fn asam_eintrag_parsen(schluessel: &str, wert: &str) -> Option<AsamEi
         return None;
     }
     let [_, sammlung, dateiname] = schluesselteile[..] else { unreachable!("Länge oben geprüft") };
+    // Leeres Sammlung- oder Dateiname-Segment (z. B. Schlüssel „ASAM/x/“) ergäbe
+    // sonst einen Eintrag mit leerem Feld — ein leerer String darf nie zu einem
+    // Treffer passen (siehe Doc-Kommentar der Funktion und Resolver-Prüfung).
+    if sammlung.is_empty() || dateiname.is_empty() {
+        return None;
+    }
 
     // Kopf des Werts dient nur der Formatprüfung (Muster „Dateiname · Sammlung ·
     // Lesbarkeit"); Sammlung/Dateiname kommen aus dem strukturell geprüften
@@ -73,7 +79,9 @@ pub(crate) fn asam_eintrag_parsen(schluessel: &str, wert: &str) -> Option<AsamEi
         let Some((label, wert)) = label_und_wert(segment) else { continue };
         match label {
             "ASAM-Kennung" => asam_kennung = Some(wert.to_string()),
-            "Datensatz-ID" => datensatz_id = Some(wert.to_string()),
+            // Ein Label ohne tatsächlichen Wert (nur Leerzeichen) zählt als fehlend,
+            // nicht als `Some("")` — die Datensatz-ID ist ein Pflichtfeld.
+            "Datensatz-ID" => datensatz_id = (!wert.trim().is_empty()).then(|| wert.to_string()),
             "Lesbare Abschnitte" => vorhanden = liste(wert),
             "Offene Abschnitte" => offen = liste(wert),
             _ => unreachable!("LABELS enthält nur diese vier Werte"),
@@ -199,6 +207,14 @@ impl Db {
     /// dem gemeldeten `name` aktiv widerspricht.
     pub fn asam_katalog_kandidaten(&self, z: &AsamZuordnung) -> Result<AsamErgebnis> {
         let basisname = basisname(&z.rod);
+        // Zusätzliche Verteidigungslinie (der Parser lässt so einen Kandidaten gar
+        // nicht erst entstehen, siehe `asam_eintrag_parsen`): ein leerer Dateiname
+        // darf nie als Suchschlüssel verwendet werden — sonst könnte ein Kandidat
+        // mit ebenso leerem `dateiname` (z. B. auf anderem Weg in die Datenbank
+        // gelangt) fälschlich als Treffer gelten.
+        if basisname.is_empty() {
+            return Ok(AsamErgebnis::Keine);
+        }
 
         let mut kandidaten = Vec::new();
         for (source_id, eintrag) in self.asam_eintraege_fuer(basisname)? {
@@ -484,6 +500,41 @@ mod tests {
         );
     }
 
+    /// Review-Fund (sicherheitsrelevant): ein leeres Dateiname-Segment im
+    /// Schlüssel darf nicht zu einem `AsamEintrag` mit leerem `dateiname` führen
+    /// — sonst könnte ein Gerät mit leerem gemeldeten `.rod`-Namen fälschlich
+    /// darauf treffen (das Muster „ein leerer String passt zu allem“).
+    #[test]
+    fn ueberspringt_eintrag_mit_leerem_dateiname_im_schluessel() {
+        assert_eq!(
+            asam_eintrag_parsen("ASAM/30.0.0/", "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456"),
+            None
+        );
+    }
+
+    /// Wie oben, für ein leeres Sammlung-Segment.
+    #[test]
+    fn ueberspringt_eintrag_mit_leerer_sammlung_im_schluessel() {
+        assert_eq!(
+            asam_eintrag_parsen("ASAM//DEMO_Motor.rod", "DEMO_Motor.rod ·  · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID 123456"),
+            None
+        );
+    }
+
+    /// Review-Fund: ein Label ohne tatsächlichen Wert (nur Leerzeichen nach
+    /// „Datensatz-ID“) darf nicht als `Some("")` durchgehen — die Datensatz-ID
+    /// ist laut Doku ein Pflichtfeld für eine belastbare Zuordnung.
+    #[test]
+    fn ueberspringt_eintrag_mit_nur_leerzeichen_als_datensatz_id() {
+        assert_eq!(
+            asam_eintrag_parsen(
+                "ASAM/30.0.0/DEMO_Motor.rod",
+                "DEMO_Motor.rod · 30.0.0 · Vollständig lesbar | ASAM-Kennung DEMO_Motor | Datensatz-ID  | Lesbare Abschnitte CMP",
+            ),
+            None
+        );
+    }
+
     #[test]
     fn sammlung_und_dateiname_stammen_aus_dem_schluessel_nicht_aus_dem_wert_kopf() {
         // Schlüssel und Wert-Kopf laufen absichtlich auseinander (z. B. durch
@@ -671,6 +722,27 @@ mod tests {
             AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
             other => panic!("erwartet Mehrdeutig, war {other:?}"),
         }
+    }
+
+    /// Review-Fund (sicherheitsrelevant): auch wenn ein Kandidat mit leerem
+    /// `dateiname` am Parser vorbei in die Datenbank gelangt (zusätzliche
+    /// Verteidigungslinie), darf eine `AsamZuordnung` mit leerem oder auf „/“
+    /// endendem `rod` nie als Treffer gelten — der Resolver muss die
+    /// Kandidatensuche dafür erst gar nicht durchführen.
+    #[test]
+    fn resolver_liefert_keine_bei_leerem_dateinamen_auch_mit_passendem_kandidaten() {
+        let db = Db::im_speicher().unwrap();
+        let source_id = db.quelle_anlegen(QuellArt::Community, "Testkatalog", "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO asam_katalog_eintrag (source_id, sammlung, dateiname, asam_kennung, datensatz_id, vorhanden, offen)
+                 VALUES (?1, '30.0.0', '', '', '123456', '', '')",
+                params![source_id],
+            )
+            .unwrap();
+
+        assert_eq!(db.asam_katalog_kandidaten(&zuordnung("", "", "")).unwrap(), AsamErgebnis::Keine);
+        assert_eq!(db.asam_katalog_kandidaten(&zuordnung("", "", "pfad/")).unwrap(), AsamErgebnis::Keine);
     }
 
     #[test]
