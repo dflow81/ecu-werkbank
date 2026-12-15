@@ -15,7 +15,7 @@ als Plugin-Daten statt fest eingebauter Formeln.
 ## Global Constraints
 
 - cargo ist NICHT im PATH: immer `~/.cargo/bin/cargo … -j 2`.
-- Kein Wort „VCDS“ irgendwo.
+- Kein Wort für das alte Fremdprogramm irgendwo (neutral formulieren).
 - Kein mitgeliefertes Profil für eine echte VAG-Familie (siehe Design, Anti-Ziele).
 - Alle nutzersichtbaren Texte über `tr!`/`trn!`; `lang/en.toml` am Ende synchron halten.
 - Deutsche Bezeichner/Kommentare; `anyhow::Result`.
@@ -114,6 +114,6 @@ als Plugin-Daten statt fest eingebauter Formeln.
 - [ ] **Step 2:** README DE/EN kurzer Abschnitt „Prüfsummen“ (Zweck, dass keine VAG-Profile
   mitgeliefert werden, Beispiel-CLI). CHANGELOG-Eintrag.
 - [ ] **Step 3:** `cargo test -j 2` komplett grün, `cargo clippy -j 2 --all-targets -- -D warnings`
-  sauber, `git diff | grep -ic vcds` = 0 (per `git diff | grep -c <Wort>`, Wort nicht im Prompt
-  wiederholen — siehe Vorgehen in der Flashen-Abnahme).
+  sauber, Diff-Prüfung auf den alten Fremdprogramm-Namen: 0 Treffer (siehe Vorgehen in der
+  Flashen-Abnahme).
 - [ ] **Step 4: Commit** „Prüfsummen: Übersetzung und Doku“.
