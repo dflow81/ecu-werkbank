@@ -2,7 +2,7 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
-## 1.10.0 — 14.12.2026
+## 1.10.0 — 15.12.2026
 
 ### Neu
 - **Benutzer und Stufen:** Mehrere Personen können ECUWerkbank an einem PC nutzen. Beim Start wählt man
