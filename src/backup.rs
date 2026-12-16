@@ -234,6 +234,27 @@ pub struct CodingChange {
     pub bits: Vec<(usize, u8, bool, bool, String)>,
 }
 
+/// DB-Codierlabels zusätzlich zu den lokalen (`LabelDb::coding`), wenn
+/// Teilenummer und Adresse bekannt sind. Öffnet die Fahrzeug-Datenbank bei
+/// Bedarf kurzlebig (wie `diagnosedaten::gemeldet_falls_vorhanden`); leer,
+/// wenn es sie nicht gibt oder die Teilenummer fehlt.
+fn db_coding_labels(part: &str, protocol: &str, address: u16) -> Vec<crate::labels::Coding> {
+    if part.is_empty() {
+        return Vec::new();
+    }
+    let p = crate::db::standard_pfad();
+    if !p.exists() {
+        return Vec::new();
+    }
+    let Ok(db) = crate::db::Db::nur_lesen(&p) else { return Vec::new() };
+    let adresse = if protocol == "TP 2.0" {
+        crate::db::anzeigenamen::Geraeteadresse::Tp20(address as u8)
+    } else {
+        crate::db::anzeigenamen::Geraeteadresse::Diagnose(address)
+    };
+    db.anzeigenamen(part, adresse, &[]).map(|a| a.codier_labels()).unwrap_or_default()
+}
+
 /// Geänderte Codierungen von `old` nach `new` (nur Steuergeräte in beiden).
 pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<CodingChange> {
     let texte = crate::codiertexte::Texte::laden();
@@ -256,10 +277,14 @@ pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<Codi
             out.push(CodingChange { module: n.title(), tx: n.text_key(), old_hex: o.data_hex.clone(), new_hex: n.data_hex.clone(), bits: Vec::new() });
             continue;
         }
-        let labels = n.address.and_then(|a| db.coding(a)).unwrap_or(&[]);
+        let local = n.address.and_then(|a| db.coding(a)).unwrap_or(&[]);
+        let mut labels = local.to_vec();
+        if let Some(a) = n.address {
+            labels.extend(db_coding_labels(&n.part, &n.protocol, a));
+        }
         let bits = crate::codiertexte::unterschiede(&ob, &nb)
             .into_iter()
-            .map(|(i, bit, a, b)| (i, bit, a, b, texte.name(n.text_key(), labels, i, Some(bit)).unwrap_or_default()))
+            .map(|(i, bit, a, b)| (i, bit, a, b, texte.name(n.text_key(), &labels, i, Some(bit)).unwrap_or_default()))
             .collect();
         out.push(CodingChange { module: n.title(), tx: n.text_key(), old_hex: o.data_hex.clone(), new_hex: n.data_hex.clone(), bits });
     }
@@ -391,6 +416,55 @@ mod tests {
         restore(&be, &ohne, &motor, None, true).unwrap();
         assert_eq!(crate::sim::schreibanfragen(), vorher + 1);
         crate::sim::reset();
+    }
+
+    #[test]
+    fn compare_ergaenzt_db_namen_wenn_lokale_labels_leer() {
+        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-coding-db-namen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        let db = crate::db::Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+        let p = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Test\"\n[[hersteller]]\nname = \"Volkswagen\"\n\
+             [[hersteller.steuergeraet]]\nadresse = 1\nname = \"SG\"\nteilenummer = \"DEMOTEIL1\"\n\
+             codierung = [{ byte = 0, bit = 1, name = \"DB-Name\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&p, crate::db::QuellArt::User).unwrap();
+        drop(db);
+
+        let entry = |hex: &str| CodingEntry {
+            protocol: "UDS".into(),
+            address: Some(1),
+            name: String::new(),
+            tx: 0x7E0,
+            rx: 0x7E8,
+            did: Some(0x0600),
+            part: "DEMOTEIL1".into(),
+            data_hex: hex.into(),
+            note: String::new(),
+        };
+        let backup_eins = |e: CodingEntry| CodingBackup { created: String::new(), timestamp: 0, vin: None, transport: String::new(), vehicle: String::new(), entries: vec![e] };
+        let old = backup_eins(entry("00"));
+        let new = backup_eins(entry("02"));
+        let diff = compare(&old, &new, &LabelDb::default());
+        assert_eq!(diff.len(), 1);
+        assert_eq!(diff[0].bits.len(), 1);
+        assert_eq!(diff[0].bits[0].4, "DB-Name", "{:?}", diff[0].bits);
+
+        // ältere Sicherung ohne Adresse: unverändertes Verhalten (nur lokale
+        // Labels, hier leer — Name bleibt leer statt abzustürzen)
+        let ohne_adresse = |hex: &str| CodingEntry { address: None, ..entry(hex) };
+        let old2 = backup_eins(ohne_adresse("00"));
+        let new2 = backup_eins(ohne_adresse("02"));
+        let diff2 = compare(&old2, &new2, &LabelDb::default());
+        assert_eq!(diff2.len(), 1);
+        assert_eq!(diff2[0].bits[0].4, "");
+
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
