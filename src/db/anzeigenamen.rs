@@ -305,6 +305,37 @@ impl Db {
         Ok(adresse.diagnoseadressen(verbau))
     }
 
+    /// Diagnoseadresse zu Teilenummer + Anfrage-CAN-ID (`can_tx`), wenn genau
+    /// ein Gerät beides zusammen hat — sonst `None` (kein Treffer oder
+    /// mehrdeutig, keine Erfindung, gleiche Zurückhaltung wie der Rest dieses
+    /// Moduls). Für Abnehmer, die nur die CAN-ID kennen, keine Diagnoseadresse
+    /// (z. B. [`crate::anpassung::Geraet`] ohne Live-Scan).
+    pub fn diagnoseadresse_zur_can_id(&self, teilenummer: &str, can_tx: u16) -> Result<Option<u16>> {
+        let gesucht = norm(teilenummer);
+        if gesucht.is_empty() {
+            return Ok(None);
+        }
+        // Vergleich über `norm` wie in `diagnoseadresse_zur_teilenummer` (SQL-Ersatz
+        // würde z. B. Unterstriche anders behandeln als `norm`).
+        let mut st = self.con.prepare(
+            "SELECT software_number, diagnostic_address FROM ecu
+             WHERE can_tx = ?1 AND diagnostic_address IS NOT NULL AND software_number <> ''",
+        )?;
+        let mut adressen: Vec<u16> = st
+            .query_map(params![can_tx], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u16>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(t, _)| norm(t) == gesucht)
+            .map(|(_, a)| a)
+            .collect();
+        adressen.sort_unstable();
+        adressen.dedup();
+        Ok(match adressen.as_slice() {
+            [a] => Some(*a),
+            _ => None,
+        })
+    }
+
     /// Fehlende Namen aus den Rohlabels ergänzen (nie vorhandene ersetzen).
     fn rohlabels_ergaenzen(&self, a: &mut Anzeigenamen, adressen: &[u16], motor: Option<&str>) -> Result<()> {
         use super::rohlabels::Rohtreffer;
@@ -1095,5 +1126,28 @@ mod tests {
         }
         let (_, v) = crate::db::api::antworten(&db, "GET", &format!("/api/v1/steuergeraete/{ecu}"));
         assert!(v.to_string().contains("Kanal A"), "{v}");
+    }
+
+    #[test]
+    fn diagnoseadresse_zur_can_id_eindeutig_mehrdeutig_kein_treffer() {
+        let db = Db::im_speicher().unwrap();
+        let p = Datenpaket::aus_text(
+            "[quelle]\nname = \"Test\"\n[[hersteller]]\nname = \"Volkswagen\"\n\
+             [[hersteller.steuergeraet]]\nadresse = 1\nname = \"SG1\"\nteilenummer = \"DEMO_TEIL\"\ntx = 1792\n\
+             [[hersteller.steuergeraet]]\nadresse = 2\nname = \"SG2\"\nteilenummer = \"DEMO_TEIL\"\ntx = 1808\n\
+             [[hersteller.steuergeraet]]\nadresse = 4\nname = \"SG1b\"\nteilenummer = \"DEMO_TEIL\"\ntx = 1792\n\
+             [[hersteller.steuergeraet]]\nadresse = 5\nname = \"SG-Anders\"\nteilenummer = \"DEMO_ANDERE\"\ntx = 1808\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&p, QuellArt::User).unwrap();
+        // mehrdeutig: dieselbe Teilenummer + dieselbe CAN-ID an zwei Adressen (1 und 4)
+        assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_TEIL", 1792).unwrap(), None);
+        // eindeutig: andere CAN-ID derselben Teilenummer passt nur zu SG2 — nicht verwechselt
+        // mit SG-Anders, das dieselbe CAN-ID, aber eine andere Teilenummer hat (Adresse 5)
+        assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_TEIL", 1808).unwrap(), Some(2));
+        assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_ANDERE", 1808).unwrap(), Some(5));
+        // kein Treffer: CAN-ID kommt gar nicht vor
+        assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_TEIL", 9999).unwrap(), None);
     }
 }
