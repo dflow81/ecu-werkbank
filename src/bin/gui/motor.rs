@@ -832,10 +832,23 @@ impl App {
         let Some(punkte) = &m.anp_punkte else { return };
         let gleich = punkte.iter().filter(|p| p.zustand == anpassung::Zustand::Gleich).count();
         ui.label(tr!("{a} gleich, {b} anders.", a = gleich, b = punkte.len() - gleich));
+        let namen = {
+            let p = ecu_werkbank::db::standard_pfad();
+            p.exists()
+                .then(|| ecu_werkbank::db::Db::nur_lesen(&p).ok())
+                .flatten()
+                .and_then(|db| {
+                    let adresse = g
+                        .tp20
+                        .map(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20)
+                        .or_else(|| db.diagnoseadresse_zur_can_id(&g.teil, g.tx).ok().flatten().map(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose));
+                    adresse.and_then(|a| db.anzeigenamen_mit(&g.teil, a, &[], None).ok())
+                })
+        };
         for p in punkte.iter().filter(|p| p.zustand != anpassung::Zustand::Gleich) {
             if p.zustand == anpassung::Zustand::Anders {
                 let mut an = m.anp_haken.contains(&p.did);
-                if ui.checkbox(&mut an, egui::RichText::new(p.zeile()).monospace()).changed() {
+                if ui.checkbox(&mut an, egui::RichText::new(p.zeile(namen.as_ref().and_then(|n| n.kanal(p.did)))).monospace()).changed() {
                     if an {
                         m.anp_haken.insert(p.did);
                     } else {
@@ -843,7 +856,7 @@ impl App {
                     }
                 }
             } else {
-                ui.label(egui::RichText::new(format!("    {}", p.zeile())).monospace().weak());
+                ui.label(egui::RichText::new(format!("    {}", p.zeile(namen.as_ref().and_then(|n| n.kanal(p.did))))).monospace().weak());
             }
         }
         if !punkte.iter().any(|p| p.zustand == anpassung::Zustand::Anders) {

@@ -477,7 +477,7 @@ pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, g
     let gleich = punkte.iter().filter(|p| p.zustand == Zustand::Gleich).count();
     println!("{}", tr!("{a} gleich, {b} anders:", a = gleich, b = punkte.len() - gleich));
     for p in punkte.iter().filter(|p| p.zustand != Zustand::Gleich) {
-        println!("  {}", p.zeile());
+        println!("  {}", p.zeile(None));
     }
     let ziel: Vec<u16> = if alle {
         punkte.iter().filter(|p| p.zustand == Zustand::Anders).map(|p| p.did).collect()

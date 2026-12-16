@@ -348,9 +348,10 @@ pub struct Punkt {
 }
 
 impl Punkt {
-    pub fn zeile(&self) -> String {
+    pub fn zeile(&self, name: Option<&str>) -> String {
         let jetzt = self.jetzt.as_deref().map(crate::backup::hex).unwrap_or_else(|| "—".into());
-        tr!("{a}  Auto {b}  Sicherung {c}  {d}", a = format!("{:#06X}", self.did), b = jetzt, c = crate::backup::hex(&self.gesichert), d = self.zustand.text())
+        let n = name.map(|n| format!("  {n}")).unwrap_or_default();
+        tr!("{a}{n}  Auto {b}  Sicherung {c}  {d}", a = format!("{:#06X}", self.did), n = n, b = jetzt, c = crate::backup::hex(&self.gesichert), d = self.zustand.text())
     }
 }
 
@@ -711,6 +712,14 @@ mod tests {
 
     fn erg(z: Result<Zurueckgeschrieben>) -> Vec<Geschrieben> {
         z.unwrap().ergebnisse
+    }
+
+    #[test]
+    fn zeile_zeigt_namen_wenn_bekannt() {
+        let p = Punkt { did: 0x1234, gesichert: vec![0x01], jetzt: Some(vec![0x02]), zustand: Zustand::Anders };
+        assert!(p.zeile(None).contains("1234"));
+        assert!(!p.zeile(None).contains("Standheizung"));
+        assert!(p.zeile(Some("Standheizung")).contains("Standheizung"));
     }
 
     #[test]
