@@ -635,7 +635,7 @@ mod tests {
                 dtcs: Some(
                     codes
                         .iter()
-                        .map(|c| DtcEntry { code: c.to_string(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] })
+                        .map(|c| DtcEntry { code: c.to_string(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![], zusatz: vec![] })
                         .collect(),
                 ),
             }],

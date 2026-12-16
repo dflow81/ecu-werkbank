@@ -377,7 +377,7 @@ pub fn lesen(be: &Backend, db: &LabelDb, tx: u32, rx: u32) -> Result<ModuleRepor
         }
         let dtcs = codes
             .into_iter()
-            .map(|(code, art)| DtcEntry { text: db.dtc_description(&code).unwrap_or("").to_string(), code, alt: None, status: crate::i18n::t(art).to_string(), umgebung: vec![], frueher: vec![] })
+            .map(|(code, art)| DtcEntry { text: db.dtc_description(&code).unwrap_or("").to_string(), code, alt: None, status: crate::i18n::t(art).to_string(), umgebung: vec![], frueher: vec![], zusatz: vec![] })
             .collect();
         let name = match tx {
             0x7E0 | 0x18DA_10F1 => tr!("Motor (OBD)"),
@@ -426,6 +426,7 @@ pub fn lesen(be: &Backend, db: &LabelDb, tx: u32, rx: u32) -> Result<ModuleRepor
                         status: crate::report::uds_status_text(d.status),
                         umgebung: vec![],
                         frueher: vec![],
+                        zusatz: vec![],
                     }
                 })
                 .collect()
@@ -445,6 +446,7 @@ pub fn lesen(be: &Backend, db: &LabelDb, tx: u32, rx: u32) -> Result<ModuleRepor
                         status: format!("Status {:#04x}", c[2]),
                         umgebung: vec![],
                         frueher: vec![],
+                        zusatz: vec![],
                     }
                 })
                 .collect()

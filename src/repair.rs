@@ -318,7 +318,7 @@ mod tests {
             protocol: "UDS".into(),
             address: Some(addr),
             name: format!("SG {addr:02X}"),
-            dtcs: dtcs.map(|v| v.into_iter().map(|c| crate::report::DtcEntry { code: c.into(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] }).collect()),
+            dtcs: dtcs.map(|v| v.into_iter().map(|c| crate::report::DtcEntry { code: c.into(), alt: None, text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![], zusatz: vec![] }).collect()),
             ..Default::default()
         }
     }

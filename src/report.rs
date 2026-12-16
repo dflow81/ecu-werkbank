@@ -27,6 +27,10 @@ pub struct DtcEntry {
     /// Frühere Reparaturen zu diesem Code (wird beim Erstellen ermittelt)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frueher: Vec<String>,
+    /// Alternativtexte/Fehlerkombinationen aus dem Katalog — dieselbe Quelle
+    /// wie die Live-Anzeige (`bin/gui/werkzeuge.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zusatz: Vec<String>,
 }
 
 impl DtcEntry {
@@ -348,6 +352,13 @@ pub fn motorkennbuchstabe(d: &[u8]) -> Option<String> {
     ((3..=4).contains(&t.len()) && t.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).then_some(t)
 }
 
+/// Zusatz-Hinweise (Alternativtexte/Fehlerkombinationen) zu einem gemeldeten
+/// Fehler — dieselbe Funktion wie die Live-Anzeige
+/// (`bin/gui/werkzeuge.rs::ui_dtc_zeile`).
+fn dtc_zusatz(codes: &[String], uds_art: Option<u8>) -> Vec<String> {
+    crate::db::diagnosedaten::gemeldet_falls_vorhanden(codes, uds_art).zusatz_zeilen()
+}
+
 /// Ein UDS-Steuergerät abfragen (Kennung, VIN, Fehler mit Umgebung). None = keine Antwort.
 fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) -> Option<ModuleReport> {
     type Snap = Vec<Vec<(String, String)>>;
@@ -388,10 +399,13 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
             .enumerate()
             .map(|(i, d)| {
                 let code = d.code();
+                let alt = d.sae().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart()));
+                let codes: Vec<String> = std::iter::once(code.clone()).chain(alt.clone()).collect();
                 DtcEntry {
                     text: db.dtc_description_geraet(&code, wissen.as_ref()).unwrap_or("").to_string(),
+                    zusatz: dtc_zusatz(&codes, Some(d.fehlerart())),
                     code,
-                    alt: d.sae().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart())),
+                    alt,
                     status: uds_status_text(d.status),
                     umgebung: snaps.get(i).cloned().unwrap_or_default(),
                     frueher: vec![],
@@ -419,8 +433,9 @@ fn tp20_modul(be: &Backend, db: &LabelDb, f: kwp::Tp20Found) -> ModuleReport {
             .map(|d| {
                 let umgebung = umgebung.iter().find(|(c, _)| *c == d.code).map(|(_, env)| kwp::umgebung_werte(env)).unwrap_or_default();
                 let alt = d.obd_code(Some(f.address));
+                let codes: Vec<String> = std::iter::once(d.vag_code()).chain(alt.clone()).collect();
                 let text = db.kwp_dtc_text(&d.vag_code(), alt.as_deref(), wissen.as_ref()).unwrap_or("").to_string();
-                DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, frueher: vec![] }
+                DtcEntry { code: d.vag_code(), alt, text, status: d.status_text(), umgebung, zusatz: dtc_zusatz(&codes, None), frueher: vec![] }
             })
             .collect()
     });
@@ -890,6 +905,9 @@ impl ScanReport {
                         for f in &e.frueher {
                             r += &tr!("        Früher: {f}\n", f = f);
                         }
+                        for z in &e.zusatz {
+                            r += &format!("        {z}\n");
+                        }
                     }
                 }
             }
@@ -1106,6 +1124,13 @@ impl ScanReport {
                         l.y -= 11.0;
                     }
                 }
+                for z in &e.zusatz {
+                    for line in pdf::wrap(z, text_w + status_w, 8.0, Font::Regular) {
+                        l.ensure(11.0);
+                        l.doc.text_rgb(dcols[1], l.y, 8.0, Font::Regular, &line, (0.35, 0.35, 0.35));
+                        l.y -= 11.0;
+                    }
+                }
                 if !e.umgebung.is_empty() {
                     let env: Vec<String> = e.umgebung.iter().map(|(k, v)| format!("{k}: {v}")).collect();
                     for line in pdf::wrap(&tr!("Umgebung: {a}", a = env.join(" · ")), text_w + status_w, 8.0, Font::Regular) {
@@ -1251,10 +1276,40 @@ mod tests {
 
     #[test]
     fn alt_nur_als_code_wenn_genormt() {
-        let e = |alt: &str| DtcEntry { code: "x".into(), alt: Some(alt.into()), text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![] };
+        let e = |alt: &str| DtcEntry { code: "x".into(), alt: Some(alt.into()), text: String::new(), status: String::new(), umgebung: vec![], frueher: vec![], zusatz: vec![] };
         assert_eq!(e("P0304").alt_code(), Some("P0304"));
         assert_eq!(e("B104B 31").alt_code(), None);
         assert_eq!(e("Fehlerart 2B: Signal unplausibel").alt_code(), None);
+    }
+
+    #[test]
+    fn dtc_zusatz_codes_und_uds_art() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-dtc-zusatz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        let db = crate::db::Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+        let q = db.quelle_anlegen(crate::db::QuellArt::User, "Test", "1", "frei", "Test").unwrap();
+        db.con.execute("INSERT INTO dtc_alternative VALUES (?1, 'DEMO001', 'Alternativtext DEMO')", [q]).unwrap();
+        db.con.execute("INSERT INTO dtc_combination VALUES (?1, 'P0001', 43, 2)", [q]).unwrap();
+        drop(db);
+
+        let z = dtc_zusatz(&["DEMO001".into()], None);
+        assert!(z.iter().any(|s| s.contains("Alternativtext DEMO")), "{z:?}");
+        // Fehlerkombination nur bei passender UDS-Fehlerart — ohne Art keine Zeile
+        assert!(dtc_zusatz(&["P0001".into()], None).is_empty());
+        assert!(!dtc_zusatz(&["P0001".into()], Some(43)).is_empty());
+
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zusatz_erscheint_im_text_und_pdf() {
+        let mut r = sample(1);
+        r.modules[0].dtcs.as_mut().unwrap()[0].zusatz = vec!["Alternativtext DEMO001: Text".into()];
+        assert!(r.to_text().contains("Alternativtext DEMO001"));
+        assert!(r.to_pdf().starts_with(b"%PDF"));
     }
 
     #[test]
@@ -1339,6 +1394,7 @@ mod tests {
                     status: "0x23".into(),
                     umgebung: vec![("Kilometerstand".into(), "153100 km".into())],
                     frueher: vec!["01.05.2026 bei 141.000 km: Zündspule getauscht".into()],
+                    zusatz: vec![],
                 }]),
             })
             .collect();

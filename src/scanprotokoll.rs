@@ -384,6 +384,7 @@ pub fn als_scan(p: &Protokoll, vehicle: &str) -> ScanReport {
                             status: f.status.clone(),
                             umgebung,
                             frueher: vec![],
+                            zusatz: vec![],
                         }
                     })
                     .collect(),

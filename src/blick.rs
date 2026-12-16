@@ -149,7 +149,7 @@ mod tests {
 
     fn scan(datum: &str, km: Option<u32>, fehler: usize) -> ScanReport {
         let dtcs = (0..fehler)
-            .map(|i| DtcEntry { code: format!("0{i}"), alt: None, text: String::new(), status: "aktuell vorhanden".into(), umgebung: vec![], frueher: vec![] })
+            .map(|i| DtcEntry { code: format!("0{i}"), alt: None, text: String::new(), status: "aktuell vorhanden".into(), umgebung: vec![], frueher: vec![], zusatz: vec![] })
             .collect();
         let m = ModuleReport { protocol: "TP 2.0".into(), address: Some(1), name: "Motor".into(), can: String::new(), ident: vec![], vin: None, dtcs: Some(dtcs) };
         ScanReport {

@@ -308,6 +308,7 @@ mod tests {
                         status: String::new(),
                         umgebung: vec![],
                         frueher: vec![],
+                        zusatz: vec![],
                     })
                     .collect()
             }),
