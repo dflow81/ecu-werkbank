@@ -992,4 +992,68 @@ mod tests {
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }
+
+    /// Wie die beiden Tests oben, aber durch die echte Oberfläche gezeichnet
+    /// (`App::ui_anpassungen`, ein Bild pro Schritt derselben laufenden App/
+    /// egui-Context — kein Neustart), nicht per Cache-Methode direkt
+    /// aufgerufen: der Name muss nach dem Import erscheinen, sich nach dem
+    /// Ersetzen aktualisieren und nach dem Entfernen wieder verschwinden.
+    #[test]
+    fn ui_anpassungen_zeigt_kanalnamen_live_nach_import_ersetzen_entfernen() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-anp-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+
+        mit_db(|d| {
+            d.paket_importieren(&paket("Quelle", "Kanal"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+
+        let v = ecu_werkbank::vehicle::create("T-Anp-Live", "", "Demo").unwrap();
+        let mut app = App::new();
+        app.transport = "demo".into();
+        app.set_active_vehicle(Some(v.key.clone()));
+
+        let mut kennungen = std::collections::BTreeMap::new();
+        kennungen.insert("0001".to_string(), "AABB".to_string());
+        anpassung::speichern(&anpassung::Sicherung {
+            created: "jetzt".into(),
+            timestamp: 1,
+            vehicle: v.key.clone(),
+            geraete: vec![anpassung::Geraet { name: "SG1".into(), tx: 1792, rx: 1800, kennungen, tp20: None, teil: "DEMOTEIL1".into() }],
+            notiz: String::new(),
+        })
+        .unwrap();
+
+        let ctx = egui::Context::default();
+        // Ein Bild der echten Oberfläche; der zurückgegebene Name stammt aus
+        // dem Cache, den genau dieser Render-Durchlauf gerade gefüllt hat.
+        let bild = |app: &mut App| -> Option<String> {
+            app.motor.anp_punkte = Some(vec![anpassung::Punkt { did: 1, gesichert: vec![0xAA, 0xBB], jetzt: Some(vec![0xCC, 0xDD]), zustand: anpassung::Zustand::Anders }]);
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_anpassungen(ui));
+            });
+            app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1).map(str::to_string)
+        };
+
+        assert_eq!(bild(&mut app), Some("Kanal A".to_string()), "Name direkt nach dem Import sichtbar");
+
+        mit_db(|d| {
+            d.paket_importieren(&paket("Quelle", "Neu"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        app.reload_labels();
+        assert_eq!(bild(&mut app), Some("Neu A".to_string()), "Name aktualisiert sich nach dem Ersetzen");
+
+        let q = mit_db(|d| d.quellen()).unwrap().into_iter().find(|q| q.name == "Quelle").unwrap();
+        mit_db(|d| d.quelle_entfernen(q.id)).unwrap();
+        app.reload_labels();
+        assert_eq!(bild(&mut app), None, "Name verschwindet nach dem Entfernen");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 }
