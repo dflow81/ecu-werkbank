@@ -95,13 +95,20 @@ let namen = adresse.map(|a| db.anzeigenamen_mit(&g.teil, a, &[], None)).transpos
 
 Gibt es keine eindeutige Adresse (Lücke 4 liefert `None`), bleibt die
 Anzeige wie heute (kein Name) — keine Regression, nur eine Ergänzung.
-Diese Auflösung läuft synchron im Renderpfad, wie `self.db.sollwert(...)`/
-`self.db.measuring(...)` im selben Modul es bereits tun (direkter,
-kurzlebiger DB-Zugriff je Frame) — kein neues Cache-Feld am Motor-Tab,
-anders als das TP-2.0-Pendant (`tp20_tab.rs: an_wissen`/`an_namen_fuer`),
-das wegen eines Hintergrund-Leseauftrags cachen muss; hier gibt es keinen
-Hintergrundauftrag, der das nötig machen würde (Entscheidung des Autors,
-kein offener Punkt für die Planung).
+
+**Korrektur nach dem Gesamt-Review:** Der ursprüngliche Entwurf verzichtete
+hier bewusst auf einen Cache, mit einer falschen Code-Analogie
+(`self.db.sollwert(...)`/`self.db.measuring(...)` existieren so nicht in
+`motor.rs`). Tatsächlich cachen alle vergleichbaren GUI-Stellen einen
+synchronen Datenbank-Nachschlag genau dieser Art — `tp20_tab.rs:597-612`
+(`an_namen_fuer`/`an_wissen`), `reiter.rs:938ff` (`code_bits_aus_datenbank`,
+„je Gerät einmal“ über `code_wissen`) und `werkzeuge.rs:359-366`
+(`dtc_katalog`-Cache) — unabhängig davon, ob ein Hintergrundauftrag beteiligt
+ist. Ein DB-Vollscan (`geraete()`) bei jedem Repaint ist in `motor.rs` daher
+kein vertretbarer Stilbruch, sondern ein echtes Performance-Problem bei
+größeren Datenbanken. Die Umsetzung cacht die aufgelösten Namen stattdessen
+(je gewähltem Gerät neu aufgelöst, nicht je Frame), nach demselben Muster
+wie die drei genannten Stellen.
 
 ### Lücke 3 — Codierungs-Vergleich nutzt nur lokale Labels, nicht die importierte DB
 
