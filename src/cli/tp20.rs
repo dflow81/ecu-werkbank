@@ -476,8 +476,11 @@ pub(super) fn anpassung_zurueck(be: &Backend, datei: Option<&std::path::Path>, g
     let punkte = anpassung::pruefen(be, g, &s.vehicle, |_, _| {})?;
     let gleich = punkte.iter().filter(|p| p.zustand == Zustand::Gleich).count();
     println!("{}", tr!("{a} gleich, {b} anders:", a = gleich, b = punkte.len() - gleich));
+    // Kanalnamen aus der Fahrzeug-Datenbank, dieselbe Auflösung wie in der GUI
+    // (`motor.rs::anp_namen_fuer`): Teilenummer + Anfrage-CAN-ID bzw. TP-2.0-Kanal.
+    let namen = ecu_werkbank::db::anzeigenamen::anpassung_namen(&g.teil, g.tx, g.tp20);
     for p in punkte.iter().filter(|p| p.zustand != Zustand::Gleich) {
-        println!("  {}", p.zeile(None));
+        println!("  {}", p.zeile(namen.kanal(p.did)));
     }
     let ziel: Vec<u16> = if alle {
         punkte.iter().filter(|p| p.zustand == Zustand::Anders).map(|p| p.did).collect()
