@@ -737,6 +737,22 @@ pub fn falls_vorhanden_mit(teilenummer: &str, adresse: Geraeteadresse, verbau: &
     Db::nur_lesen(&p).and_then(|d| d.anzeigenamen_mit(teilenummer, adresse, verbau, motor)).unwrap_or_default()
 }
 
+/// Kanalnamen für „Anpassungen vergleichen“ (siehe `gui/motor.rs`): die
+/// gesicherte Anpassung kennt nur Teilenummer, Anfrage-CAN-ID und ggf. den
+/// TP-2.0-Kanal — bei TP 2.0 ist das schon die Geräteadresse, bei UDS muss sie
+/// erst über [`Db::diagnoseadresse_zur_can_id`] aufgelöst werden. Öffnet die
+/// Fahrzeug-Datenbank kurzlebig; leer, wenn es sie nicht gibt oder keine
+/// eindeutige Adresse gefunden wird.
+pub fn anpassung_namen(teilenummer: &str, can_tx: u16, tp20: Option<u8>) -> Anzeigenamen {
+    let p = super::standard_pfad();
+    if !p.exists() {
+        return Anzeigenamen::default();
+    }
+    let Ok(db) = Db::nur_lesen(&p) else { return Anzeigenamen::default() };
+    let adresse = tp20.map(Geraeteadresse::Tp20).or_else(|| db.diagnoseadresse_zur_can_id(teilenummer, can_tx).ok().flatten().map(Geraeteadresse::Diagnose));
+    adresse.and_then(|a| db.anzeigenamen_mit(teilenummer, a, &[], None).ok()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1149,5 +1165,20 @@ mod tests {
         assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_ANDERE", 1808).unwrap(), Some(5));
         // kein Treffer: CAN-ID kommt gar nicht vor
         assert_eq!(db.diagnoseadresse_zur_can_id("DEMO_TEIL", 9999).unwrap(), None);
+    }
+
+    #[test]
+    fn anpassung_namen_ohne_datenbank_leer_statt_absturz() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vag-anp-namen-ohne-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        // kein `fahrzeugdaten.sqlite` in `dir` angelegt: muss leer zurückkommen, nicht abstürzen
+        let n = anpassung_namen("DEMO_TEIL", 0x7E0, None);
+        assert_eq!(n, Anzeigenamen::default());
+        let n_tp20 = anpassung_namen("DEMO_TEIL", 0x7E0, Some(0x20));
+        assert_eq!(n_tp20, Anzeigenamen::default());
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

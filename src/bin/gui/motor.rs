@@ -77,6 +77,9 @@ pub struct State {
     /// Namen der Kennungen: Eingaben, „nur ohne Namen“
     anp_namen: std::collections::BTreeMap<String, String>,
     anp_nur_leer: bool,
+    /// Kanalnamen für das aktuell gewählte Gerät (Teilenummer, CAN-ID, TP-2.0-Kanal, Namen) —
+    /// nur neu geholt, wenn sich eins davon ändert (siehe `anp_namen_fuer`)
+    anp_kanalname: Option<(String, u16, Option<u8>, ecu_werkbank::db::anzeigenamen::Anzeigenamen)>,
     anp_erg: Vec<String>,
     anp_login_bc: String,
     anp_login_level: String,
@@ -100,6 +103,19 @@ impl State {
         self.anp_haken.clear();
         self.ausnahme_weg();
         n
+    }
+
+    /// Kanalnamen für „Anpassungen vergleichen“ (siehe
+    /// `db::anzeigenamen::anpassung_namen`), zwischengespeichert je gewähltes
+    /// Gerät — wird nur bei Wechsel von Teilenummer, CAN-ID oder TP-2.0-Kanal
+    /// neu geholt (sonst öffnet jeder Neuzeichnen-Durchlauf die Fahrzeug-Datenbank).
+    pub(super) fn anp_namen_fuer(&mut self, teil: &str, tx: u16, tp20: Option<u8>) -> ecu_werkbank::db::anzeigenamen::Anzeigenamen {
+        let gueltig = matches!(&self.anp_kanalname, Some((t, x, k, _)) if t == teil && *x == tx && *k == tp20);
+        if !gueltig {
+            let n = ecu_werkbank::db::anzeigenamen::anpassung_namen(teil, tx, tp20);
+            self.anp_kanalname = Some((teil.to_string(), tx, tp20, n));
+        }
+        self.anp_kanalname.as_ref().map(|(_, _, _, n)| n.clone()).unwrap_or_default()
     }
 
     /// Bestätigung und Ausnahme „ohne Abgleich“ zurücknehmen: bei Auswahlwechsel,
@@ -150,6 +166,7 @@ impl Default for State {
             anp_schreibt: false,
             anp_namen: Default::default(),
             anp_nur_leer: false,
+            anp_kanalname: None,
             anp_erg: Vec::new(),
             anp_login_bc: String::new(),
             anp_login_level: "3".into(),
@@ -829,26 +846,14 @@ impl App {
         for z in &m.anp_erg {
             ui.monospace(z);
         }
+        let namen = m.anp_namen_fuer(&g.teil, g.tx, g.tp20);
         let Some(punkte) = &m.anp_punkte else { return };
         let gleich = punkte.iter().filter(|p| p.zustand == anpassung::Zustand::Gleich).count();
         ui.label(tr!("{a} gleich, {b} anders.", a = gleich, b = punkte.len() - gleich));
-        let namen = {
-            let p = ecu_werkbank::db::standard_pfad();
-            p.exists()
-                .then(|| ecu_werkbank::db::Db::nur_lesen(&p).ok())
-                .flatten()
-                .and_then(|db| {
-                    let adresse = g
-                        .tp20
-                        .map(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Tp20)
-                        .or_else(|| db.diagnoseadresse_zur_can_id(&g.teil, g.tx).ok().flatten().map(ecu_werkbank::db::anzeigenamen::Geraeteadresse::Diagnose));
-                    adresse.and_then(|a| db.anzeigenamen_mit(&g.teil, a, &[], None).ok())
-                })
-        };
         for p in punkte.iter().filter(|p| p.zustand != anpassung::Zustand::Gleich) {
             if p.zustand == anpassung::Zustand::Anders {
                 let mut an = m.anp_haken.contains(&p.did);
-                if ui.checkbox(&mut an, egui::RichText::new(p.zeile(namen.as_ref().and_then(|n| n.kanal(p.did)))).monospace()).changed() {
+                if ui.checkbox(&mut an, egui::RichText::new(p.zeile(namen.kanal(p.did))).monospace()).changed() {
                     if an {
                         m.anp_haken.insert(p.did);
                     } else {
@@ -856,7 +861,7 @@ impl App {
                     }
                 }
             } else {
-                ui.label(egui::RichText::new(format!("    {}", p.zeile(namen.as_ref().and_then(|n| n.kanal(p.did))))).monospace().weak());
+                ui.label(egui::RichText::new(format!("    {}", p.zeile(namen.kanal(p.did)))).monospace().weak());
             }
         }
         if !punkte.iter().any(|p| p.zustand == anpassung::Zustand::Anders) {
