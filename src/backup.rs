@@ -235,29 +235,29 @@ pub struct CodingChange {
 }
 
 /// DB-Codierlabels zusätzlich zu den lokalen (`LabelDb::coding`), wenn
-/// Teilenummer und Adresse bekannt sind. Öffnet die Fahrzeug-Datenbank bei
-/// Bedarf kurzlebig (wie `diagnosedaten::gemeldet_falls_vorhanden`); leer,
-/// wenn es sie nicht gibt oder die Teilenummer fehlt.
-fn db_coding_labels(part: &str, protocol: &str, address: u16) -> Vec<crate::labels::Coding> {
+/// Teilenummer und Adresse bekannt sind; leer, wenn die Teilenummer fehlt.
+/// `vdb`: schon offene Fahrzeug-Datenbank (siehe [`compare`] — die wird dort
+/// höchstens einmal pro Aufruf geöffnet, nicht einmal je Eintrag).
+fn db_coding_labels(vdb: &crate::db::Db, part: &str, protocol: &str, address: u16) -> Vec<crate::labels::Coding> {
     if part.is_empty() {
         return Vec::new();
     }
-    let p = crate::db::standard_pfad();
-    if !p.exists() {
-        return Vec::new();
-    }
-    let Ok(db) = crate::db::Db::nur_lesen(&p) else { return Vec::new() };
     let adresse = if protocol == "TP 2.0" {
         crate::db::anzeigenamen::Geraeteadresse::Tp20(address as u8)
     } else {
         crate::db::anzeigenamen::Geraeteadresse::Diagnose(address)
     };
-    db.anzeigenamen(part, adresse, &[]).map(|a| a.codier_labels()).unwrap_or_default()
+    vdb.anzeigenamen(part, adresse, &[]).map(|a| a.codier_labels()).unwrap_or_default()
 }
 
 /// Geänderte Codierungen von `old` nach `new` (nur Steuergeräte in beiden).
 pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<CodingChange> {
     let texte = crate::codiertexte::Texte::laden();
+    // Fahrzeug-Datenbank höchstens einmal für den ganzen Aufruf öffnen (nicht
+    // einmal je geänderten Eintrag) — sonst öffnet sie bei mehreren Änderungen
+    // mehrfach pro Oberflächen-Neuzeichnung (siehe Finding 3 der Review).
+    let mut vdb: Option<crate::db::Db> = None;
+    let mut vdb_versucht = false;
     let mut out = Vec::new();
     for n in &new.entries {
         let Some(o) = old.entries.iter().find(|o| o.key() == n.key()) else { continue };
@@ -280,7 +280,16 @@ pub fn compare(old: &CodingBackup, new: &CodingBackup, db: &LabelDb) -> Vec<Codi
         let local = n.address.and_then(|a| db.coding(a)).unwrap_or(&[]);
         let mut labels = local.to_vec();
         if let Some(a) = n.address {
-            labels.extend(db_coding_labels(&n.part, &n.protocol, a));
+            if !vdb_versucht {
+                vdb_versucht = true;
+                let p = crate::db::standard_pfad();
+                if p.exists() {
+                    vdb = crate::db::Db::nur_lesen(&p).ok();
+                }
+            }
+            if let Some(d) = &vdb {
+                labels.extend(db_coding_labels(d, &n.part, &n.protocol, a));
+            }
         }
         let bits = crate::codiertexte::unterschiede(&ob, &nb)
             .into_iter()
@@ -420,7 +429,7 @@ mod tests {
 
     #[test]
     fn compare_ergaenzt_db_namen_wenn_lokale_labels_leer() {
-        let _s = crate::sim::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("vag-coding-db-namen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::env::set_var("VAG_DATA_DIR", &d);
@@ -462,6 +471,17 @@ mod tests {
         let diff2 = compare(&old2, &new2, &LabelDb::default());
         assert_eq!(diff2.len(), 1);
         assert_eq!(diff2[0].bits[0].4, "");
+
+        // lokales Label UND DB-Label für dieselbe Stelle: das lokale gewinnt
+        let lf = crate::labels::LabelFile::parse(
+            "[ecu]\naddress = 1\nname = \"SG\"\n\
+             [[coding]]\nbyte = 0\nbit = 1\nname = \"Lokal-Name\"\n",
+        )
+        .unwrap();
+        let lokal = LabelDb::aus_dateien(vec![lf]);
+        let diff3 = compare(&old, &new, &lokal);
+        assert_eq!(diff3.len(), 1);
+        assert_eq!(diff3[0].bits[0].4, "Lokal-Name", "{:?}", diff3[0].bits);
 
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&d);
