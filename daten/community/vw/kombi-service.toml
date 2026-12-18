@@ -71,7 +71,10 @@ art = "tage_seit_service"
 did = 0x2244
 laenge = 2
 
-# ── Golf 6: flexibles Intervall, nur „seit Service“ belegt ─────────────────
+# ── Golf 6: flexibles Intervall (WIV/ESI), nur „seit Service“ belegt ───────
+# Gegen die VCDS-Anpassungsliste (ASAM A04010, IDE00510/IDE00511) als Ölservice
+# geprüft — deshalb km_seit_oelwechsel/tage_seit_oelwechsel statt des nicht
+# belegten km_seit_service/tage_seit_service.
 [[hersteller.steuergeraet]]
 adresse = 0x17
 name = "Kombiinstrument"
@@ -87,12 +90,12 @@ rx = 0x77E
 sitzung = 0x03
 
 [[hersteller.steuergeraet.service.werte]]
-art = "km_seit_service"
+art = "km_seit_oelwechsel"
 did = 0x2243
 laenge = 2
 faktor = 100.0
 
 [[hersteller.steuergeraet.service.werte]]
-art = "tage_seit_service"
+art = "tage_seit_oelwechsel"
 did = 0x2244
 laenge = 2

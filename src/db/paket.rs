@@ -923,8 +923,8 @@ max = 2000.0
         assert_eq!(wert(&polo, Art::KmBisInspektion, &[0xFF, 0x38]), Some(-200.0), "überfällig");
         // Golf 6: Mitschnitt vom 14.11.2026, Werkstattgerät zeigte 20 200 km / 496 Tage
         let golf = db.wissen_zur_teilenummer_an("5K0920860F", Some(0x17)).unwrap().unwrap().service.unwrap();
-        assert_eq!(wert(&golf, Art::KmSeitService, &[0x00, 0xCA]), Some(20200.0));
-        assert_eq!(wert(&golf, Art::TageSeitService, &[0x01, 0xF0]), Some(496.0));
+        assert_eq!(wert(&golf, Art::KmSeitOelwechsel, &[0x00, 0xCA]), Some(20200.0));
+        assert_eq!(wert(&golf, Art::TageSeitOelwechsel, &[0x01, 0xF0]), Some(496.0));
         assert!(golf.werte.iter().all(|w| w.art != Art::KmBisInspektion));
     }
 }

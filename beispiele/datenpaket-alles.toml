@@ -103,8 +103,9 @@ rx = 0x77E
 sitzung = 0x03            # 0x03 = erweiterte Sitzung zum Schreiben
 
 [[hersteller.steuergeraet.service.werte]]
-art = "km_bis_oelwechsel" # km_bis_inspektion, tage_bis_inspektion, km_bis_oelwechsel,
-did = 0x1235              # tage_bis_oelwechsel, km_seit_service, tage_seit_service, sonstiges
+art = "km_bis_oelwechsel" # km_bis_inspektion, tage_bis_inspektion, km_bis_oelwechsel, tage_bis_oelwechsel,
+did = 0x1235              # km_seit_oelwechsel, tage_seit_oelwechsel (belegt als Ölservice/WIV-ESI),
+                          # km_seit_service, tage_seit_service (nicht belegt), sonstiges
 laenge = 2
 vorzeichen = true         # negativ = überfällig
 reset = "3A 98"           # 15000 km

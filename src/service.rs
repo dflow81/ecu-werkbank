@@ -34,6 +34,12 @@ pub enum Art {
     TageBisInspektion,
     KmBisOelwechsel,
     TageBisOelwechsel,
+    /// „Seit Service“, ausdrücklich als Ölservice/WIV-ESI belegt (z. B. durch eine
+    /// Werkstattgerät-Anpassungsliste geprüft) — anders als [`Art::KmSeitService`],
+    /// das keine solche Zuordnung behauptet.
+    KmSeitOelwechsel,
+    TageSeitOelwechsel,
+    /// „Seit Service“ ohne belegte Zuordnung zu Ölservice oder Inspektion.
     KmSeitService,
     TageSeitService,
     /// Sonstiger Wert, der bei der Rückstellung mitgeschrieben wird
@@ -41,8 +47,17 @@ pub enum Art {
 }
 
 impl Art {
-    pub const ALLE: [Art; 7] =
-        [Art::KmBisInspektion, Art::TageBisInspektion, Art::KmBisOelwechsel, Art::TageBisOelwechsel, Art::KmSeitService, Art::TageSeitService, Art::Sonstiges];
+    pub const ALLE: [Art; 9] = [
+        Art::KmBisInspektion,
+        Art::TageBisInspektion,
+        Art::KmBisOelwechsel,
+        Art::TageBisOelwechsel,
+        Art::KmSeitOelwechsel,
+        Art::TageSeitOelwechsel,
+        Art::KmSeitService,
+        Art::TageSeitService,
+        Art::Sonstiges,
+    ];
 
     pub fn text(self) -> &'static str {
         match self {
@@ -50,6 +65,8 @@ impl Art {
             Art::TageBisInspektion => crate::trs!("Inspektion fällig in"),
             Art::KmBisOelwechsel => crate::trs!("Ölwechsel fällig in"),
             Art::TageBisOelwechsel => crate::trs!("Ölwechsel fällig in"),
+            Art::KmSeitOelwechsel => crate::trs!("Seit dem letzten Service"),
+            Art::TageSeitOelwechsel => crate::trs!("Seit dem letzten Service"),
             Art::KmSeitService => crate::trs!("Seit dem letzten Service"),
             Art::TageSeitService => crate::trs!("Seit dem letzten Service"),
             Art::Sonstiges => crate::trs!("Weiterer Service-Wert"),
@@ -58,18 +75,55 @@ impl Art {
 
     pub fn einheit(self) -> &'static str {
         match self {
-            Art::KmBisInspektion | Art::KmBisOelwechsel | Art::KmSeitService => "km",
-            Art::TageBisInspektion | Art::TageBisOelwechsel | Art::TageSeitService => crate::trs!("Tage"),
+            Art::KmBisInspektion | Art::KmBisOelwechsel | Art::KmSeitOelwechsel | Art::KmSeitService => "km",
+            Art::TageBisInspektion | Art::TageBisOelwechsel | Art::TageSeitOelwechsel | Art::TageSeitService => crate::trs!("Tage"),
             Art::Sonstiges => "",
         }
     }
 
     fn ist_km(self) -> bool {
-        matches!(self, Art::KmBisInspektion | Art::KmBisOelwechsel | Art::KmSeitService)
+        matches!(self, Art::KmBisInspektion | Art::KmBisOelwechsel | Art::KmSeitOelwechsel | Art::KmSeitService)
     }
 
     fn ist_restwert(self) -> bool {
         matches!(self, Art::KmBisInspektion | Art::TageBisInspektion | Art::KmBisOelwechsel | Art::TageBisOelwechsel)
+    }
+}
+
+/// Zu welcher Service-Funktion ein Wert gehört — nur eine Beschriftung der
+/// vorhandenen Kennung, keine Aussage über die tatsächliche Fahrzeugkonfiguration
+/// (die kennt ECUWerkbank ohne ausdrücklich bestätigten Beleg nicht sicher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gruppe {
+    /// Flexibler Ölservice (WIV/ESI): ölqualitätsabhängig berechnet, kein festes Intervall.
+    Oelservice,
+    /// Inspektion mit festem Zeit-/Streckenintervall.
+    Inspektion,
+}
+
+impl Gruppe {
+    pub fn text(self) -> &'static str {
+        match self {
+            Gruppe::Oelservice => crate::trs!("Ölservice (WIV/ESI)"),
+            Gruppe::Inspektion => crate::trs!("Inspektion (festes Intervall)"),
+        }
+    }
+}
+
+/// Gruppe einer Art — allein aus ihrer eigenen, belegten Zuordnung, nie aus
+/// anderen Werten derselben Config: Ein vorhandener Restwert (FIX) bei einer
+/// anderen Kennung sagt nichts darüber aus, zu welchem Service ein beliebiger
+/// anderer Zähler gehört. Ölwechsel- und Inspektion-Arten (auch als Restwert)
+/// ordnen sich direkt zu. Das allgemeine, nicht belegte „seit Service“
+/// ([`Art::KmSeitService`]/[`Art::TageSeitService`]) bleibt ungruppiert und
+/// steht als „Seit dem letzten Service“ für sich; nur die ausdrücklich als
+/// Ölservice belegte Variante ([`Art::KmSeitOelwechsel`]/
+/// [`Art::TageSeitOelwechsel`]) zählt zur Gruppe. `Sonstiges` bleibt ungruppiert.
+pub fn gruppe(art: Art) -> Option<Gruppe> {
+    match art {
+        Art::KmBisOelwechsel | Art::TageBisOelwechsel | Art::KmSeitOelwechsel | Art::TageSeitOelwechsel => Some(Gruppe::Oelservice),
+        Art::KmBisInspektion | Art::TageBisInspektion => Some(Gruppe::Inspektion),
+        Art::KmSeitService | Art::TageSeitService | Art::Sonstiges => None,
     }
 }
 
@@ -821,6 +875,47 @@ mod tests {
     }
 
     #[test]
+    fn gruppe_erkennt_oelservice_inspektion_und_laesst_unbelegtes_ungruppiert() {
+        // Eindeutige Arten ordnen sich direkt zu, auch als Restwert (bis).
+        assert_eq!(gruppe(Art::KmBisOelwechsel), Some(Gruppe::Oelservice));
+        assert_eq!(gruppe(Art::TageBisOelwechsel), Some(Gruppe::Oelservice));
+        assert_eq!(gruppe(Art::KmBisInspektion), Some(Gruppe::Inspektion));
+        assert_eq!(gruppe(Art::TageBisInspektion), Some(Gruppe::Inspektion));
+
+        // Golf 6 5K0920860F: ausdrücklich belegtes „seit Service“ (gegen die
+        // VCDS-Anpassungsliste geprüft) → Ölservice (WIV/ESI).
+        assert_eq!(gruppe(Art::KmSeitOelwechsel), Some(Gruppe::Oelservice));
+        assert_eq!(gruppe(Art::TageSeitOelwechsel), Some(Gruppe::Oelservice));
+
+        // Andere Kombis: nicht belegtes „seit Service“ bleibt ungruppiert — die bloße
+        // Existenz ergibt keine Zuordnung, auch nicht über Umwege. Sonstiges ebenso.
+        assert_eq!(gruppe(Art::KmSeitService), None);
+        assert_eq!(gruppe(Art::TageSeitService), None);
+        assert_eq!(gruppe(Art::Sonstiges), None);
+    }
+
+    #[test]
+    fn gruppe_laesst_sich_von_einem_fremden_restwert_nicht_umordnen() {
+        // Regressionstest: ein belegter WIV-Zähler „seit Service“ und ein gleichzeitig
+        // vorhandener FIX-Restwert (bis Inspektion) in derselben Config — beide müssen
+        // in ihrer jeweiligen Gruppe bleiben. Die bloße Anwesenheit des Restwerts darf
+        // den WIV-Zähler nicht nach Inspektion umordnen (das war der Fehler in b55ed73).
+        let w = |art, did| Wert { art, did, offset: 0, laenge: 2, faktor: 1.0, vorzeichen: false, reset: String::new(), neu: None };
+        let cfg = Config {
+            werte: vec![w(Art::KmSeitOelwechsel, 0x2243), w(Art::TageSeitOelwechsel, 0x2244), w(Art::KmBisInspektion, 0x2260), w(Art::TageBisInspektion, 0x2261)],
+            ..Default::default()
+        };
+        for wert in &cfg.werte {
+            let erwartet = match wert.art {
+                Art::KmSeitOelwechsel | Art::TageSeitOelwechsel => Gruppe::Oelservice,
+                Art::KmBisInspektion | Art::TageBisInspektion => Gruppe::Inspektion,
+                a => unreachable!("{a:?}"),
+            };
+            assert_eq!(gruppe(wert.art), Some(erwartet), "{:?}", wert.art);
+        }
+    }
+
+    #[test]
     fn feld_eintragen() {
         let w = Wert { art: Art::KmBisOelwechsel, did: 1, offset: 1, laenge: 2, faktor: 10.0, vorzeichen: true, reset: String::new(), neu: None };
         let d = [0xAA, 0xFF, 0xDD, 0xBB]; // -35 × 10 = -350 km
@@ -966,6 +1061,44 @@ mod tests {
         in_datenbank(&a, &c).unwrap();
         let n: i64 = crate::db::eigen::mit_db(|d| Ok(d.con.query_row("SELECT COUNT(*) FROM ecu_service_config", [], |r| r.get(0))?)).unwrap();
         assert_eq!(n, 1);
+        std::env::remove_var("VAG_DATA_DIR");
+        datenbank_neu_laden();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn golf6_service_werte_aus_der_mitgelieferten_datenbank() {
+        // nur lesen, braucht keine erhöhte Stufe
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::sim::set_modell(crate::sim::Modell::Golf6);
+        let dir = std::env::temp_dir().join(format!("ecuwb-svc-golf6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VAG_DATA_DIR", &dir);
+        datenbank_neu_laden();
+        crate::db::eigen::mit_db(|d| d.community_uebernehmen()).unwrap();
+
+        let v = crate::vehicle::create("GOLF6-SVC", "WVWZZZ1KZAM604030", "Golf 6").unwrap();
+        let st = crate::swinfo::Stand {
+            created: "heute".into(),
+            timestamp: 1,
+            vin: None,
+            module: vec![crate::swinfo::ModulSw { protocol: "UDS".into(), adresse: "ID 0x714".into(), name: "Kombi".into(), teilenummer: "5K0920860F".into(), ..Default::default() }],
+        };
+        crate::swinfo::save(&v.key, &st).unwrap();
+
+        let be = Backend::Demo;
+        let (cfg, herkunft) = config_mit_herkunft(&be, Some(&v));
+        assert_eq!(herkunft, Herkunft::Datenbank("5K0920860F".into()));
+        assert!(!cfg.kann_zuruecksetzen(), "nur lesen — die Ansicht darf keine Rückstellung freigeben");
+
+        let gelesen = lesen(&be, &cfg).unwrap();
+        let wert = |a: Art| gelesen.iter().find(|g| g.art == a).and_then(|g| g.wert);
+        assert_eq!(wert(Art::KmSeitOelwechsel), Some(20_200.0)); // aus dem Mitschnitt: 0x2243 = 00 CA
+        assert_eq!(wert(Art::TageSeitOelwechsel), Some(496.0)); // aus dem Mitschnitt: 0x2244 = 01 F0
+        for g in &gelesen {
+            assert_eq!(gruppe(g.art), Some(Gruppe::Oelservice), "{:?} — als Ölservice (WIV/ESI) belegt", g.art);
+        }
+
         std::env::remove_var("VAG_DATA_DIR");
         datenbank_neu_laden();
         let _ = std::fs::remove_dir_all(&dir);

@@ -411,7 +411,7 @@ impl App {
     }
 
     pub(super) fn ui_service_anzeige(&mut self, ui: &mut egui::Ui) {
-        use ecu_werkbank::service::{self as sv, Art};
+        use ecu_werkbank::service::{self as sv, Art, Gruppe};
         ui.heading(tr!("Service-Anzeige (Inspektion / Ölwechsel)"));
         ui.label(tr!("Liest, wann Inspektion und Ölwechsel fällig sind, und stellt den Service nach dem Ölwechsel zurück."));
         let be = self.backend();
@@ -527,15 +527,27 @@ impl App {
                 }
             });
             if !self.svz_vals.is_empty() {
-                egui::Grid::new("svz_grid").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
-                    for g in &self.svz_vals {
-                        dot(ui, stufe_color(g.stufe()));
-                        ui.label(g.art.text());
-                        ui.strong(g.wert_text());
-                        ui.weak(format!("{:#06X}", g.did));
-                        ui.end_row();
+                // Gruppieren, wie die vorhandenen Kennungen bereits zugeordnet sind — nicht als
+                // Aussage, welcher Modus im Fahrzeug aktiv ist (das weiß ECUWerkbank so nicht sicher).
+                let gruppen = [Some(Gruppe::Oelservice), Some(Gruppe::Inspektion), None];
+                for gr in gruppen {
+                    let werte: Vec<_> = self.svz_vals.iter().filter(|g| sv::gruppe(g.art) == gr).collect();
+                    if werte.is_empty() {
+                        continue;
                     }
-                });
+                    if let Some(gr) = gr {
+                        ui.strong(gr.text());
+                    }
+                    egui::Grid::new(format!("svz_grid_{gr:?}")).striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
+                        for g in werte {
+                            dot(ui, stufe_color(g.stufe()));
+                            ui.label(g.art.text());
+                            ui.strong(g.wert_text());
+                            ui.weak(format!("{:#06X}", g.did));
+                            ui.end_row();
+                        }
+                    });
+                }
             }
         }
 

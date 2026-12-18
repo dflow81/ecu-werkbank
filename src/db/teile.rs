@@ -206,10 +206,29 @@ impl Db {
         let teilen = |s: String| -> Vec<String> { s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect() };
         for (_, id, teil, name) in bewertet {
             w.teilenummer = norm(&teil);
-            // Service-Kennungen: die neueste Quelle gewinnt (Liste ist nach Quelle sortiert)
+            // Service-Kennungen: nur die neueste Quelle legt fest, welche Kennungen es gibt
+            // und ob sich etwas zurückstellen lässt (Liste ist nach Quelle sortiert) — eine
+            // ältere oder andere Quelle bringt nie zusätzliche Kennungen oder Rückstellwerte
+            // ein. Sie darf nur die Art eines schon vorhandenen Lesewerts präzisieren, und
+            // nur bei nachweislich demselben Lesevorgang: CAN-Ziel (tx/rx), DID, Ausschnitt
+            // (offset/laenge), Faktor, Vorzeichen — zwei Felder derselben DID mit
+            // unterschiedlichem Ausschnitt bleiben dabei eigenständig.
             if beste >= 2 {
                 if let Some(c) = super::paket::service_laden(&self.con, id)? {
-                    w.service = Some(c);
+                    let mut neue = c;
+                    if let Some(bisher) = w.service.take() {
+                        if bisher.tx == neue.tx && bisher.rx == neue.rx {
+                            for alt in &bisher.werte {
+                                let signatur = (alt.did, alt.offset, alt.laenge, alt.faktor, alt.vorzeichen);
+                                if let Some(ziel) = neue.werte.iter_mut().find(|z| (z.did, z.offset, z.laenge, z.faktor, z.vorzeichen) == signatur) {
+                                    if crate::service::gruppe(ziel.art).is_none() && crate::service::gruppe(alt.art).is_some() {
+                                        ziel.art = alt.art;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    w.service = Some(neue);
                 }
             }
             if beste == 3 {
@@ -381,5 +400,165 @@ codierung = [{ byte = 0, bit = 0, name = "WFS-Bit" }]
         let e = Datenpaket::aus_text("[quelle]\nname = \"E\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x19\nname = \"Gateway\"\nteilenummer = \"1X0907530\"\ncodierung = [{ byte = 1, name = \"G\" }]\n", false).unwrap();
         db.paket_importieren(&e, QuellArt::User).unwrap();
         assert_eq!(db.wissen_zur_teilenummer_an("1X0907530", Some(0x1F)).unwrap().unwrap().codierung.len(), 1);
+    }
+
+    #[test]
+    fn service_aus_mehreren_quellen_bevorzugt_belegte_gruppierung_bei_gleichem_lesevorgang() {
+        use crate::service::{gruppe, Gruppe};
+        // Eigene Komplettdatei fürs Golf-6-Kombi: dieselben Kennungen/Lesewerte wie die
+        // Community-Daten, aber mit dem generischen (nicht belegten) „seit Service“.
+        let komplettdatei = || {
+            Datenpaket::aus_text(
+                r#"
+[quelle]
+name = "Meine Komplettdatei"
+[[hersteller]]
+name = "Volkswagen"
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+teilenummer = "5K0920860F"
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_service"
+did = 0x2243
+laenge = 2
+faktor = 100.0
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_seit_service"
+did = 0x2244
+laenge = 2
+"#,
+                false,
+            )
+            .unwrap()
+        };
+        for reihenfolge in ["Community zuerst", "Komplettdatei zuerst"] {
+            let db = Db::im_speicher().unwrap();
+            if reihenfolge == "Community zuerst" {
+                db.community_uebernehmen().unwrap();
+                db.paket_importieren(&komplettdatei(), QuellArt::User).unwrap();
+            } else {
+                db.paket_importieren(&komplettdatei(), QuellArt::User).unwrap();
+                db.community_uebernehmen().unwrap();
+            }
+            let w = db.wissen_zur_teilenummer_an("5K0920860F", Some(0x17)).unwrap().unwrap();
+            let cfg = w.service.unwrap_or_else(|| panic!("{reihenfolge}: keine Service-Konfiguration gefunden"));
+            assert!(!cfg.kann_zuruecksetzen(), "{reihenfolge}: nur lesen — keine Rückstellung");
+            let art = |did: u16| cfg.werte.iter().find(|x| x.did == did).unwrap_or_else(|| panic!("{reihenfolge}: Kennung {did:#06X} fehlt")).art;
+            assert_eq!(gruppe(art(0x2243)), Some(Gruppe::Oelservice), "{reihenfolge}: 0x2243 muss Ölservice (WIV/ESI) bleiben");
+            assert_eq!(gruppe(art(0x2244)), Some(Gruppe::Oelservice), "{reihenfolge}: 0x2244 muss Ölservice (WIV/ESI) bleiben");
+        }
+    }
+
+    #[test]
+    fn service_praezisiert_nur_die_art_und_uebernimmt_keine_aelteren_rueckstellwerte() {
+        use crate::service::{gruppe, Art, Gruppe};
+        // Ältere Quelle: eine Rückstellwert-Kennung (0x2203, nur hier vorhanden) und zwei
+        // eigenständige Felder derselben Kennung 0x2250 — unterschiedlicher Ausschnitt
+        // (Byte 0 bzw. Byte 2), eines davon ebenfalls mit Rückstellwert.
+        let alt = Datenpaket::aus_text(
+            r#"
+[quelle]
+name = "Alt (mit Rückstellwerten)"
+[[hersteller]]
+name = "Volkswagen"
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+teilenummer = "9X0920000A"
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_bis_oelwechsel"
+did = 0x2203
+offset = 0
+laenge = 2
+faktor = 1.0
+vorzeichen = true
+reset = "3A 98"
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_oelwechsel"
+did = 0x2250
+offset = 0
+laenge = 2
+faktor = 1.0
+vorzeichen = false
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_bis_inspektion"
+did = 0x2250
+offset = 2
+laenge = 2
+faktor = 1.0
+vorzeichen = false
+reset = "01 6D"
+"#,
+            false,
+        )
+        .unwrap();
+        // Neuere, rein lesende Quelle: nur die Kennung 0x2250 bei Byte 0 — mit der
+        // generischen, nicht belegten Art. Nichts zu 0x2203 oder Byte 2 von 0x2250.
+        let neu = Datenpaket::aus_text(
+            r#"
+[quelle]
+name = "Neu (rein lesend)"
+[[hersteller]]
+name = "Volkswagen"
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+teilenummer = "9X0920000A"
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_service"
+did = 0x2250
+offset = 0
+laenge = 2
+faktor = 1.0
+vorzeichen = false
+"#,
+            false,
+        )
+        .unwrap();
+
+        let db = Db::im_speicher().unwrap();
+        db.paket_importieren(&alt, QuellArt::User).unwrap();
+        db.paket_importieren(&neu, QuellArt::User).unwrap();
+
+        let w = db.wissen_zur_teilenummer_an("9X0920000A", Some(0x17)).unwrap().unwrap();
+        let cfg = w.service.expect("Service-Konfiguration erwartet");
+
+        // Nur die Kennung der neueren Quelle bleibt übrig — nichts von „alt“ zusätzlich.
+        assert_eq!(cfg.werte.len(), 1, "{:?}", cfg.werte);
+        assert!(cfg.werte.iter().all(|x| x.did != 0x2203), "Rückstellwert-Kennung einer älteren Quelle darf nicht übernommen werden");
+        assert!(!cfg.werte.iter().any(|x| x.did == 0x2250 && x.offset == 2), "zweites Feld derselben Kennung (anderer Ausschnitt) bleibt eigenständig, nicht übernommen");
+
+        // Die Art des übrig gebliebenen Lesewerts ist präzisiert (CAN-Ziel/DID/Ausschnitt/
+        // Faktor/Vorzeichen passen exakt zur älteren, belegten Wert), aber nichts sonst.
+        let feld = cfg.werte.first().unwrap();
+        assert_eq!((feld.did, feld.offset, feld.laenge), (0x2250, 0, 2));
+        assert_eq!(feld.art, Art::KmSeitOelwechsel, "Art wird aus der älteren, belegten Quelle präzisiert");
+        assert_eq!(gruppe(feld.art), Some(Gruppe::Oelservice));
+        assert!(feld.reset.is_empty(), "kein Rückstellwert aus der älteren Quelle übernommen");
+
+        // Die Konfiguration bleibt insgesamt rein lesend — wie die neuere Quelle es vorgab.
+        assert!(!cfg.kann_zuruecksetzen(), "{:?}", cfg.werte);
     }
 }
