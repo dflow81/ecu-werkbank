@@ -2,6 +2,29 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## 1.10.1 — 18.12.2026
+
+### Neu
+- **Fehlerspeicherbericht (PDF/CLI):** zeigt jetzt wie die Oberfläche Alternativtexte und
+  Fehlerkombinationen aus dem Katalog an, nicht mehr nur die Live-Anzeige.
+- **Moderne UDS-Anpassung:** zeigt den Kanalnamen aus der Fahrzeug-Datenbank, in der Oberfläche
+  (Vergleich/Zurückschreiben) und in der Kommandozeile (`anpassung-zurueck`).
+- **Diagnoseadresse über die Anfrage-CAN-ID:** lässt sich jetzt zusätzlich zur Teilenummer auflösen
+  (`Db::diagnoseadresse_zur_can_id`), wie bisher schon bei TP 2.0.
+- **Codierungs-Vergleich:** nutzt zusätzlich zu lokalen Label-Dateien die Namen aus der importierten
+  Fahrzeug-Datenbank.
+
+### Behoben
+- **Fehlerspeicherbericht:** zeigte bei herstellerspezifischen Fehlercodes abweichend von der Oberfläche
+  eine Fehlerkombination an, und ein SAE-Code mit Fehlerart-Suffix wurde nicht wie in der Oberfläche auf
+  den eigentlichen Code gekürzt — Katalog-Treffer konnten dadurch ausbleiben, wo sie live trafen.
+- **Kanalname der Anpassung** konnte nach Import, Ersetzen oder Entfernen einer Quelle veraltet
+  angezeigt bleiben, bis sich das gewählte Steuergerät änderte.
+- **Codierungs-Vergleich** öffnete die Fahrzeug-Datenbank bei vielen geänderten Bits unnötig oft; jetzt
+  höchstens einmal je Vergleich.
+- Ein vereinzelt fehlschlagender Test (`audit_review`) ist jetzt zuverlässig isoliert — keine
+  Auswirkung auf das Programm selbst.
+
 ## 1.10.0 — 15.12.2026
 
 ### Neu
