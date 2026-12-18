@@ -502,6 +502,7 @@ impl App {
         ecu_werkbank::dtc_db::fehlerarten_neu_laden();
         self.an_wissen = None;
         self.code_wissen = None;
+        self.motor.anp_kanalname_vergessen();
         self.mw_texte_neu_laden();
         ecu_werkbank::service::datenbank_neu_laden();
         self.dtc_katalog.clear();

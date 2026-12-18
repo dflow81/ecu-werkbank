@@ -118,6 +118,13 @@ impl State {
         self.anp_kanalname.as_ref().map(|(_, _, _, n)| n.clone()).unwrap_or_default()
     }
 
+    /// Kanalnamen-Cache vergessen: nach Import, Ersetzen oder Entfernen einer
+    /// Quelle könnte der zwischengespeicherte Name nicht mehr stimmen — die
+    /// nächste Anzeige holt ihn über `anp_namen_fuer` neu.
+    pub(super) fn anp_kanalname_vergessen(&mut self) {
+        self.anp_kanalname = None;
+    }
+
     /// Bestätigung und Ausnahme „ohne Abgleich“ zurücknehmen: bei Auswahlwechsel,
     /// neuem Vergleich, Abbruch, Fahrzeug-/Adapterwechsel und nach dem Schreiben.
     pub(super) fn ausnahme_weg(&mut self) {
@@ -904,4 +911,85 @@ impl App {
 
 fn crate_num(v: f64) -> String {
     ecu_werkbank::csvlog::num(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hintergrund::tests::testumgebung;
+    use ecu_werkbank::db::{eigen::mit_db, paket::Datenpaket, QuellArt};
+
+    fn paket(quelle: &str, kanalname: &str) -> Datenpaket {
+        Datenpaket::aus_text(
+            &format!(
+                "[quelle]\nname = \"{quelle}\"\n[[hersteller]]\nname = \"Volkswagen\"\n\
+                 [[hersteller.steuergeraet]]\nadresse = 1\nname = \"SG1\"\nteilenummer = \"DEMOTEIL1\"\ntx = 1792\n\
+                 anpassung = [{{ kanal = 1, name = \"{kanalname} A\" }}]\n\
+                 [[hersteller.steuergeraet]]\nadresse = 2\nname = \"SG2\"\nteilenummer = \"DEMOTEIL1\"\ntx = 1808\n\
+                 anpassung = [{{ kanal = 1, name = \"{kanalname} B\" }}]\n"
+            ),
+            false,
+        )
+        .unwrap()
+    }
+
+    /// Dieselbe Teilenummer an zwei Diagnoseadressen (hier über unterschiedliche
+    /// Anfrage-CAN-IDs aufgelöst): der Cache in `anp_namen_fuer` muss nach CAN-ID
+    /// unterscheiden statt nur nach Teilenummer — sonst zeigt Gerät 2 die Kanäle
+    /// von Gerät 1 (oder umgekehrt beim Zurückwechseln).
+    #[test]
+    fn anp_namen_fuer_unterscheidet_adressen_bei_gleicher_teilenummer() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-anp-zwei-adr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        mit_db(|d| {
+            d.paket_importieren(&paket("Test", "Kanal"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        let mut app = App::new();
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1), Some("Kanal A"));
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1808, None).kanal(1), Some("Kanal B"));
+        // zurück zur ersten CAN-ID: wieder Kanal A, nicht an Gerät 2 hängen geblieben
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1), Some("Kanal A"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Import, Ersetzen und Entfernen einer Quelle: die Anzeige muss danach die
+    /// aktuellen Namen für das richtige Gerät zeigen, nicht den zwischengespeicherten
+    /// Stand von vor der Änderung.
+    #[test]
+    fn anp_namen_fuer_aktualisiert_sich_nach_import_ersetzen_entfernen() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-anp-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        mit_db(|d| {
+            d.paket_importieren(&paket("Quelle", "Kanal"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        let mut app = App::new();
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1), Some("Kanal A"));
+
+        // Quelle ersetzen (erneuter Import derselben Quelle mit neuem Namen)
+        mit_db(|d| {
+            d.paket_importieren(&paket("Quelle", "Neu"), QuellArt::User)?;
+            d.festschreiben()
+        })
+        .unwrap();
+        app.reload_labels();
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1), Some("Neu A"));
+
+        // Quelle entfernen
+        let q = mit_db(|d| d.quellen()).unwrap().into_iter().find(|q| q.name == "Quelle").unwrap();
+        mit_db(|d| d.quelle_entfernen(q.id)).unwrap();
+        app.reload_labels();
+        assert_eq!(app.motor.anp_namen_fuer("DEMOTEIL1", 1792, None).kanal(1), None);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 }
