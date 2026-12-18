@@ -354,9 +354,24 @@ pub fn motorkennbuchstabe(d: &[u8]) -> Option<String> {
 
 /// Zusatz-Hinweise (Alternativtexte/Fehlerkombinationen) zu einem gemeldeten
 /// Fehler — dieselbe Funktion wie die Live-Anzeige
-/// (`bin/gui/werkzeuge.rs::ui_dtc_zeile`).
+/// (`src/bin/gui/werkzeuge.rs::dtc_row`).
 fn dtc_zusatz(codes: &[String], uds_art: Option<u8>) -> Vec<String> {
     crate::db::diagnosedaten::gemeldet_falls_vorhanden(codes, uds_art).zusatz_zeilen()
+}
+
+/// Erster gültige Fehlercode in einem Text: 5-stellig Pxxxx/Cxxxx/Bxxxx/Uxxxx
+/// oder 5 Ziffern. Wie `codes_in`/`code_in` in `src/bin/gui.rs` (dort privat,
+/// deshalb hier gespiegelt) — schneidet z. B. bei `Dtc::sae()`s
+/// Fehlerart-Suffix „B104B 31“ nur „B104B“ heraus, sonst passt der
+/// Katalog-Abgleich nie.
+fn code_davor(s: &str) -> Option<String> {
+    s.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')' || c == ':')
+        .find(|t| {
+            let b = t.as_bytes();
+            (t.len() == 5 && matches!(b[0], b'P' | b'C' | b'B' | b'U') && t[1..].chars().all(|c| c.is_ascii_hexdigit()))
+                || (t.len() == 5 && t.chars().all(|c| c.is_ascii_digit()))
+        })
+        .map(str::to_string)
 }
 
 /// Ein UDS-Steuergerät abfragen (Kennung, VIN, Fehler mit Umgebung). None = keine Antwort.
@@ -399,11 +414,20 @@ fn uds_modul(be: &Backend, db: &LabelDb, addr: Option<u16>, tx: u16, rx: u16) ->
             .enumerate()
             .map(|(i, d)| {
                 let code = d.code();
-                let alt = d.sae().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart()));
-                let codes: Vec<String> = std::iter::once(code.clone()).chain(alt.clone()).collect();
+                let sae = d.sae();
+                let alt = sae.clone().or_else(|| crate::dtc_db::fehlerart_kurz(d.fehlerart()));
+                // SAE-Form mit Fehlerart-Suffix (z. B. „B104B 31“): wie die Live-Anzeige
+                // nur den 5-stelligen Code für den Katalog-Abgleich nehmen, sonst nie ein
+                // Treffer; ohne Suffix (normale Codes) unverändert `alt` übernehmen.
+                let katalog_code = sae.as_deref().and_then(code_davor).or_else(|| alt.clone());
+                let codes: Vec<String> = std::iter::once(code.clone()).chain(katalog_code).collect();
+                // Herstellernummer (TP 2.0/KWP/UDS ohne genormte Fehlerart): wie die
+                // Live-Anzeige (`gui/kern.rs::uds_dtc_zeilen`) nie eine Fehlerart an den
+                // Katalog-Abgleich geben — sonst fälschlich zu Fehlerart 0 zugeordnet.
+                let uds_art = (!d.hersteller).then(|| d.fehlerart());
                 DtcEntry {
                     text: db.dtc_description_geraet(&code, wissen.as_ref()).unwrap_or("").to_string(),
-                    zusatz: dtc_zusatz(&codes, Some(d.fehlerart())),
+                    zusatz: dtc_zusatz(&codes, uds_art),
                     code,
                     alt,
                     status: uds_status_text(d.status),
@@ -1283,6 +1307,17 @@ mod tests {
     }
 
     #[test]
+    fn code_davor_schneidet_fehlerart_suffix_ab() {
+        // Dtc::sae() liefert bei Herstellernummern "<Code> <Fehlerart>", z. B.
+        // "B104B 31" — für den Katalog-Abgleich zählt nur "B104B" (wie
+        // `codes_in`/`code_in` in `src/bin/gui.rs`)
+        assert_eq!(code_davor("B104B 31"), Some("B104B".to_string()));
+        assert_eq!(code_davor("P0304"), Some("P0304".to_string()));
+        assert_eq!(code_davor("16684"), Some("16684".to_string()));
+        assert_eq!(code_davor("Fehlerart 2B: Signal unplausibel"), None);
+    }
+
+    #[test]
     fn dtc_zusatz_codes_und_uds_art() {
         let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("vag-dtc-zusatz-{}", std::process::id()));
@@ -1299,6 +1334,38 @@ mod tests {
         // Fehlerkombination nur bei passender UDS-Fehlerart — ohne Art keine Zeile
         assert!(dtc_zusatz(&["P0001".into()], None).is_empty());
         assert!(!dtc_zusatz(&["P0001".into()], Some(43)).is_empty());
+
+        std::env::remove_var("VAG_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Herstellernummer (`Dtc::hersteller`): nie eine Fehlerkombination, auch
+    /// wenn der Katalog genau für diesen Code + Fehlerart (0, siehe
+    /// `Dtc::fehlerart`) einen Eintrag hat — ohne genormte UDS-Fehlerart gibt es
+    /// laut `diagnosedaten::fehlerreferenz_gemeldet` keine Fehlerkombinationen.
+    /// `uds_modul` muss das über `(!d.hersteller).then(|| d.fehlerart())` abbilden,
+    /// nicht einfach immer `Some(d.fehlerart())` übergeben.
+    #[test]
+    fn dtc_zusatz_herstellernummer_nie_mit_fehlerart() {
+        let _g = crate::history::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("vag-dtc-zusatz-hersteller-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::env::set_var("VAG_DATA_DIR", &d);
+        let db = crate::db::Db::oeffnen(&crate::db::standard_pfad()).unwrap();
+        let q = db.quelle_anlegen(crate::db::QuellArt::User, "Test", "1", "frei", "Test").unwrap();
+        let dtc = crate::uds::Dtc { raw: 1_048_582, status: 0x09, hersteller: true };
+        let code = dtc.code();
+        assert_eq!(dtc.fehlerart(), 0, "Herstellernummern haben keine genormte Fehlerart");
+        db.con.execute(&format!("INSERT INTO dtc_combination VALUES ({q}, '{code}', 0, 2)"), []).unwrap();
+        drop(db);
+
+        // wie `uds_modul`: Herstellernummer bekommt nie eine Fehlerart
+        let uds_art = (!dtc.hersteller).then(|| dtc.fehlerart());
+        assert_eq!(uds_art, None);
+        assert!(dtc_zusatz(std::slice::from_ref(&code), uds_art).is_empty(), "Herstellernummer darf nie eine Fehlerkombination zeigen");
+        // Gegenprobe: mit der (falschen) Fehlerart 0 träfe der Katalog-Eintrag —
+        // zeigt, dass der Test den Fehler auch wirklich fangen würde
+        assert!(!dtc_zusatz(&[code], Some(0)).is_empty());
 
         std::env::remove_var("VAG_DATA_DIR");
         let _ = std::fs::remove_dir_all(&d);
