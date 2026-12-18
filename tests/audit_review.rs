@@ -1,11 +1,19 @@
 //! Regressionstests zur ECUWerkbank-Prüfung von Commit dce06a3.
 //! Als `tests/audit_review.rs` im ECUWerkbank-Checkout ablegen.
-//! Aufruf `cargo test --locked --test audit_review -- --test-threads=1`.
-//! Serielle Ausführung, da einzelne Tests VAG_DATA_DIR auf temporäre Prüfverzeichnisse setzen.
 //! Auf dem geprüften Stand schlagen die Tests jeweils am beschriebenen Befund fehl.
+//!
+//! `VAG_DATA_DIR` ist prozessweit (ein Env-Var), Integrationstests laufen aber
+//! standardmäßig in mehreren Threads desselben Prozesses — die drei Tests, die
+//! `VAG_DATA_DIR` selbst setzen, nehmen deshalb `TEST_LOCK`, statt sich auf
+//! `--test-threads=1` zu verlassen (das die Bibliothek selbst über
+//! `crate::history::TEST_LOCK`/`crate::sim::TEST_LOCK` nicht braucht, hier aber
+//! von außen nicht erreichbar ist: `pub(crate)`).
 
 use ecu_werkbank::db::{Db, QuellArt, paket::Datenpaket, rohlabels::{Rohtreffer, Weg}, textkatalog::Textkatalog};
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp(test: &str) -> PathBuf {
     let timestamp = std::time::SystemTime::now()
@@ -73,6 +81,7 @@ fn autoscan_mit_labeldatei_bleibt_im_bericht_vollstaendig() {
 
 #[test]
 fn autoscan_fehlertext_bleibt_beim_steuergeraet() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let p = temp("protokoll-dtc");
     std::env::set_var("VAG_DATA_DIR", p.join("db"));
     let in_file = p.join("scan.txt");
@@ -85,6 +94,7 @@ fn autoscan_fehlertext_bleibt_beim_steuergeraet() {
 
 #[test]
 fn reine_datenbanksicherung_kann_angesehen_werden() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let p = temp("backup-preview");
     std::env::set_var("VAG_DATA_DIR", p.join("db"));
     let stick = p.join("stick");
@@ -99,6 +109,7 @@ fn reine_datenbanksicherung_kann_angesehen_werden() {
 
 #[test]
 fn rueckspiel_fehler_aendert_keine_dateien() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let p = temp("backup-partial");
     let data = p.join("db");
     std::env::set_var("VAG_DATA_DIR", &data);
