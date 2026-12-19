@@ -683,7 +683,7 @@ impl App {
         use ecu_werkbank::vehicle;
         ui.heading(tr!("Fahrzeuge"));
         ui.label(tr!("Je Fahrzeug ein Ordner (nach Fahrgestellnummer) mit allen Berichten, Scans, Sicherungen und Aufzeichnungen. Das Kennzeichen dient zum leichteren Finden."));
-        self.ui_datensicherung(ui);
+        ui.weak(tr!("Allgemeine Datensicherungen: unter „⚙ Konfiguration“."));
         self.ui_update_einstellungen(ui);
         self.ui_firmenkopf(ui);
         ui.horizontal_wrapped(|ui| {

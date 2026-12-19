@@ -1,15 +1,23 @@
-//! GUI: Startseite
+//! GUI: Startseite (Übersicht)
 
 use super::*;
 
+/// Einstieg, den ein Klick auf der Übersicht auslöst.
+pub(super) enum Einstieg {
+    /// Ein Steuergerät aus der Tabelle „Letzter Scan“ (Index im Scan).
+    Modul(usize),
+    Fehlerspeicher,
+    Service,
+    Bericht,
+}
+
 impl App {
-    /// Startseite: Fahrzeug-Übersicht + Kacheln für die häufigsten Aufgaben.
-    /// „Fahrzeug auf einen Blick“: Kennzahlen, Steuergeräte mit Fehlern.
-    /// Liefert den Index eines angeklickten Steuergeräts (im letzten Scan) und
-    /// den Namen des Wartungspostens, der in der Karte steht.
-    pub(super) fn fahrzeug_blick(&self, ui: &mut egui::Ui, v: &ecu_werkbank::vehicle::Vehicle) -> (Option<usize>, Option<String>) {
+    /// Kennzahlen-Karten „Letzter Scan“, „Steuergeräte“, „Fehlerspeicher“ +
+    /// direkte Einstiege + Tabelle „Letzter Scan“ mit allen Modulen. Liefert
+    /// den angeklickten Einstieg und den „Blick“ (für Kilometerstand,
+    /// Wartung und Hinweiszeile darunter — hier nur einmal berechnet).
+    pub(super) fn fahrzeug_blick(&self, ui: &mut egui::Ui, v: &ecu_werkbank::vehicle::Vehicle) -> (Option<Einstieg>, ecu_werkbank::blick::Blick) {
         use ecu_werkbank::blick::vor_text;
-        use ecu_werkbank::report::group_thousands;
         let b = ecu_werkbank::blick::blick(v);
         ui.add_space(8.0);
         // ---- Kennzahlen ----
@@ -17,7 +25,7 @@ impl App {
             platz(ui, 215.0);
             egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(180.0);
+                    ui.set_width(200.0);
                     ui.set_min_height(70.0);
                     ui.horizontal(|ui| {
                         if let Some(st) = st {
@@ -33,83 +41,128 @@ impl App {
             });
         };
         ui.horizontal_wrapped(|ui| {
-            match &b.km {
-                Some((k, d)) => karte(
-                    ui,
-                    None,
-                    trn!("Kilometerstand"),
-                    format!("{} km", group_thousands(*k)),
-                    [if d.is_empty() { String::new() } else { tr!("Stand {d}", d = d) }, b.km_pro_jahr.map(|j| tr!("≈ {a} km/Jahr", a = group_thousands(j))).unwrap_or_default()]
-                        .into_iter()
-                        .filter(|x| !x.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                ),
-                None => karte(ui, Some(Stufe::Hinweis), trn!("Kilometerstand"), "—".into(), tr!("unter 🚘 Fahrzeuge eintragen")),
-            }
-            match b.fehler {
-                Some(n) => {
-                    let st = if n == 0 { Stufe::Gut } else if b.module_mit_fehlern.iter().any(|m| m.3 == Stufe::Warnung) { Stufe::Warnung } else { Stufe::Hinweis };
-                    let vergleich = match b.fehler_vorher {
-                        Some(p) if p < n => tr!("{a} mehr als beim Scan davor", a = n - p),
-                        Some(p) if p > n => tr!("{a} weniger als beim Scan davor", a = p - n),
-                        Some(_) => tr!("wie beim Scan davor"),
-                        None => tr!("erster Scan"),
-                    };
-                    karte(ui, Some(st), trn!("Fehler gespeichert"), n.to_string(), vergleich);
-                }
-                None => karte(ui, Some(Stufe::Hinweis), trn!("Fehler gespeichert"), "—".into(), tr!("noch kein Scan")),
-            }
             match &b.letzter_scan {
                 Some((d, tage)) => karte(
                     ui,
                     Some(if *tage > 180 { Stufe::Hinweis } else { Stufe::Gut }),
                     trn!("Letzter Scan"),
                     vor_text(*tage),
-                    tr!("{d} · {a} Steuergeräte", d = d, a = b.steuergeraete.unwrap_or(0)),
+                    d.clone(),
                 ),
-                None => karte(ui, Some(Stufe::Hinweis), trn!("Letzter Scan"), "—".into(), tr!("„Fehlerspeicher-PDF“ oder Schnell-Check starten")),
+                None => karte(ui, Some(Stufe::Hinweis), trn!("Letzter Scan"), "—".into(), tr!("noch keiner")),
             }
-            match &b.wartung {
-                Some((st, name, text)) => karte(ui, Some(*st), trn!("Nächste Wartung"), name.clone(), text.clone()),
-                None => karte(ui, None, trn!("Nächste Wartung"), "—".into(), tr!("keine Posten angelegt")),
+            match b.steuergeraete {
+                Some(n) => karte(ui, None, trn!("Steuergeräte"), n.to_string(), tr!("erkannt")),
+                None => karte(ui, None, trn!("Steuergeräte"), "—".into(), String::new()),
+            }
+            match b.fehler {
+                Some(n) => {
+                    let st = if n == 0 { Stufe::Gut } else if b.module_liste.iter().any(|m| m.stufe == Some(Stufe::Warnung)) { Stufe::Warnung } else { Stufe::Hinweis };
+                    let vergleich = match b.fehler_vorher {
+                        Some(p) if p < n => tr!("{a} mehr als beim Scan davor", a = n - p),
+                        Some(p) if p > n => tr!("{a} weniger als beim Scan davor", a = p - n),
+                        Some(_) => tr!("wie beim Scan davor"),
+                        None => tr!("erster Scan"),
+                    };
+                    karte(ui, Some(st), trn!("Fehlerspeicher"), tr!("{a} Eintrag(e)", a = n), vergleich);
+                }
+                None => karte(ui, Some(Stufe::Hinweis), trn!("Fehlerspeicher"), "—".into(), tr!("noch kein Scan")),
             }
         });
-        // ---- Steuergeräte mit Fehlern ----
+
+        // ---- Direkte Einstiege, sobald ein Scan vorliegt ----
         let mut ziel = None;
-        if !b.module_mit_fehlern.is_empty() {
-            ui.add_space(4.0);
-            ui.weak(tr!("Steuergeräte mit Fehlern (letzter Scan) — anklicken zum Lesen oder Löschen:"));
+        if b.letzter_scan.is_some() {
+            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                for (i, titel, n, st) in &b.module_mit_fehlern {
-                    let t = egui::RichText::new(format!("● {titel}  ({n})")).color(stufe_color(*st));
-                    if ui.button(t).clicked() {
-                        ziel = Some(*i);
+                if ui.button(tr!("Fehlerspeicher öffnen")).clicked() {
+                    ziel = Some(Einstieg::Fehlerspeicher);
+                }
+                if ui.button(tr!("Service-Anzeige")).clicked() {
+                    ziel = Some(Einstieg::Service);
+                }
+                if ui.button(tr!("Bericht öffnen")).clicked() {
+                    ziel = Some(Einstieg::Bericht);
+                }
+            });
+
+            // ---- Tabelle „Letzter Scan“: alle Module, Klick öffnet die Diagnoseansicht ----
+            ui.add_space(10.0);
+            ui.strong(tr!("Letzter Scan"));
+            egui::Grid::new("letzter_scan_tabelle").striped(true).num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+                ui.strong(tr!("Adresse"));
+                ui.strong(tr!("Steuergerät"));
+                ui.strong(tr!("Status"));
+                ui.end_row();
+                for m in &b.module_liste {
+                    let gewaehlt = |ui: &mut egui::Ui, text: String, farbe: Option<egui::Color32>| {
+                        let r = ui.add(egui::Label::new(match farbe {
+                            Some(c) => egui::RichText::new(text).color(c),
+                            None => egui::RichText::new(text),
+                        }).sense(egui::Sense::click()));
+                        r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    };
+                    let mut klick = false;
+                    klick |= gewaehlt(ui, m.adresse.clone(), None);
+                    klick |= gewaehlt(ui, m.name.clone(), None);
+                    klick |= gewaehlt(ui, m.status.clone(), m.stufe.map(stufe_color));
+                    if klick {
+                        ziel = Some(Einstieg::Modul(m.index));
                     }
+                    ui.end_row();
                 }
             });
         }
-        (ziel, b.wartung.map(|w| w.1))
+        (ziel, b)
     }
 
     pub(super) fn ui_start(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().id_source("startscroll").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(tr!("Übersicht")).size(24.0).strong());
+                platz(ui, 160.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(self.chk_job.is_none(), egui::Button::new(tr!("✅ Schnell-Check"))).on_hover_text(tr!("Alle Fehlerspeicher, Readiness, Bordspannung, Vergleich und Wartung — mit Ampel und PDF")).clicked() {
+                        self.start_check();
+                    }
+                });
+            });
+            ui.add_space(6.0);
             // ---- Fahrzeug ----
             let veh = self.active_vehicle.as_deref().and_then(ecu_werkbank::vehicle::load);
-            match &veh {
+            match veh {
                 Some(v) => {
-                    ui.label(egui::RichText::new(v.label()).size(24.0).strong());
                     if !v.vin.is_empty() && v.label() != v.vin {
-                        ui.weak(format!("VIN {}", v.vin));
+                        ui.weak(format!("{}  ·  VIN {}", v.label(), v.vin));
+                    } else {
+                        ui.weak(v.label());
                     }
-                    let (ziel, wartung_karte) = self.fahrzeug_blick(ui, v);
-                    if let Some(ziel) = ziel {
-                        self.tab = Tab::Steuergeraete;
-                        self.fz_sel = Some(ziel);
-                        self.fz_lines.clear();
-                        self.fz_info.clear();
+                    let (ziel, b) = self.fahrzeug_blick(ui, &v);
+                    match ziel {
+                        Some(start::Einstieg::Fehlerspeicher) => self.tab = Tab::Steuergeraete,
+                        Some(start::Einstieg::Service) => self.tab = Tab::ServiceAnzeige,
+                        Some(start::Einstieg::Bericht) => self.bericht_oeffnen(&v),
+                        Some(start::Einstieg::Modul(i)) => {
+                            self.tab = Tab::Steuergeraete;
+                            self.fz_sel = Some(i);
+                            self.fz_lines.clear();
+                            self.fz_info.clear();
+                        }
+                        None => {}
                     }
-                    // der dringendste Posten steht schon in der Karte „Nächste Wartung“
+                    // Kilometerstand / nächste Wartung: Text-Zeile mit Link zur Fahrzeugseite
+                    let wartung_karte = b.wartung.as_ref().map(|w| w.1.clone());
+                    use ecu_werkbank::report::group_thousands;
+                    let km_text = b.km.as_ref().map(|(k, d)| if d.is_empty() { format!("{} km", group_thousands(*k)) } else { tr!("{a} km (Stand {d})", a = group_thousands(*k), d = d) });
+                    let wartung_text = b.wartung.as_ref().map(|(_, name, text)| tr!("Nächste Wartung {a}: {b}", a = name, b = text));
+                    if km_text.is_some() || wartung_text.is_some() {
+                        ui.add_space(4.0);
+                        let zeile = [km_text, wartung_text].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+                        if ui.add(egui::Label::new(egui::RichText::new(format!("🚘 {zeile}")).weak()).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Zur Fahrzeugseite (Kilometerstand, Wartung)")).clicked() {
+                            self.tab = Tab::Fahrzeuge;
+                        }
+                    }
+                    // der dringendste Posten steht schon in der Karte „Fehlerspeicher“/Tabelle
                     let mut hints: Vec<(Stufe, String)> = v
                         .wartung_offen()
                         .into_iter()
@@ -118,6 +171,9 @@ impl App {
                         .collect();
                     hints.extend(ecu_werkbank::trend::analyze(&ecu_werkbank::trend::series(&v.key)));
                     hints.sort_by_key(|h| std::cmp::Reverse(h.0));
+                    if !hints.is_empty() {
+                        ui.add_space(6.0);
+                    }
                     for (st, t) in hints.iter().take(5) {
                         ui.horizontal_wrapped(|ui| {
                             dot(ui, stufe_color(*st));
@@ -129,7 +185,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.label(egui::RichText::new(tr!("Kein Fahrzeug gewählt")).size(22.0).strong());
+                    ui.add_space(4.0);
                     ui.weak(tr!("Oben bei 🚘 ein Fahrzeug wählen oder anlegen — oder einfach scannen: mit lesbarer Fahrgestellnummer legt ECUWerkbank das Fahrzeug selbst an."));
                 }
             }
@@ -138,80 +194,9 @@ impl App {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         dot(ui, stufe_color(Stufe::Hinweis));
-                        ui.label(tr!("Kein CAN-Adapter ('{iface}') gefunden. Adapter anstecken — oder oben „🚗 Demo-Fahrzeug“ wählen, um alles auszuprobieren.", iface = iface));
+                        ui.label(tr!("Kein CAN-Adapter ('{iface}') gefunden. Adapter anstecken — oder unter „⚙ Konfiguration“ „🚗 Demo-Fahrzeug“ wählen, um alles auszuprobieren.", iface = iface));
                     });
                 }
-            }
-
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new(tr!("Was möchtest du tun?")).size(17.0).strong());
-            ui.add_space(6.0);
-
-            let tiles: [(&str, &str, u8); 12] = [
-                (trn!("✅ Schnell-Check"), trn!("Alles prüfen, Ampel + PDF"), 0),
-                (trn!("📄 Fehlerspeicher-PDF"), trn!("Alle Steuergeräte auslesen"), 1),
-                (trn!("🔧 Steuergeräte"), trn!("Fehler je Steuergerät lesen/löschen"), 9),
-                (trn!("🔌 Verbindung prüfen"), trn!("Adapter, Bitrate, Steuergeräte"), 2),
-                (trn!("🔎 Fehlersuche"), trn!("Prüfplan zu einem Fehlercode"), 3),
-                (trn!("📈 Live-Werte"), trn!("Grafik, Armaturen, Handy"), 4),
-                (trn!("🔋 Batterietest"), trn!("Ruhe-, Start-, Ladespannung"), 5),
-                (trn!("⚙ Gemisch-Check"), trn!("Falschluft, Kraftstoffdruck …"), 6),
-                (trn!("🔍 Gebrauchtwagen-Check"), trn!("Vor dem Kauf prüfen"), 7),
-                (trn!("📂 Fahrzeugakte"), trn!("Verlauf, Wartung, Reparaturen"), 8),
-                (trn!("▶ Testlauf"), trn!("Alles lesen + Protokoll"), 10),
-                (trn!("🔍 Fehlerbilder"), trn!("Eigene Erfahrungen + Texte"), 11),
-            ];
-            // Spaltenzahl nach Fensterbreite: 1 bis 4 Kacheln je Zeile
-            let breite = ui.available_width();
-            let spalten = (((breite + 12.0) / (190.0 + 12.0)).floor() as usize).clamp(1, 4);
-            let w = ((breite - 12.0 * (spalten - 1) as f32) / spalten as f32).min(280.0);
-            let mut clicked = None;
-            egui::Grid::new("tiles").spacing([12.0, 12.0]).show(ui, |ui| {
-                for (i, (title, sub, id)) in tiles.iter().enumerate() {
-                    if kachel(ui, w, &ecu_werkbank::i18n::t(title), &ecu_werkbank::i18n::t(sub)).clicked() {
-                        clicked = Some(*id);
-                    }
-                    if (i + 1) % spalten == 0 {
-                        ui.end_row();
-                    }
-                }
-            });
-            match clicked {
-                Some(0) => self.start_check(),
-                Some(1) => self.start_pdf(),
-                Some(2) => self.verbindung_pruefen(),
-                Some(3) => self.tab = Tab::Diagnose,
-                Some(9) => self.tab = Tab::Steuergeraete,
-                Some(10) => self.tab = Tab::Testlauf,
-                Some(11) => self.tab = Tab::Wissen,
-                Some(4) => self.tab = Tab::Scope,
-                Some(5) => self.tab = Tab::Batterie,
-                Some(6) => {
-                    self.tab = Tab::Diagnose;
-                    self.status = tr!("Gemisch-Assistent: unten im Reiter „Prüfen & Fehlersuche“.");
-                }
-                Some(7) => {
-                    self.tab = Tab::Diagnose;
-                    self.start_kaufcheck();
-                }
-                Some(8) => match veh {
-                    Some(v) => {
-                        let res = v.sub("berichte").and_then(|d| {
-                            let p = d.join(ecu_werkbank::vehicle::stamped("fahrzeugakte", "pdf"));
-                            ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::akte::to_pdf(&v, &self.db))?;
-                            Ok(p)
-                        });
-                        match res {
-                            Ok(p) => {
-                                open_path(&p, &mut self.status);
-                                self.pdf_last = Some(p);
-                            }
-                            Err(e) => self.status = format!("{e:#}"),
-                        }
-                    }
-                    None => self.tab = Tab::Fahrzeuge,
-                },
-                _ => {}
             }
             if self.chk_job.is_some() || self.pdf_job.is_some() || self.kc_job.is_some() {
                 ui.add_space(8.0);
@@ -222,32 +207,21 @@ impl App {
             }
         });
     }
-}
 
-/// Startseiten-Kachel: Symbol groß links, Titel fett, Unterzeile gedämpft.
-/// `titel` beginnt mit dem Symbol („✅ Schnell-Check“).
-fn kachel(ui: &mut egui::Ui, breite: f32, titel: &str, unter: &str) -> egui::Response {
-    let (symbol, name) = titel.split_once(' ').unwrap_or(("", titel));
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(breite, 70.0), egui::Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if ui.is_rect_visible(rect) {
-        let v = ui.visuals();
-        let w = ui.style().interact(&resp);
-        let fuellung = if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.widgets.inactive.weak_bg_fill };
-        let p = ui.painter();
-        p.rect(rect, egui::Rounding::same(10.0), fuellung, if resp.hovered() { w.bg_stroke } else { v.widgets.noninteractive.bg_stroke });
-        let text = v.strong_text_color();
-        let schwach = v.weak_text_color();
-        p.text(rect.left_center() + egui::vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, symbol, egui::FontId::proportional(22.0), v.selection.bg_fill);
-        let x = rect.left() + 52.0;
-        let platz = rect.right() - x - 10.0;
-        let titel_g = p.layout(name.to_string(), egui::FontId::proportional(15.0), text, platz);
-        let unter_g = p.layout(unter.to_string(), egui::FontId::proportional(12.5), schwach, platz);
-        let hoehe = titel_g.size().y + 3.0 + unter_g.size().y;
-        let y = rect.center().y - hoehe / 2.0;
-        let unter_y = y + titel_g.size().y + 3.0;
-        p.galley(egui::pos2(x, y), titel_g, text);
-        p.galley(egui::pos2(x, unter_y), unter_g, schwach);
+    /// „Bericht öffnen“: Fahrzeugakte als PDF erzeugen und öffnen (wie zuvor
+    /// unter „Fahrzeuge & Wartung“).
+    fn bericht_oeffnen(&mut self, v: &ecu_werkbank::vehicle::Vehicle) {
+        let res = v.sub("berichte").and_then(|d| {
+            let p = d.join(ecu_werkbank::vehicle::stamped("fahrzeugakte", "pdf"));
+            ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::akte::to_pdf(v, &self.db))?;
+            Ok(p)
+        });
+        match res {
+            Ok(p) => {
+                open_path(&p, &mut self.status);
+                self.pdf_last = Some(p);
+            }
+            Err(e) => self.status = format!("{e:#}"),
+        }
     }
-    resp
 }

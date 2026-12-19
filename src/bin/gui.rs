@@ -77,6 +77,8 @@ mod mitschnitt;
 mod aktualisieren;
 #[path = "gui/benutzer.rs"]
 mod benutzer;
+#[path = "gui/konfiguration.rs"]
+mod konfiguration;
 
 /// Meldungen des PDF-Protokolls (Scan im Hintergrund-Thread).
 enum PdfMsg {
@@ -142,6 +144,33 @@ fn probleme_melden(status: &mut String, probleme: &[String]) {
 fn dot(ui: &mut egui::Ui, c: egui::Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 5.0, c);
+}
+
+/// Seitenleisten-Ziel: Symbol + Text, volle Breite, aktives Ziel mit
+/// Akzentstreifen links und leicht angehobener Fläche.
+fn sidebar_ziel(ui: &mut egui::Ui, aktiv: bool, label: &str) -> egui::Response {
+    let (symbol, text) = label.split_once(' ').unwrap_or(("", label));
+    let breite = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(breite, 38.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let akzent = v.selection.bg_fill;
+        let p = ui.painter();
+        if aktiv {
+            p.rect_filled(rect, egui::Rounding::ZERO, akzent.gamma_multiply(0.18));
+            p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), egui::Rounding::ZERO, akzent);
+        } else if resp.hovered() {
+            p.rect_filled(rect, egui::Rounding::ZERO, v.widgets.hovered.weak_bg_fill);
+        }
+        let farbe = if aktiv { v.strong_text_color() } else { v.text_color() };
+        p.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, symbol, egui::FontId::proportional(16.0), farbe);
+        p.text(rect.left_center() + egui::vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.5), farbe);
+        if resp.has_focus() {
+            p.rect_stroke(rect.shrink(1.5), egui::Rounding::same(3.0), v.selection.stroke);
+        }
+    }
+    resp
 }
 
 /// Eigenes Erscheinungsbild (dunkel/hell): ruhige Flächen, eine Akzentfarbe,
@@ -424,6 +453,7 @@ enum Tab {
     Ident,
     Benutzer,
     Flash,
+    Konfiguration,
 }
 
 /// VAG_FILM: nimmt eine Bildfolge auf, während die Demo läuft (für ein bewegtes Video).
@@ -1186,101 +1216,39 @@ impl eframe::App for App {
             return;
         }
 
+        egui::SidePanel::left("sidebar").resizable(false).exact_width(220.0).show(ctx, |ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.heading("ECUWerkbank");
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.weak(format!("v{VERSION}")).on_hover_text(tr!("Programmversion"));
+            });
+            ui.add_space(14.0);
+            if sidebar_ziel(ui, self.tab == Tab::Start, &tr!("🏠 Übersicht")).clicked() {
+                self.tab = Tab::Start;
+            }
+            let group = group_of(self.tab);
+            for (gi, (gname, subgroups)) in GROUPS.iter().enumerate() {
+                let sel = group == Some(gi);
+                if sidebar_ziel(ui, sel, &ecu_werkbank::i18n::t(gname)).clicked() && !sel {
+                    self.tab = subgroups[0].1[0].0;
+                }
+                // Fahrzeug-Datenbank bekommt ein eigenes Ziel, direkt nach „Fahrzeug & Service“
+                if gi == 1 && sidebar_ziel(ui, self.tab == Tab::Datenbank, &tr!("🗄 Datenbank")).clicked() {
+                    self.tab = Tab::Datenbank;
+                }
+            }
+            if sidebar_ziel(ui, self.tab == Tab::Konfiguration, &tr!("⚙ Konfiguration")).clicked() {
+                self.tab = Tab::Konfiguration;
+            }
+        });
+
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.heading("ECUWerkbank");
-                ui.weak(format!("v{VERSION}")).on_hover_text(tr!("Programmversion"));
-                ui.separator();
-                platz(ui, 150.0);
-                egui::ComboBox::from_id_source("transport")
-                    .selected_text(match self.transport.as_str() {
-                        "elm327" => tr!("ELM327 (USB/BT)"),
-                        "wifi" => tr!("ELM327 WiFi"),
-                        "doip" => tr!("DoIP (Ethernet)"),
-                        "j2534" => tr!("J2534-Adapter"),
-                        "demo" => tr!("🚗 Demo-Fahrzeug"),
-                        _ => ecu_werkbank::can::anzeigename(),
-                    })
-                    .show_ui(ui, |ui| {
-                        if ecu_werkbank::can::VERFUEGBAR {
-                            ui.selectable_value(&mut self.transport, "socketcan".into(), ecu_werkbank::can::anzeigename());
-                        }
-                        ui.selectable_value(&mut self.transport, "elm327".into(), tr!("ELM327 (USB/BT)"));
-                        ui.selectable_value(&mut self.transport, "wifi".into(), tr!("ELM327 WiFi"));
-                        ui.selectable_value(&mut self.transport, "doip".into(), tr!("DoIP (Ethernet)"));
-                        if cfg!(windows) {
-                            ui.selectable_value(&mut self.transport, "j2534".into(), tr!("J2534-Adapter"));
-                        }
-                        ui.selectable_value(&mut self.transport, "demo".into(), tr!("🚗 Demo-Fahrzeug"));
-                    });
-                if ui
-                    .add_enabled(!self.bus_beschaeftigt(), egui::Button::new("🔎"))
-                    .on_hover_text(tr!("Automatisch erkennen: CAN-Adapter oder DoIP (Ethernet)? Fragt nur lesend."))
-                    .clicked()
-                {
-                    self.zugang_erkennen();
-                }
-                match self.transport.as_str() {
-                    "socketcan" => {
-                        ui.label("iface:");
-                        ui.add(egui::TextEdit::singleline(&mut self.iface).desired_width(64.0));
-                        let (st, kurz, lang) = self.adapter_state();
-                        dot(ui, stufe_color(st));
-                        if ui.add(egui::Label::new(egui::RichText::new(kurz).small()).extend().sense(egui::Sense::click())).on_hover_text(lang).clicked() {
-                            self.verbindung_pruefen();
-                        }
-                        self.erkennung_anzeige(ui);
-                    }
-                    "wifi" => {
-                        ui.label("host:port:");
-                        ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(130.0));
-                    }
-                    "doip" => {
-                        ui.label(tr!("Gateway-IP:"));
-                        ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(130.0).hint_text("169.254.1.10"));
-                        self.erkennung_anzeige(ui);
-                    }
-                    "j2534" => {
-                        ui.label(tr!("Adapter/DLL:"));
-                        ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(160.0).hint_text("openport"));
-                    }
-                    "demo" => {
-                        let cur = ecu_werkbank::sim::modell();
-                        platz(ui, 130.0);
-                        egui::ComboBox::from_id_source("sim_modell").selected_text(cur.name()).show_ui(ui, |ui| {
-                            let geladen = ecu_werkbank::sim::aufnahme().is_some();
-                            for m in ecu_werkbank::sim::Modell::ALL.into_iter().chain(geladen.then_some(ecu_werkbank::sim::Modell::Aufnahme)) {
-                                if ui.selectable_label(cur == m, m.name()).clicked() && cur != m {
-                                    ecu_werkbank::sim::set_modell(m);
-                                    self.tp_found.clear();
-                                    self.status = tr!("Simulation: {a} — Fehlerspeicher und Werte zurückgesetzt.", a = m.name());
-                                }
-                            }
-                            if ui.selectable_label(false, tr!("Aufnahme laden…")).on_hover_text(tr!("Ein echtes Auto aus einem Mitschnitt nachspielen: mitschnitt.log, Ordner oder ZIP eines Diagnose-Pakets, Aufnahme-Datei")).clicked() {
-                                if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Mitschnitt oder Diagnose-Paket"), &["log", "zip", "aufnahme", "txt"]).set_title(tr!("Aufnahme laden")).pick_file() {
-                                    match ecu_werkbank::aufnahme::Fahrzeug::laden(&p) {
-                                        Ok(f) => {
-                                            ecu_werkbank::sim::aufnahme_setzen(f);
-                                            self.tp_found.clear();
-                                            self.status = tr!("Simulation aus Aufnahme: {a}", a = p.display());
-                                        }
-                                        Err(e) => self.status = tr!("Aufnahme nicht lesbar: {e}", e = format!("{e:#}")),
-                                    }
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(tr!("Welches Fahrzeug simuliert wird. „Golf 6“ ist nach dem echten Scan nachgebaut (Steuergeräte, Kennungen, Fehler), „Polo 6R“ antwortet wie der echte Polo bei der Aufnahme."));
-                        ui.add(egui::Label::new(egui::RichText::new(tr!("simuliert, ohne Adapter")).weak()).extend());
-                        self.erkennung_anzeige(ui);
-                    }
-                    _ => {
-                        ui.label(tr!("Port:"));
-                        ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(120.0));
-                    }
-                }
-                ui.separator();
                 let label = self
                     .active_vehicle
                     .as_deref()
@@ -1288,7 +1256,6 @@ impl eframe::App for App {
                     .map(|v| v.label())
                     .unwrap_or_else(|| tr!("— kein Fahrzeug —"));
                 let mut pick: Option<Option<String>> = None;
-                platz(ui, 215.0);
                 egui::ComboBox::from_id_source("activeveh")
                     .selected_text(format!("🚘 {label}"))
                     .width(190.0)
@@ -1311,93 +1278,89 @@ impl eframe::App for App {
                 if let Some(p) = pick {
                     self.set_active_vehicle(p);
                 }
-                if ui.button(tr!("🔌 Verbindung")).on_hover_text(tr!("Adapter, Interface, Bitrate und Steuergeräte prüfen")).clicked() {
-                    self.verbindung_pruefen();
-                }
-                if ui
-                    .add_enabled(self.chk_job.is_none(), egui::Button::new(tr!("✅ Schnell-Check")))
-                    .on_hover_text(tr!("Alle Fehlerspeicher, Readiness, Bordspannung, Vergleich und Wartung — mit Ampel und PDF"))
-                    .clicked()
-                {
-                    self.start_check();
+                ui.separator();
+                // Verbindungsstatus + Betriebsart als Text — Adapterwahl, Interface/Port und
+                // Simulationsmodell liegen unter „⚙ Konfiguration“.
+                match self.transport.as_str() {
+                    "socketcan" => {
+                        let (st, kurz, lang) = self.adapter_state();
+                        dot(ui, stufe_color(st));
+                        if ui.add(egui::Label::new(egui::RichText::new(kurz).small()).extend().sense(egui::Sense::click())).on_hover_text(lang).clicked() {
+                            self.verbindung_pruefen();
+                        }
+                        self.erkennung_anzeige(ui);
+                    }
+                    "demo" => {
+                        let cur = ecu_werkbank::sim::modell();
+                        ui.weak(format!("{} · {}", cur.name(), tr!("simuliert, ohne Adapter")));
+                    }
+                    "wifi" => {
+                        ui.weak(tr!("ELM327 WiFi"));
+                    }
+                    "doip" => {
+                        ui.weak(tr!("DoIP (Ethernet)"));
+                        self.erkennung_anzeige(ui);
+                    }
+                    "j2534" => {
+                        ui.weak(tr!("J2534-Adapter"));
+                    }
+                    _ => {
+                        ui.weak(tr!("Verbindung"));
+                    }
                 }
                 if self.chk_job.is_some() {
                     ui.spinner();
                     ui.add(egui::Label::new(egui::RichText::new(&self.chk_progress).weak()).extend());
                 }
-                let busy = self.pdf_job.is_some();
-                if ui
-                    .add_enabled(!busy, egui::Button::new(tr!("📄 Fehler-PDF")))
-                    .on_hover_text(tr!("Alle Steuergeräte abfragen und den Fehlerspeicher als PDF speichern"))
-                    .clicked()
-                {
-                    self.start_pdf();
-                }
-                if busy {
+                if self.pdf_job.is_some() {
                     ui.spinner();
                     ui.add(egui::Label::new(egui::RichText::new(&self.pdf_progress).weak()).extend());
                 }
-                // Sprache + Hell/Dunkel rechtsbündig — passt es nicht mehr, in die nächste Zeile
-                // Breite aus dem letzten Bild: Benutzer, Sprache, Hell/Dunkel
-                platz(ui, self.benutzer.rechts_breite.max(200.0));
+                // Auto-Scan + Benutzerleiste rechtsbündig
+                platz(ui, self.benutzer.rechts_breite.max(260.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.benutzer_leiste(ui);
-                    let icon = if self.dark { tr!("☀ Hell") } else { tr!("🌙 Dunkel") };
-                    if ui.button(icon).clicked() {
-                        self.dark = !self.dark;
+                    if ui
+                        .add_enabled(
+                            self.pdf_job.is_none(),
+                            egui::Button::new(egui::RichText::new(tr!("🚗 Auto-Scan")).strong().color(egui::Color32::WHITE)).fill(ui.visuals().selection.bg_fill),
+                        )
+                        .on_hover_text(tr!("Liest alle Steuergeräte aus, speichert Historie und Bericht"))
+                        .clicked()
+                    {
+                        self.start_pdf();
                     }
-                    // Sprache: Deutsch + eingebaute + eigene Dateien im Datenordner (sprachen/)
-                    let aktuell = ecu_werkbank::i18n::sprache();
-                    let liste = ecu_werkbank::i18n::verfuegbar();
-                    let name = liste.iter().find(|(c, _)| *c == aktuell).map(|(_, n)| n.clone()).unwrap_or_else(|| aktuell.clone());
-                    egui::ComboBox::from_id_source("sprache").selected_text(format!("🌐 {name}")).width(110.0).show_ui(ui, |ui| {
-                        for (c, n) in &liste {
-                            if ui.selectable_label(*c == aktuell, n).clicked() && *c != aktuell {
-                                ecu_werkbank::i18n::set_sprache(c, true);
-                            }
-                        }
-                        ui.separator();
-                        if ui.selectable_label(false, tr!("➕ Eigene Sprache…")).clicked() {
-                            self.sprachvorlage = Some(String::new());
-                        }
-                    });
                     self.benutzer.rechts_breite = ui.min_rect().width() + 8.0;
                 });
             });
             ui.add_space(4.0);
-            // Gruppen + Unterseiten
-            let group = group_of(self.tab);
-            ui.horizontal_wrapped(|ui| {
-                if ui.selectable_label(self.tab == Tab::Start, egui::RichText::new(tr!("🏠 Start")).size(15.0)).clicked() {
-                    self.tab = Tab::Start;
+            // Unterseiten der aktiven Gruppe. Übersicht, Datenbank und Konfiguration
+            // haben keine eigenen Unterseiten und damit keine solche Zeile.
+            if let Some(gi) = group_of(self.tab) {
+                let diesel = self.diesel_moeglich();
+                for (sub_name, pages) in GROUPS[gi].1 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(8.0);
+                        if !sub_name.is_empty() {
+                            ui.weak(format!("{}:", ecu_werkbank::i18n::t(sub_name)));
+                        }
+                        for (t, name) in *pages {
+                            // Partikelfilter und Zielbereich (Regenerationsfahrt) nur bei Dieseln
+                            if matches!(t, Tab::Dpf | Tab::Ziel) && !diesel && self.tab != *t {
+                                continue;
+                            }
+                            // Kontenverwaltung nur für Verwalter
+                            if *t == Tab::Benutzer && !self.benutzer.ist_verwalter() {
+                                continue;
+                            }
+                            // Flashen erst ab Stufe Flashen (oder in der Simulation)
+                            if *t == Tab::Flash && flash_tab::tab_sperrgrund(self.backend().ist_simulation()).is_some() && self.tab != *t {
+                                continue;
+                            }
+                            ui.selectable_value(&mut self.tab, *t, ecu_werkbank::i18n::t(name));
+                        }
+                    });
                 }
-                for (gi, (gname, pages)) in GROUPS.iter().enumerate() {
-                    let sel = group == Some(gi);
-                    if ui.selectable_label(sel, egui::RichText::new(ecu_werkbank::i18n::t(gname)).size(15.0).strong()).clicked() && !sel {
-                        self.tab = pages[0].0;
-                    }
-                }
-            });
-            if let Some(gi) = group {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(8.0);
-                    let diesel = self.diesel_moeglich();
-                    for (t, name) in GROUPS[gi].1 {
-                        // Partikelfilter und Zielbereich (Regenerationsfahrt) nur bei Dieseln
-                        if matches!(t, Tab::Dpf | Tab::Ziel) && !diesel && self.tab != *t {
-                            continue;
-                        }
-                        // Kontenverwaltung nur für Verwalter
-                        if *t == Tab::Benutzer && !self.benutzer.ist_verwalter() {
-                            continue;
-                        }
-                        // Flashen erst ab Stufe Flashen (oder in der Simulation)
-                        if *t == Tab::Flash && flash_tab::tab_sperrgrund(self.backend().ist_simulation()).is_some() && self.tab != *t {
-                            continue;
-                        }
-                        ui.selectable_value(&mut self.tab, *t, ecu_werkbank::i18n::t(name));
-                    }
-                });
             }
             ui.add_space(4.0);
         });
@@ -2186,48 +2149,60 @@ fn verlauf_diagramme(ui: &mut egui::Ui, v: &ecu_werkbank::vehicle::Vehicle) {
 }
 
 /// Gruppen der Oberfläche mit ihren Unterseiten.
-const GROUPS: &[(&str, &[(Tab, &str)])] = &[
-    // Diagnose: wie beim Werkstattgerät — Steuergerät wählen, dann Funktion
+/// Eine Seitenleisten-Gruppe, in benannte Unterblöcke gegliedert. Ein leerer
+/// Unterblockname zeigt keine eigene Überschrift (nur bei mehreren
+/// Unterblöcken sichtbar — bislang nur „Diagnose“ → „Messen“).
+type Subgroup = (&'static str, &'static [(Tab, &'static str)]);
+
+const GROUPS: &[(&str, &[Subgroup])] = &[
+    // Diagnose: wie beim Werkstattgerät — Steuergerät wählen, dann Funktion.
+    // „Messen“ bleibt als eigene, sichtbare Untergruppe (eigene Zeile mit
+    // Beschriftung), damit das Diagnosemenü übersichtlich bleibt.
     (trn!("🔧 Diagnose"), &[
-        (Tab::Steuergeraete, trn!("Steuergeräte")),
-        (Tab::Tp20, trn!("Ältere Steuergeräte (TP 2.0)")),
-        (Tab::Obd, trn!("OBD-II")),
-        (Tab::Codierung, trn!("Codierung")),
-        (Tab::Diagnose, trn!("Prüfen & Fehlersuche")),
-        (Tab::Sicherheit, trn!("Sicherheit & Assistenz")),
-        (Tab::Fremd, trn!("Andere Marken")),
+        ("", &[
+            (Tab::Steuergeraete, trn!("Steuergeräte")),
+            (Tab::Tp20, trn!("Ältere Steuergeräte (TP 2.0)")),
+            (Tab::Obd, trn!("OBD-II")),
+            (Tab::Codierung, trn!("Codierung")),
+            (Tab::Diagnose, trn!("Prüfen & Fehlersuche")),
+            (Tab::Sicherheit, trn!("Sicherheit & Assistenz")),
+            (Tab::Fremd, trn!("Andere Marken")),
+        ]),
+        (trn!("📈 Messen"), &[
+            (Tab::Scope, trn!("Live-Grafik")),
+            (Tab::Ziel, trn!("Zielbereich")),
+            (Tab::Batterie, trn!("Batterie")),
+            (Tab::Dpf, trn!("Partikelfilter")),
+            (Tab::Motor, trn!("Motor-Checks")),
+            (Tab::Rekorder, trn!("Fahrt-Rekorder")),
+        ]),
     ]),
-    (trn!("📈 Messen"), &[
-        (Tab::Scope, trn!("Live-Grafik")),
-        (Tab::Ziel, trn!("Zielbereich")),
-        (Tab::Batterie, trn!("Batterie")),
-        (Tab::Dpf, trn!("Partikelfilter")),
-        (Tab::Motor, trn!("Motor-Checks")),
-        (Tab::Rekorder, trn!("Fahrt-Rekorder")),
-    ]),
-    (trn!("🚘 Fahrzeug"), &[
-        (Tab::Fahrzeuge, trn!("Fahrzeuge & Wartung")),
-        (Tab::ServiceAnzeige, trn!("Service-Anzeige")),
-        (Tab::Historie, trn!("Historie & Trends")),
-        (Tab::Software, trn!("Softwarestände")),
-        (Tab::Sicherung, trn!("Codier-Sicherung")),
-        (Tab::Nachruestung, trn!("Nachrüstung")),
+    (trn!("🚘 Fahrzeug & Service"), &[
+        ("", &[
+            (Tab::Fahrzeuge, trn!("Fahrzeuge & Wartung")),
+            (Tab::ServiceAnzeige, trn!("Service-Anzeige")),
+            (Tab::Historie, trn!("Historie & Trends")),
+            (Tab::Software, trn!("Softwarestände")),
+            (Tab::Sicherung, trn!("Codier-Sicherung")),
+            (Tab::Nachruestung, trn!("Nachrüstung")),
+        ]),
     ]),
     (trn!("🛠 Werkzeuge"), &[
-        (Tab::Testlauf, trn!("Testlauf")),
-        (Tab::CanMonitor, trn!("CAN-Monitor")),
-        (Tab::Skripte, trn!("Skripte")),
-        (Tab::Mitschnitt, trn!("Mitschnitt & Lernhilfe")),
-        (Tab::Datenbank, trn!("Fahrzeug-Datenbank")),
-        (Tab::Wissen, trn!("Fehlerbilder & Referenz")),
-        (Tab::Service, trn!("Experten: Routine & Stellglied (UDS)")),
-        (Tab::Flash, trn!("Flashen")),
-        (Tab::Benutzer, trn!("Benutzer")),
+        ("", &[
+            (Tab::Testlauf, trn!("Testlauf")),
+            (Tab::CanMonitor, trn!("CAN-Monitor")),
+            (Tab::Skripte, trn!("Skripte")),
+            (Tab::Mitschnitt, trn!("Mitschnitt & Lernhilfe")),
+            (Tab::Wissen, trn!("Fehlerbilder & Referenz")),
+            (Tab::Service, trn!("Experten: Routine & Stellglied (UDS)")),
+            (Tab::Flash, trn!("Flashen")),
+            (Tab::Benutzer, trn!("Benutzer")),
+        ]),
     ]),
 ];
 
 fn group_of(t: Tab) -> Option<usize> {
-    GROUPS.iter().position(|(_, pages)| pages.iter().any(|(p, _)| *p == t))
+    GROUPS.iter().position(|(_, subgroups)| subgroups.iter().any(|(_, pages)| pages.iter().any(|(p, _)| *p == t)))
 }
 
 

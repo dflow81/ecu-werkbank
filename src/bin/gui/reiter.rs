@@ -35,6 +35,7 @@ impl App {
             Tab::Ident => self.ui_ident(ui),
             Tab::Benutzer => self.ui_benutzer(ui),
             Tab::Flash => self.ui_flash(ui),
+            Tab::Konfiguration => self.ui_konfiguration(ui),
         }
     }
 

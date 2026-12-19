@@ -25,8 +25,21 @@ pub struct Blick {
     pub km_verlauf: Vec<(i64, u32)>,
     /// (Tag seit 1970, Fehleranzahl) je Scan
     pub fehler_verlauf: Vec<(i64, usize)>,
-    /// Steuergeräte mit Fehlern im letzten Scan: (Index im Scan, Titel, Anzahl, Stufe)
-    pub module_mit_fehlern: Vec<(usize, String, usize, Stufe)>,
+    /// Alle Steuergeräte im letzten Scan, für die Übersichtstabelle.
+    pub module_liste: Vec<ModulZeile>,
+}
+
+/// Eine Zeile der Übersichtstabelle „Letzter Scan“.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModulZeile {
+    /// Index im Scan (für den Klick in die Diagnoseansicht)
+    pub index: usize,
+    pub adresse: String,
+    pub name: String,
+    /// „Keine Einträge“, „{n} Eintrag(e)“ oder „Fehlerspeicher nicht lesbar“
+    pub status: String,
+    /// `None` = Fehlerspeicher nicht lesbar (kein Hinweis-Punkt)
+    pub stufe: Option<Stufe>,
 }
 
 /// Tag (seit 1970) eines Scans: aus der Unix-Zeit, sonst aus dem Datumstext.
@@ -89,12 +102,16 @@ pub fn blick_aus(v: &Vehicle, scans: &[ScanReport], heute: &str) -> Blick {
         };
         b.letzter_scan = Some((last.created.split(' ').next().unwrap_or("").to_string(), tage));
         for (i, m) in last.modules.iter().enumerate() {
-            let Some(d) = &m.dtcs else { continue };
-            if d.is_empty() {
-                continue;
-            }
-            let aktiv = d.iter().any(|e| e.status.contains("aktuell"));
-            b.module_mit_fehlern.push((i, m.title(), d.len(), if aktiv { Stufe::Warnung } else { Stufe::Hinweis }));
+            let name = if m.name.is_empty() { tr!("Steuergerät").to_string() } else { m.name.clone() };
+            let (status, stufe) = match &m.dtcs {
+                None => (tr!("Fehlerspeicher nicht lesbar").to_string(), None),
+                Some(d) if d.is_empty() => (tr!("Keine Einträge").to_string(), Some(Stufe::Gut)),
+                Some(d) => {
+                    let aktiv = d.iter().any(|e| e.status.contains("aktuell"));
+                    (tr!("{a} Eintrag(e)", a = d.len()), Some(if aktiv { Stufe::Warnung } else { Stufe::Hinweis }))
+                }
+            };
+            b.module_liste.push(ModulZeile { index: i, adresse: m.addr_text(), name, status, stufe });
         }
     }
     if scans.len() >= 2 {
@@ -197,10 +214,21 @@ mod tests {
         assert_eq!(b.km_pro_jahr, Some(12_099));
         assert_eq!((b.fehler, b.fehler_vorher, b.steuergeraete), (Some(3), Some(1), Some(1)));
         assert_eq!(b.letzter_scan, Some(("01.07.2026".into(), 10)));
-        assert_eq!(b.module_mit_fehlern.len(), 1);
-        assert_eq!(b.module_mit_fehlern[0].3, Stufe::Warnung);
+        assert_eq!(b.module_liste.len(), 1);
+        assert_eq!((b.module_liste[0].name.as_str(), b.module_liste[0].stufe), ("Motor", Some(Stufe::Warnung)));
         assert_eq!(b.wartung.as_ref().map(|w| w.1.clone()), Some(v.wartung[0].name.clone()));
         assert_eq!(b.km_verlauf.len(), 2);
+    }
+
+    #[test]
+    fn module_liste_zeigt_alle_steuergeraete_auch_ohne_fehler() {
+        let mut s = scan("01.01.2026", Some(100), 1);
+        s.modules.push(ModuleReport { protocol: "UDS".into(), address: Some(0x17), name: "Kombiinstrument".into(), can: String::new(), ident: vec![], vin: None, dtcs: Some(vec![]) });
+        s.modules.push(ModuleReport { protocol: "UDS".into(), address: Some(0x19), name: String::new(), can: String::new(), ident: vec![], vin: None, dtcs: None });
+        let b = blick_aus(&Vehicle::default(), &[s], "01.01.2026");
+        assert_eq!(b.module_liste.len(), 3);
+        assert_eq!((b.module_liste[1].status.as_str(), b.module_liste[1].stufe), ("Keine Einträge", Some(Stufe::Gut)));
+        assert_eq!((b.module_liste[2].name.as_str(), b.module_liste[2].stufe), ("Steuergerät", None));
     }
 
     #[test]
