@@ -27,6 +27,8 @@ use std::sync::mpsc;
 
 #[path = "gui/motor.rs"]
 mod motor;
+#[path = "gui/geraet.rs"]
+mod geraet;
 #[path = "gui/obd_tab.rs"]
 mod obd_tab;
 #[path = "gui/fahrzeuge.rs"]
@@ -517,6 +519,13 @@ struct App {
     fz_lines: Vec<String>,
     fz_info: String,
     fz_clear_confirm: bool,
+    /// Gemeinsame Steuergeräteansicht: gewählter Reiter, Auftragszähler für
+    /// den Rennbedingungs-Schutz, Identifikation (TP 2.0) und UDS-Messwerte.
+    fz_reiter: geraet::ModulReiter,
+    fz_job_id: u64,
+    fz_ident_lines: Vec<String>,
+    fz_ident_info: String,
+    mw_uds_werte: std::collections::BTreeMap<u16, String>,
     /// Adapter-Zustand für die Ampel oben (alle 2 s aktualisiert)
     ad_cache: std::cell::RefCell<Option<(std::time::Instant, String, (Stufe, String, String))>>,
 
@@ -1117,7 +1126,9 @@ impl eframe::App for App {
                 // erstes älteres Steuergerät aus dem letzten Scan wählen (für Bilder)
                 if let Some(k) = self.active_vehicle.clone() {
                     if let Some((_, r)) = ecu_werkbank::history::letzter(&k) {
-                        self.fz_sel = r.modules.iter().position(|m| m.protocol == "TP 2.0");
+                        if let Some(i) = r.modules.iter().position(|m| m.protocol == "TP 2.0") {
+                            self.modul_waehlen(i);
+                        }
                     }
                 }
             }

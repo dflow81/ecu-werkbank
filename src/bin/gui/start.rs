@@ -144,9 +144,7 @@ impl App {
                         Some(start::Einstieg::Bericht) => self.bericht_oeffnen(&v),
                         Some(start::Einstieg::Modul(i)) => {
                             self.tab = Tab::Steuergeraete;
-                            self.fz_sel = Some(i);
-                            self.fz_lines.clear();
-                            self.fz_info.clear();
+                            self.modul_waehlen(i);
                         }
                         None => {}
                     }
@@ -208,20 +206,41 @@ impl App {
         });
     }
 
-    /// „Bericht öffnen“: Fahrzeugakte als PDF erzeugen und öffnen (wie zuvor
-    /// unter „Fahrzeuge & Wartung“).
+    /// „Bericht öffnen“: den zuletzt gespeicherten Bericht dieses Fahrzeugs
+    /// öffnen (Fehlerspeicherbericht oder Fahrzeugakte) — erzeugt nichts neu.
+    /// Ein neuer Bericht entsteht über „📄 Als PDF speichern“ (Diagnose →
+    /// Steuergeräte) bzw. „📄 Fahrzeugakte (PDF)“ (Fahrzeuge & Wartung).
     fn bericht_oeffnen(&mut self, v: &ecu_werkbank::vehicle::Vehicle) {
-        let res = v.sub("berichte").and_then(|d| {
-            let p = d.join(ecu_werkbank::vehicle::stamped("fahrzeugakte", "pdf"));
-            ecu_werkbank::ablage::schreiben(&p, ecu_werkbank::akte::to_pdf(v, &self.db))?;
-            Ok(p)
-        });
-        match res {
-            Ok(p) => {
-                open_path(&p, &mut self.status);
+        let dir = match v.sub("berichte") {
+            Ok(d) => d,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return;
+            }
+        };
+        let neuester = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "pdf"))
+            .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, e.path())))
+            .max_by_key(|(t, _)| *t)
+            .map(|(_, p)| p);
+        let Some(p) = neuester else {
+            self.status = tr!("Kein Bericht vorhanden — „📄 Als PDF speichern“ (Diagnose → Steuergeräte) legt einen an.");
+            return;
+        };
+        let art = if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("fahrzeugakte")) {
+            tr!("Fahrzeugakte")
+        } else {
+            tr!("Fehlerspeicherbericht")
+        };
+        match std::process::Command::new(OEFFNER).arg(&p).spawn() {
+            Ok(_) => {
+                self.status = tr!("{a} geöffnet: {b}", a = art, b = p.display());
                 self.pdf_last = Some(p);
             }
-            Err(e) => self.status = format!("{e:#}"),
+            Err(e) => self.status = tr!("Konnte {a} nicht öffnen: {e}", a = p.display(), e = e),
         }
     }
 }

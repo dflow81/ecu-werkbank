@@ -1202,6 +1202,12 @@ impl App {
         self.ui_stellglied(ui);
         self.ui_anpassung_tp20(ui);
 
+        self.ui_tp20_messwertblock(ui);
+    }
+
+    /// Messwertblock lesen/live/aufzeichnen für die über `self.tp_addr`
+    /// gewählte TP-2.0-Adresse — eigenständig nutzbar (siehe `geraet.rs`).
+    pub(super) fn ui_tp20_messwertblock(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.separator();
         ui.strong(tr!("Messwertblock"));

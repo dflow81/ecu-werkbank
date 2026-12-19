@@ -123,6 +123,11 @@ impl App {
             fz_lines: Vec::new(),
             fz_info: String::new(),
             fz_clear_confirm: false,
+            fz_reiter: geraet::ModulReiter::Fehler,
+            fz_job_id: 0,
+            fz_ident_lines: Vec::new(),
+            fz_ident_info: String::new(),
+            mw_uds_werte: std::collections::BTreeMap::new(),
             ad_cache: std::cell::RefCell::new(None),
             code_ecu,
             code_bytes,
@@ -673,7 +678,7 @@ impl App {
             return;
         };
         ui.heading(tr!("Steuergeräte dieses Fahrzeugs"));
-        ui.weak(tr!("Aus dem Scan vom {a} — {b} Steuergeräte. Klick wählt eines aus; die Fehler werden dann live gelesen.", a = last.created, b = last.modules.len()));
+        ui.weak(tr!("Aus dem Scan vom {a} — {b} Steuergeräte. Klick wählt eines aus — Fehler, Messwerte, Anpassung, Codierung und Identifikation stehen dann in den Reitern.", a = last.created, b = last.modules.len()));
         ui.add_space(4.0);
         // --- Gruppierte Verbauliste (nach System) + Export ---
         let gruppen = ecu_werkbank::verbauliste::aus_scan(&last);
@@ -720,121 +725,7 @@ impl App {
                 None => self.status = tr!("Kein Fahrzeugordner zum Speichern gefunden."),
             }
         }
-        let mut pick = None;
-        egui::ScrollArea::vertical().id_source("fzmods").max_height(260.0).show(ui, |ui| {
-            egui::Grid::new("fzgrid").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
-                for h in ["", trn!("Steuergerät"), trn!("Adresse"), trn!("Teilenummer"), trn!("Fehler")] {
-                    ui.strong(ecu_werkbank::i18n::t(h));
-                }
-                ui.end_row();
-                for (i, m) in last.modules.iter().enumerate() {
-                    let n = m.dtc_count();
-                    // gleiche Farbe wie auf der Startseite: gespeicherter Fehler = Hinweis
-                    dot(ui, stufe_color(if n > 0 { Stufe::Hinweis } else { Stufe::Gut }));
-                    let name = if m.name.is_empty() { tr!("(unbekannt)").to_string() } else { m.name.clone() };
-                    if ui.selectable_label(self.fz_sel == Some(i), name).clicked() {
-                        pick = Some(i);
-                    }
-                    ui.weak(format!("{} {}", m.protocol, m.addr_text()));
-                    let teil = ecu_werkbank::verbauliste::teilenummer(&m.ident);
-                    ui.monospace(if teil.is_empty() { m.ident.first().cloned().unwrap_or_default() } else { teil });
-                    ui.label(match &m.dtcs {
-                        None => "?".to_string(),
-                        Some(_) => n.to_string(),
-                    });
-                    ui.end_row();
-                }
-            });
-        });
-        if let Some(i) = pick {
-            self.fz_sel = Some(i);
-            self.fz_lines.clear();
-            self.fz_info.clear();
-            self.fz_clear_confirm = false;
-        }
-        if let Some(m) = self.fz_sel.and_then(|i| last.modules.get(i)).cloned() {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{}  ({} {})", m.title(), m.protocol, m.addr_text()));
-                if ui.button(tr!("🛠 Fehler lesen")).clicked() {
-                    self.fz_read(&m, false);
-                }
-                if ui.button(tr!("🔎 Identifikation")).clicked() {
-                    self.fz_read(&m, true);
-                }
-                // Weitere Funktionen dieses Steuergeräts — springt mit vorbelegter Adresse
-                // auf die passende Seite (wie „Steuergerät wählen » Funktion“ beim Werkstattgerät)
-                if m.protocol == "TP 2.0" {
-                    if let Some(a) = m.address.map(|a| a as u8) {
-                        let adr = format!("{a:#04x}");
-                        if ui.button(tr!("📊 Messwerte")).clicked() {
-                            self.tp_addr = adr.clone();
-                            self.tp_block = "1".into();
-                            self.tab = Tab::Tp20;
-                        }
-                        if ui.button(tr!("🔢 Codierung")).clicked() {
-                            self.code_geraet_waehlen(Some(a), 0, 0, &m.name);
-                            self.tab = Tab::Codierung;
-                        }
-                        if ui.button(tr!("🔧 Anpassung")).clicked() {
-                            self.tp_addr = adr.clone();
-                            self.an_zeigen = true;
-                            self.tab = Tab::Tp20;
-                        }
-                        if ui.button(tr!("⚙ Grundeinstellung")).clicked() {
-                            self.tp_addr = adr.clone();
-                            self.ge_zeigen = true;
-                            self.tab = Tab::Tp20;
-                        }
-                        if ui.button(tr!("▶ Stellglieddiagnose")).clicked() {
-                            self.tp_addr = adr;
-                            self.sg_zeigen = true;
-                            self.tab = Tab::Tp20;
-                        }
-                    }
-                } else if let Some((tx, rx)) = ecu_werkbank::profil::parse_can(&m.can) {
-                    if ui.button(tr!("🔢 Codierung")).clicked() {
-                        self.code_geraet_waehlen(None, tx, rx, &m.name);
-                        self.tab = Tab::Codierung;
-                    }
-                    if ui.button(tr!("🆔 Erweiterte Identifikation")).clicked() {
-                        self.ident_tx = format!("{tx:#05x}");
-                        self.tab = Tab::Ident;
-                    }
-                    if ui.button(tr!("⚙ Routine / Stellglied")).on_hover_text(tr!("Expertenseite: UDS-Routinen und Stellglieder mit Kennungen von Hand")).clicked() {
-                        self.svc_tx = format!("{tx:#05x}");
-                        self.svc_rx = format!("{rx:#05x}");
-                        self.tab = Tab::Service;
-                    }
-                }
-                if !self.fz_clear_confirm {
-                    if ui.button(tr!("🧹 Fehler löschen…")).clicked() {
-                        self.fz_clear_confirm = true;
-                    }
-                } else {
-                    ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Fehlerspeicher dieses Steuergeräts löschen?"));
-                    if ui.button(tr!("Ja, löschen")).clicked() {
-                        self.fz_clear_confirm = false;
-                        self.fz_clear(&m);
-                    }
-                    if ui.button(tr!("Abbrechen")).clicked() {
-                        self.fz_clear_confirm = false;
-                    }
-                }
-            });
-            if !self.fz_info.is_empty() {
-                ui.label(&self.fz_info);
-            }
-            let model = self.vehicle_model();
-            for line in self.fz_lines.clone() {
-                if code_in(&line).is_some() {
-                    let notes = code_in(&line).map(|c| self.repairs_for(&c)).unwrap_or_default();
-                    self.dtc_row(ui, &line, &model, &notes);
-                } else {
-                    ui.monospace(line);
-                }
-            }
-        }
+        self.ui_geraeteliste_und_detail(ui, &last);
         ui.add_space(6.0);
         ui.separator();
     }
@@ -888,7 +779,12 @@ impl App {
             TpDtc(u8, Vec<(kwp::KwpDtc, Option<Vec<u8>>)>),
             UdsDtc(Vec<ecu_werkbank::uds::Dtc>),
         }
-        self.fz_lines.clear();
+        if ident {
+            self.fz_ident_lines.clear();
+        } else {
+            self.fz_lines.clear();
+        }
+        let kontext = self.geraet_kontext(m);
         let be = self.backend();
         let m = m.clone();
         let text = if ident { tr!("Identifikation {a} lesen", a = m.title()) } else { tr!("Fehler {a} lesen", a = m.title()) };
@@ -935,6 +831,9 @@ impl App {
                 _ => String::new(),
             };
             Box::new(move |app: &mut App| {
+                if !app.geraet_kontext_aktuell(&kontext) {
+                    return;
+                }
                 let (l, info) = match res {
                     Ok(Gelesen::Zeilen(l, info)) => (l, info),
                     Ok(Gelesen::TpDtc(a, d)) => {
@@ -946,13 +845,23 @@ impl App {
                         (app.uds_dtc_zeilen(&d), if n == 0 { tr!("Keine Fehler gespeichert.") } else { tr!("{n} Fehler (UDS):", n = n) })
                     }
                     Err(e) => {
-                        app.fz_info = tr!("Keine Antwort: {e}{hint}", e = format!("{:#}", e), hint = hint);
+                        let text = tr!("Keine Antwort: {e}{hint}", e = format!("{:#}", e), hint = hint);
+                        if ident {
+                            app.fz_ident_info = text;
+                        } else {
+                            app.fz_info = text;
+                        }
                         app.status = tr!("Steuergerät antwortet nicht.");
                         return;
                     }
                 };
-                app.fz_lines = l;
-                app.fz_info = format!("{vorher}{info}");
+                if ident {
+                    app.fz_ident_lines = l;
+                    app.fz_ident_info = format!("{vorher}{info}");
+                } else {
+                    app.fz_lines = l;
+                    app.fz_info = format!("{vorher}{info}");
+                }
                 app.status = tr!("Steuergerät gelesen.");
             })
         });

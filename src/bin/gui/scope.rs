@@ -98,6 +98,24 @@ impl App {
         }
     }
 
+    /// Eine UDS-Kennung (DID) als Kurve hinzufügen — übersprungen, wenn sie
+    /// schon in der Grafik ist.
+    pub(super) fn scope_add_did_series(&mut self, tx: u16, rx: u16, did: u16) {
+        if self.scope_series.iter().any(|s| matches!(s.kind, ChanKind::Did { tx: t, did: d, .. } if t == tx && d == did)) {
+            self.status = tr!("Kennung {a} ist schon in der Grafik.", a = format!("{did:#06x}"));
+            return;
+        }
+        let eigen = ecu_werkbank::kennungstexte::alle().get(&ecu_werkbank::kennungstexte::schluessel(tx, did)).cloned();
+        let (n, u) = self
+            .db
+            .measuring_fuer(None, Some(tx), did)
+            .map(|m| (eigen.clone().unwrap_or_else(|| m.name.clone()), m.unit.clone()))
+            .or_else(|| eigen.map(|n| (n, String::new())))
+            .unwrap_or_else(|| (format!("DID {did:#06x}"), String::new()));
+        self.scope_series.push(Series::new(&n, &u, ChanKind::Did { tx, rx, did }));
+        self.status = tr!("{a} zur Live-Grafik hinzugefügt.", a = n);
+    }
+
     /// Messwertblock als Kurven hinzufügen (Felder werden durch eine erste Abfrage erkannt).
     pub(super) fn scope_add_kwp_block_series(&mut self) {
         let pruefung = (|| -> anyhow::Result<(u8, u8)> {
@@ -1040,16 +1058,7 @@ impl App {
                 });
                 if ui.button(tr!("hinzufügen")).clicked() {
                     match (parse_hex(&self.scope_did), parse_hex(&self.scope_tx), parse_hex(&self.scope_rx)) {
-                        (Some(did), Some(tx), Some(rx)) => {
-                            let eigen = ecu_werkbank::kennungstexte::alle().get(&ecu_werkbank::kennungstexte::schluessel(tx, did)).cloned();
-                            let (n, u) = self
-                                .db
-                                .measuring_fuer(None, Some(tx), did)
-                                .map(|m| (eigen.clone().unwrap_or_else(|| m.name.clone()), m.unit.clone()))
-                                .or_else(|| eigen.map(|n| (n, String::new())))
-                                .unwrap_or_else(|| (format!("DID {did:#06x}"), String::new()));
-                            self.scope_series.push(Series::new(&n, &u, ChanKind::Did { tx, rx, did }));
-                        }
+                        (Some(did), Some(tx), Some(rx)) => self.scope_add_did_series(tx, rx, did),
                         _ => self.status = tr!("DID/TX/RX ungültig (hex, z. B. 0xF40C 0x7E0 0x7E8)."),
                     }
                 }
@@ -1200,7 +1209,7 @@ fn qr_zeichnen(ui: &mut egui::Ui, text: &str, groesse: f32) {
 
 /// Kennungen mit Namen für ein UDS-Steuergerät: eigene Namen (Kennungstexte)
 /// vor Labels und Fahrzeug-Datenbank.
-fn did_auswahl(db: &LabelDb, tx: u16) -> Vec<(u16, String)> {
+pub(super) fn did_auswahl(db: &LabelDb, tx: u16) -> Vec<(u16, String)> {
     let mut v: std::collections::BTreeMap<u16, String> = db.bekannte_dids(tx).into_iter().map(|(d, n, u)| (d, if u.is_empty() { n } else { format!("{n} [{u}]") })).collect();
     let praefix = format!("{tx:03X}-");
     for (k, n) in ecu_werkbank::kennungstexte::alle() {

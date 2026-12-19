@@ -739,7 +739,25 @@ impl App {
         }
     }
 
-    fn ui_anp_zurueck(&mut self, ui: &mut egui::Ui, alle: &[(PathBuf, anpassung::Sicherung)]) {
+    /// Für die gemeinsame Steuergeräteansicht: Sicherung + Gerät vorbelegen,
+    /// bevor `ui_anp_zurueck` gezeigt wird (siehe `geraet.rs`).
+    pub(super) fn motor_anp_datei(&self) -> Option<&PathBuf> {
+        self.motor.anp_datei.as_ref()
+    }
+
+    pub(super) fn motor_anp_geraet(&self) -> usize {
+        self.motor.anp_geraet
+    }
+
+    pub(super) fn motor_anp_vorbelegen(&mut self, datei: PathBuf, geraet: usize) {
+        self.motor.anp_datei = Some(datei);
+        self.motor.anp_geraet = geraet;
+        self.motor.anp_punkte = None;
+        self.motor.anp_haken.clear();
+        self.motor.anp_erg.clear();
+    }
+
+    pub(super) fn ui_anp_zurueck(&mut self, ui: &mut egui::Ui, alle: &[(PathBuf, anpassung::Sicherung)]) {
         let be = self.backend();
         let sim = be.ist_simulation();
         let m = &mut self.motor;
