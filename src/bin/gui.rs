@@ -775,8 +775,8 @@ struct App {
     rp_probefahrt: String,
 
     // Fehlerspeicher-Protokoll (PDF)
-    /// Ziel = None » automatisch im Fahrzeugordner (berichte/)
-    pdf_job: Option<(Option<PathBuf>, mpsc::Receiver<PdfMsg>)>,
+    /// Ziel = None » automatisch im Fahrzeugordner (berichte/); bool = nur Scan, keine PDF-Datei.
+    pdf_job: Option<(Option<PathBuf>, mpsc::Receiver<PdfMsg>, bool)>,
 
     // Frühere Reparaturen je Code (Cache für das aktive Fahrzeug)
     rep_cache: HashMap<String, Vec<String>>,
@@ -1325,10 +1325,10 @@ impl eframe::App for App {
                             self.pdf_job.is_none(),
                             egui::Button::new(egui::RichText::new(tr!("🚗 Auto-Scan")).strong().color(egui::Color32::WHITE)).fill(ui.visuals().selection.bg_fill),
                         )
-                        .on_hover_text(tr!("Liest alle Steuergeräte aus, speichert Historie und Bericht"))
+                        .on_hover_text(tr!("Liest alle Steuergeräte aus, aktualisiert Historie und Übersicht"))
                         .clicked()
                     {
-                        self.start_pdf();
+                        self.start_autoscan();
                     }
                     self.benutzer.rechts_breite = ui.min_rect().width() + 8.0;
                 });
