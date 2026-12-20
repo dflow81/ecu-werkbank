@@ -267,6 +267,7 @@ impl App {
             tp_live: false,
             tp_channel: None,
             tp_csv: None,
+            tp_block_job_id: 0,
             obd_vin: String::new(),
             obd_readiness: None,
             obd_stand: None,

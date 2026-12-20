@@ -53,6 +53,29 @@ impl App {
             && self.modul_identitaet_aktuell().as_ref() == Some(&k.identitaet)
     }
 
+    /// Wie `geraet_kontext`, aber für TP-2.0-Messwertblock-Aufträge (Einzel-
+    /// und Livebetrieb): die Identität ist die gewählte Adresse selbst,
+    /// unabhängig davon, ob sie aus der Steuergeräteliste oder von Hand (TP-
+    /// 2.0-Seite, Live-Messung) stammt. Eigener Auftragszähler, damit ein
+    /// fremder Lesevorgang anderswo (z. B. Fehler eines UDS-Geräts) diesen
+    /// hier nicht veraltet.
+    pub(super) fn tp_block_kontext(&mut self, addr: u8) -> GeraetKontext {
+        self.tp_block_job_id += 1;
+        GeraetKontext {
+            job_id: self.tp_block_job_id,
+            vehicle: self.active_vehicle.clone(),
+            verbindung: self.backend().describe(),
+            identitaet: ("TP 2.0".to_string(), Some(u16::from(addr)), String::new()),
+        }
+    }
+
+    pub(super) fn tp_block_kontext_aktuell(&self, k: &GeraetKontext) -> bool {
+        self.tp_block_job_id == k.job_id
+            && self.active_vehicle == k.vehicle
+            && self.backend().describe() == k.verbindung
+            && self.tp_address().ok().map(u16::from) == k.identitaet.1
+    }
+
     /// Ein Steuergerät aus dem letzten Scan wählen: Auswahl setzen, alte
     /// Zwischenstände verwerfen (Fehler, Messwerte, Identifikation,
     /// Anpassung) und die Funktionsseiten (Codierung, TP 2.0, Erweiterte

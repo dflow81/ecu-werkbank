@@ -1,6 +1,7 @@
 //! GUI: TP 2.0 / KWP2000 (Blockscan, Namen, Grundeinstellung, Favoriten)
 
 use super::*;
+use super::geraet::GeraetKontext;
 
 impl App {
     pub(super) fn tp_address(&self) -> anyhow::Result<u8> {
@@ -191,40 +192,53 @@ impl App {
         let teil_lesen = kanal.is_none() && !self.mw_teile.contains_key(&addr) && self.tp_teilenummer(addr).is_none();
         let be = self.backend();
         let live = self.tp_live;
+        // Gegen verspätete Ergebnisse (anderes/voriges Gerät inzwischen gewählt):
+        // siehe `tp_block_kontext`/`tp_block_kontext_aktuell` in geraet.rs.
+        let kontext = self.tp_block_kontext(addr);
         let arbeit = move || -> hintergrund::Ergebnis {
             let teil = if teil_lesen { kwp::teilenummer_lesen(&be, addr) } else { None };
             let r = kanal.map_or_else(|| kwp::open_session(&be, addr), Ok).and_then(|mut ch| {
                 let v = Kwp::new(&mut ch).read_block(block)?;
                 Ok((ch, v))
             });
-            Box::new(move |app: &mut App| {
-                if let Some(t) = teil {
-                    app.mw_texte.teilenummer_setzen(addr, &t);
-                    app.mw_teile.insert(addr, t);
-                }
-                let r = r.and_then(|(ch, values)| {
-                    if app.tp_live {
-                        app.tp_channel = Some((addr, ch));
-                    }
-                    app.block_uebernehmen(addr, block, values)
-                });
-                match r {
-                    Ok(()) if !app.tp_live => app.status = tr!("Messwertblock gelesen."),
-                    Ok(()) => {}
-                    Err(e) if app.tp_live => {
-                        app.tp_live = false;
-                        app.tp_channel = None;
-                        app.status = tr!("Live-Messung gestoppt: {e}", e = e);
-                    }
-                    Err(e) => app.status = tr!("Fehler: {e}", e = format!("{:#}", e)),
-                }
-            })
+            Box::new(move |app: &mut App| app.block_ergebnis(kontext, addr, block, teil, r))
         };
         if live {
             // alle 0,5 s: nicht jedes Mal die Statuszeile überschreiben
             self.im_hintergrund_still(tr!("Messwertblock lesen"), arbeit);
         } else {
             self.im_hintergrund(tr!("Messwertblock lesen"), arbeit);
+        }
+    }
+
+    /// Ergebnis eines Messwertblock-Lesevorgangs übernehmen (Messwerte,
+    /// Teilenummer, Live-Kanal) — nur wenn `kontext` noch zur aktuellen
+    /// Adresse, zum aktiven Fahrzeug und zur Verbindung passt. Ein
+    /// verspätetes Ergebnis für eine inzwischen verlassene Auswahl wird
+    /// stillschweigend verworfen (siehe `geraet.rs`).
+    pub(super) fn block_ergebnis(&mut self, kontext: GeraetKontext, addr: u8, block: u8, teil: Option<String>, r: anyhow::Result<(Channel, Vec<kwp::BlockValue>)>) {
+        if !self.tp_block_kontext_aktuell(&kontext) {
+            return;
+        }
+        if let Some(t) = teil {
+            self.mw_texte.teilenummer_setzen(addr, &t);
+            self.mw_teile.insert(addr, t);
+        }
+        let r = r.and_then(|(ch, values)| {
+            if self.tp_live {
+                self.tp_channel = Some((addr, ch));
+            }
+            self.block_uebernehmen(addr, block, values)
+        });
+        match r {
+            Ok(()) if !self.tp_live => self.status = tr!("Messwertblock gelesen."),
+            Ok(()) => {}
+            Err(e) if self.tp_live => {
+                self.tp_live = false;
+                self.tp_channel = None;
+                self.status = tr!("Live-Messung gestoppt: {e}", e = e);
+            }
+            Err(e) => self.status = tr!("Fehler: {e}", e = format!("{:#}", e)),
         }
     }
 
@@ -1533,6 +1547,52 @@ mod tests {
         assert_eq!((app.mw_texte.db_name(0x20, 2, 2), app.mw_texte.rohlabel(0x20)), (None, None));
         assert_eq!(app.an_namen_fuer(0x20).kanal(24), None);
         assert!(app.code_bits_aus_datenbank().1.codierung.is_empty());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Messwertblock: A → B → A während eines laufenden Auftrags — ein
+    /// verspätetes Ergebnis für die erste Wahl von A darf weder Messwerte
+    /// noch Teilenummer noch den Live-Kanal des zweiten, neueren Auftrags
+    /// für A überschreiben (Gerätekontext, siehe geraet.rs).
+    #[test]
+    fn block_ergebnis_a_b_a_verwirft_veraltetes() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-aba-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-ABA", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        // Auftrag 1: Adresse A (0x20) gewählt, Lesevorgang gestartet (Kontext gemerkt)
+        app.tp_addr = "0x20".into();
+        let kontext_a1 = app.tp_block_kontext(0x20);
+        assert!(app.tp_block_kontext_aktuell(&kontext_a1));
+
+        // Wechsel zu B (0x09): Kontext von Auftrag 1 ist sofort veraltet
+        app.tp_addr = "0x09".into();
+        assert!(!app.tp_block_kontext_aktuell(&kontext_a1), "Auftrag 1 (A) veraltet, sobald B gewählt ist");
+
+        // Zurück zu A, zweiter (neuerer) Lesevorgang
+        app.tp_addr = "0x20".into();
+        let kontext_a2 = app.tp_block_kontext(0x20);
+        assert!(app.tp_block_kontext_aktuell(&kontext_a2), "Auftrag 2 (A) ist aktuell");
+        assert!(!app.tp_block_kontext_aktuell(&kontext_a1), "Auftrag 1 bleibt veraltet, auch wieder auf A");
+
+        // Auftrag 2 kommt zuerst zurück: Teilenummer wird übernommen
+        app.block_ergebnis(kontext_a2, 0x20, 1, Some("NEU-002".into()), Err(anyhow::anyhow!("kein Kanal in diesem Test")));
+        assert_eq!(app.mw_teile.get(&0x20).map(String::as_str), Some("NEU-002"));
+
+        // Auftrag 1 kommt verspätet zurück: darf weder Teilenummer noch Messwerte überschreiben
+        app.tp_block_values = vec![("2.0 V".into(), None)];
+        let vorher = app.tp_block_values.clone();
+        app.block_ergebnis(kontext_a1, 0x20, 1, Some("ALT-001".into()), Err(anyhow::anyhow!("kein Kanal in diesem Test")));
+        assert_eq!(app.mw_teile.get(&0x20).map(String::as_str), Some("NEU-002"), "verspätete Teilenummer von Auftrag 1 darf Auftrag 2 nicht überschreiben");
+        assert_eq!(app.tp_block_values, vorher, "verspätetes Ergebnis darf die Messwertanzeige nicht anrühren");
+
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }

@@ -718,6 +718,9 @@ struct App {
     tp_live: bool,
     tp_channel: Option<(u8, Channel)>,
     tp_csv: Option<CsvLog>,
+    /// Auftragszähler für den Gerätekontext der Messwertblock-Aufträge
+    /// (Einzel- und Livebetrieb): siehe `tp_block_kontext` in `geraet.rs`.
+    tp_block_job_id: u64,
 
     // OBD-II
     obd_vin: String,
