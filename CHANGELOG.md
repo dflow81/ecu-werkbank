@@ -2,6 +2,23 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## 1.10.2 — 20.12.2026
+
+### Neu
+- **Live-Grafik:** mehr Platz für die Kurven; Drehzahl, Temperatur und Spannung zeigen jetzt eigene
+  Skalen mit gemeinsamer Zeitachse. Aktuelle Werte stehen farbig über den Kurven und lassen sich dort
+  ein- und ausblenden. CSV laden, Fahrtvergleich und Export sind jetzt über ein „Aufzeichnungen“-Menü
+  erreichbar.
+
+### Behoben
+- **TP-2.0-Messwertblock (Einzel- und Livebetrieb):** ein Wechsel des Steuergeräts oder Messwertblocks
+  sowie „Live stoppen“ machen einen laufenden Leseauftrag jetzt sofort ungültig — auch ohne dass
+  inzwischen ein neuer Auftrag lief. Eine verspätete Antwort kann dadurch weder Messwerte, Teilenummer
+  noch den Live-Kanal eines inzwischen verlassenen Geräts mehr überschreiben.
+- **TP-2.0-Livestream:** läuft beim Wechsel zu einem UDS-Steuergerät nicht mehr im Hintergrund weiter.
+- **CSV-Aufzeichnung:** endet jetzt beim Wechsel zwischen zwei TP-2.0-Steuergeräten, statt Messwerte des
+  neu gewählten Geräts in die Datei des vorigen zu schreiben.
+
 ## 1.10.1 — 18.12.2026
 
 ### Neu
