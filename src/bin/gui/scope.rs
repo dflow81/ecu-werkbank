@@ -739,10 +739,9 @@ impl App {
 
     pub(super) fn ui_scope(&mut self, ui: &mut egui::Ui) {
         self.scope_namen_auffrischen();
-        ui.heading(tr!("Scope — Live-Grafik"));
-        self.ui_ansichten(ui);
+        ui.heading(tr!("Live-Grafik"));
         ui.horizontal_wrapped(|ui| {
-            let btn = if self.scope_running { tr!("⏹ Stop") } else { tr!("▶ Start") };
+            let btn = if self.scope_running { tr!("⏹ Stopp") } else { tr!("▶ Start") };
             if ui.add_enabled(!self.scope_series.is_empty(), egui::Button::new(btn)).clicked() {
                 self.scope_start_stop();
             }
@@ -750,59 +749,35 @@ impl App {
             if ui.add_enabled(self.scope_running, egui::Checkbox::new(&mut rec, tr!("⏺ CSV aufzeichnen"))).changed() {
                 self.scope_csv = if rec { auto_csv(self.vehicle_sub("aufzeichnungen"), "scope", &mut self.status) } else { None };
             }
-            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("📂 CSV laden…"))).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
-                    self.scope_csv_laden(&p);
-                }
-            }
-            let has_data = self.scope_series.iter().any(|s| !s.points.is_empty());
-            if ui.add_enabled(has_data, egui::Button::new(tr!("📄 Als PDF"))).on_hover_text(tr!("Alle sichtbaren Kurven als PDF in den Fahrzeugordner (scope/)")).clicked() {
-                self.scope_pdf();
-            }
-            if ui.add_enabled(has_data, egui::Button::new(tr!("💾 Als MDF4"))).on_hover_text(tr!("Alle sichtbaren Kurven als MDF4-Datei (.mf4) für Mess- und Auswerteprogramme in den Fahrzeugordner (scope/)")).clicked() {
-                self.scope_mdf();
-            }
-            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("Alle entfernen"))).clicked() {
-                self.scope_series.clear();
-                self.scope_file = None;
-                self.scope_ereignisse.clear();
-                self.scope_vergleich = None;
-            }
-            let geladen = !self.scope_running && self.scope_vergleich.is_none() && self.scope_file.as_deref().is_some_and(|f| std::path::Path::new(f).is_file());
-            if ui
-                .add_enabled(geladen, egui::Button::new(tr!("🔀 Mit zweiter Fahrt vergleichen…")))
-                .on_hover_text(tr!("Zweite Aufzeichnung laden und beide am selben markierten Ereignis (z. B. „Ruckeln“) übereinanderlegen"))
-                .clicked()
-            {
-                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
-                    self.scope_vergleich_start(&p);
-                }
-            }
+            self.ui_scope_dateien(ui);
             ui.separator();
-            platz(ui, 140.0);
-            ui.label(tr!("Takt:"));
-            egui::ComboBox::from_id_source("scopeint")
-                .selected_text(format!("{} ms", self.scope_interval_ms))
-                .width(70.0)
-                .show_ui(ui, |ui| {
-                    for ms in [100u64, 250, 500, 1000] {
-                        ui.selectable_value(&mut self.scope_interval_ms, ms, format!("{ms} ms"));
-                    }
-                });
-            platz(ui, 150.0);
             ui.label(tr!("Fenster:"));
             egui::ComboBox::from_id_source("scopewin")
-                .selected_text(if self.scope_window == 0.0 { "alles".into() } else { format!("{} s", self.scope_window) })
+                .selected_text(if self.scope_window == 0.0 { tr!("Alles") } else { format!("{} s", self.scope_window) })
                 .width(70.0)
                 .show_ui(ui, |ui| {
                     for w in [30.0, 60.0, 300.0, 0.0] {
-                        let txt = if w == 0.0 { "alles".to_string() } else { format!("{w} s") };
+                        let txt = if w == 0.0 { tr!("Alles") } else { format!("{w} s") };
                         ui.selectable_value(&mut self.scope_window, w, txt);
                     }
                 });
-            ui.checkbox(&mut self.scope_normalize, tr!("normiert (0–100 %)"))
-                .on_hover_text(tr!("Jede Kurve auf ihren eigenen Bereich skalieren — so lassen sich Werte mit verschiedenen Einheiten vergleichen."));
         });
+        if self.trip_on {
+            ui.weak(if self.trip_active { tr!("Fahrtenschreiber: Aufzeichnung läuft.") } else { tr!("Fahrtenschreiber: wartet auf laufenden Motor…") });
+        }
+        if !self.scope_alarm_text.is_empty() {
+            ui.horizontal(|ui| {
+                ui.colored_label(stufe_color(Stufe::Warnung), egui::RichText::new(&self.scope_alarm_text).strong());
+                if ui.small_button("✖").clicked() {
+                    self.scope_alarm_text.clear();
+                }
+            });
+        }
+        if let Some(datei) = &self.scope_file {
+            let name = std::path::Path::new(datei).file_name().and_then(|n| n.to_str()).unwrap_or(datei);
+            ui.add(egui::Label::new(tr!("Datei: {f}", f = name)).truncate()).on_hover_text(datei);
+        }
+
         if self.scope_running {
             let mut merken = None;
             ui.horizontal_wrapped(|ui| {
@@ -823,7 +798,102 @@ impl App {
             }
         }
         self.ui_vergleich(ui);
+        ui.separator();
+
+        if self.scope_series.is_empty() {
+            ui.weak(tr!("Messwerte hinzufügen oder eine Aufzeichnung laden."));
+            self.ui_scope_hinzufuegen(ui);
+        } else {
+            egui::CollapsingHeader::new(tr!("Messwerte hinzufügen"))
+                .show(ui, |ui| self.ui_scope_hinzufuegen(ui));
+            self.ui_scope_kurven(ui);
+            if self.scope_gauges {
+                egui::ScrollArea::vertical().id_source("gauges").show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for s in self.scope_series.iter_mut().filter(|s| s.visible) {
+                            draw_instrument(ui, s);
+                        }
+                    });
+                });
+            } else {
+                self.ui_scope_grafik(ui);
+            }
+        }
+
+        if !self.scope_series.is_empty() {
+            egui::CollapsingHeader::new(tr!("Messwertdetails")).show(ui, |ui| self.ui_scope_details(ui));
+        }
+        egui::CollapsingHeader::new(tr!("Darstellung und Optionen")).show(ui, |ui| self.ui_scope_optionen(ui));
+        self.ui_scope_qr(ui);
+    }
+
+    fn ui_scope_dateien(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(tr!("Aufzeichnungen"), |ui| {
+            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("📂 CSV laden…"))).clicked() {
+                ui.close_menu();
+                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
+                    self.scope_csv_laden(&p);
+                }
+            }
+            let has_data = self.scope_series.iter().any(|s| !s.points.is_empty());
+            if ui.add_enabled(has_data, egui::Button::new(tr!("📄 Als PDF"))).on_hover_text(tr!("Alle sichtbaren Kurven als PDF in den Fahrzeugordner (scope/)")).clicked() {
+                ui.close_menu();
+                self.scope_pdf();
+            }
+            if ui.add_enabled(has_data, egui::Button::new(tr!("💾 Als MDF4"))).on_hover_text(tr!("Alle sichtbaren Kurven als MDF4-Datei (.mf4) für Mess- und Auswerteprogramme in den Fahrzeugordner (scope/)")).clicked() {
+                ui.close_menu();
+                self.scope_mdf();
+            }
+            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("📂 CSV dazuladen…"))).on_hover_text(tr!("Zweite Aufzeichnung zum Vergleich darüberlegen")).clicked() {
+                ui.close_menu();
+                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
+                    match read_csv_series(&p) {
+                        Ok(v) => {
+                            let tag = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let n = v.len();
+                            for mut s in v {
+                                s.name = format!("{tag}: {}", s.name);
+                                self.scope_series.push(s);
+                            }
+                            self.scope_file = Some(tr!("mehrere Dateien"));
+                            self.scope_window = 0.0;
+                            self.status = tr!("{n} Kurve(n) aus {a} dazugeladen.", n = n, a = p.display());
+                        }
+                        Err(e) => self.status = tr!("CSV laden: {e}", e = format!("{:#}", e)),
+                    }
+                }
+            }
+            let geladen = !self.scope_running && self.scope_vergleich.is_none() && self.scope_file.as_deref().is_some_and(|f| std::path::Path::new(f).is_file());
+            if ui
+                .add_enabled(geladen, egui::Button::new(tr!("🔀 Mit zweiter Fahrt vergleichen…")))
+                .on_hover_text(tr!("Zweite Aufzeichnung laden und beide am selben markierten Ereignis (z. B. „Ruckeln“) übereinanderlegen"))
+                .clicked()
+            {
+                ui.close_menu();
+                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
+                    self.scope_vergleich_start(&p);
+                }
+            }
+        });
+    }
+
+    fn ui_scope_optionen(&mut self, ui: &mut egui::Ui) {
+        self.ui_ansichten(ui);
         ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.scope_normalize, tr!("normiert (0–100 %)"))
+                .on_hover_text(tr!("Jede Kurve auf ihren eigenen Bereich skalieren — so lassen sich Werte mit verschiedenen Einheiten vergleichen."));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr!("Takt:"));
+            egui::ComboBox::from_id_source("scopeint")
+                .selected_text(format!("{} ms", self.scope_interval_ms))
+                .width(70.0)
+                .show_ui(ui, |ui| {
+                    for ms in [100u64, 250, 500, 1000] {
+                        ui.selectable_value(&mut self.scope_interval_ms, ms, format!("{ms} ms"));
+                    }
+                });
+            ui.separator();
             ui.toggle_value(&mut self.scope_gauges, tr!("🕓 Armaturen")).on_hover_text(tr!("Instrumente statt Grafik — Rechtsklick auf ein Instrument wählt Rundinstrument, große Zahl oder Balken"));
             ui.checkbox(&mut self.scope_alarm_on, tr!("⚠ Warnen bei Grenzwert"))
                 .on_hover_text(tr!("Ton + Meldung bei Überschreitung des Sollwerts; zeichnet automatisch die 30 s davor und danach auf."));
@@ -863,61 +933,31 @@ impl App {
                     self.web_update();
                 }
             }
-            if let (true, Some(srv)) = (self.web_qr, &self.web_server) {
-                let url = srv.url.clone();
-                let mut offen = true;
-                egui::Window::new(tr!("📱 Handy-Anzeige"))
-                    .id(egui::Id::new("handy_qr"))
-                    .collapsible(false)
-                    .resizable(false)
-                    .open(&mut offen)
-                    .show(ui.ctx(), |ui| {
-                        ui.label(tr!("Mit der Handy-Kamera scannen — das Handy muss im selben WLAN sein."));
-                        qr_zeichnen(ui, &url, 240.0);
-                        ui.label(egui::RichText::new(&url).monospace());
-                        ui.weak(tr!("Nur lesen: das Handy zeigt die Live-Werte, steuern kann es nichts. Die Adresse enthält einen geheimen Schlüssel — nicht weitergeben."));
-                    });
-                self.web_qr = offen;
-            }
-            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("📂 CSV dazuladen…"))).on_hover_text(tr!("Zweite Aufzeichnung zum Vergleich darüberlegen")).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() {
-                    match read_csv_series(&p) {
-                        Ok(v) => {
-                            let tag = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            let n = v.len();
-                            for mut s in v {
-                                s.name = format!("{tag}: {}", s.name);
-                                self.scope_series.push(s);
-                            }
-                            self.scope_file = Some(tr!("mehrere Dateien"));
-                            self.scope_window = 0.0;
-                            self.status = tr!("{n} Kurve(n) aus {a} dazugeladen.", n = n, a = p.display());
-                        }
-                        Err(e) => self.status = tr!("CSV laden: {e}", e = format!("{:#}", e)),
-                    }
-                }
-            }
         });
-        if self.trip_on {
-            ui.weak(if self.trip_active { tr!("Fahrtenschreiber: Aufzeichnung läuft.") } else { tr!("Fahrtenschreiber: wartet auf laufenden Motor…") });
-        }
-        if !self.scope_alarm_text.is_empty() {
-            ui.horizontal(|ui| {
-                ui.colored_label(stufe_color(Stufe::Warnung), egui::RichText::new(&self.scope_alarm_text).strong());
-                if ui.small_button("✖").clicked() {
-                    self.scope_alarm_text.clear();
-                }
-            });
-        }
-        if let Some(f) = &self.scope_file {
-            ui.weak(tr!("Datei: {f}", f = f));
-        }
+    }
 
-        // Kurven hinzufügen (auch während der Aufzeichnung)
+    fn ui_scope_qr(&mut self, ui: &mut egui::Ui) {
+        if let (true, Some(srv)) = (self.web_qr, &self.web_server) {
+            let url = srv.url.clone();
+            let mut offen = true;
+            egui::Window::new(tr!("📱 Handy-Anzeige"))
+                .id(egui::Id::new("handy_qr"))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut offen)
+                .show(ui.ctx(), |ui| {
+                    ui.label(tr!("Mit der Handy-Kamera scannen — das Handy muss im selben WLAN sein."));
+                    qr_zeichnen(ui, &url, 240.0);
+                    ui.label(egui::RichText::new(&url).monospace());
+                    ui.weak(tr!("Nur lesen: das Handy zeigt die Live-Werte, steuern kann es nichts. Die Adresse enthält einen geheimen Schlüssel — nicht weitergeben."));
+                });
+            self.web_qr = offen;
+        }
+    }
+
+    fn ui_scope_hinzufuegen(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.horizontal_wrapped(|ui| {
-                // je Gruppe prüfen, ob sie noch in die Zeile passt (Klappmenü bricht nicht um)
-                platz(ui, 300.0);
                 ui.label(tr!("+ OBD-II:"));
                 egui::ComboBox::from_id_source("scopeobd")
                     .selected_text(obd::pid_info(self.scope_add_obd).map(|(n, _)| n).unwrap_or("PID"))
@@ -936,8 +976,8 @@ impl App {
                         self.scope_series.push(Series::new(n, u, ChanKind::Obd(pid)));
                     }
                 }
-                ui.separator();
-                platz(ui, 250.0);
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("+ Messwertblock:"));
                 let bekannte = self.tp20_bekannte();
                 let akt = parse_hex(&self.scope_add_kwp_addr).and_then(|a| u8::try_from(a).ok());
@@ -1010,11 +1050,13 @@ impl App {
                 if ui.button(tr!("hinzufügen")).clicked() {
                     self.scope_add_kwp_block_series();
                 }
-                ui.separator();
-                platz(ui, 320.0);
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("+ UDS-DID:"));
                 ui.add_sized([56.0, 20.0], egui::TextEdit::singleline(&mut self.scope_did));
+                ui.label("TX");
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
+                ui.label("RX");
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_rx));
                 // bekannte DIDs dieses Steuergeräts (eigene Namen, Labels, Fahrzeug-Datenbank)
                 // eigene Aufklappliste statt ComboBox: die schließt bei jedem Klick, auch ins Suchfeld
@@ -1064,17 +1106,20 @@ impl App {
                 }
             });
         });
+    }
 
-        if self.scope_series.is_empty() {
-            ui.add_space(10.0);
-            ui.weak(tr!("Noch keine Kurven. Oben Werte hinzufügen und ▶ Start — oder eine CSV-Aufzeichnung laden."));
-            return;
-        }
-
+    fn ui_scope_details(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!self.scope_running, egui::Button::new(tr!("Alle entfernen"))).clicked() {
+                self.scope_series.clear();
+                self.scope_file = None;
+                self.scope_ereignisse.clear();
+                self.scope_vergleich = None;
+            }
+        });
         // Tabelle: aktuell / min / max
         let mut remove = None;
         egui::Grid::new("scopetab").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
-            ui.weak("");
             ui.weak(tr!("Kurve"));
             ui.weak(tr!("aktuell"));
             ui.weak("min");
@@ -1082,7 +1127,6 @@ impl App {
             ui.weak(tr!("Soll"));
             ui.end_row();
             for (i, s) in self.scope_series.iter_mut().enumerate() {
-                ui.checkbox(&mut s.visible, "");
                 ui.label(s.label());
                 let (cur, min, max) = if s.points.is_empty() {
                     (None, None, None)
@@ -1114,59 +1158,126 @@ impl App {
             self.scope_series.remove(i);
         }
 
-        if self.scope_gauges {
-            egui::ScrollArea::vertical().id_source("gauges").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for s in self.scope_series.iter_mut().filter(|s| s.visible) {
-                        draw_instrument(ui, s);
-                    }
-                });
+    }
+
+    fn ui_scope_kurven(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (i, serie) in self.scope_series.iter_mut().enumerate() {
+                let wert = serie.points.back().map(|p| format!("{:.1}", p[1])).unwrap_or_else(|| "—".into());
+                let warnung = serie.error.is_some() || serie.state().is_some_and(|stufe| stufe != Stufe::Gut);
+                let symbol = if warnung { "⚠ " } else { "" };
+                let label = format!("{symbol}{} · {wert}", serie.label());
+                let text = egui::RichText::new(label);
+                let text = if serie.visible { text.color(scope_farbe(i, ui.visuals().dark_mode)) } else { text.weak() };
+                let mut hinweis = tr!("Kurve ein- oder ausblenden");
+                if let Some(fehler) = &serie.error {
+                    hinweis.push('\n');
+                    hinweis.push_str(fehler);
+                }
+                if ui.selectable_label(serie.visible, text).on_hover_text(hinweis).clicked() {
+                    serie.visible = !serie.visible;
+                }
+            }
+        });
+    }
+
+    fn ui_scope_grafik(&self, ui: &mut egui::Ui) {
+        let t_ende = self.scope_series.iter().filter_map(|s| s.points.back().map(|p| p[0])).reduce(f64::max).unwrap_or(0.0);
+        let t_start = if self.scope_window > 0.0 { t_ende - self.scope_window } else { f64::NEG_INFINITY };
+        let normiert = self.scope_normalize;
+        let gruppen = scope_skalen(&self.scope_series, normiert, t_start);
+        if gruppen.is_empty() {
+            ui.weak(if self.scope_series.iter().any(|serie| serie.visible) {
+                tr!("Noch keine sichtbaren Messwerte. Starte die Messung oder lade eine Aufzeichnung.")
+            } else {
+                tr!("Wähle mindestens eine Kurve aus.")
             });
             return;
         }
 
-        // Grafik
-        let t_end = self.scope_series.iter().filter_map(|s| s.points.back().map(|p| p[0])).fold(0.0, f64::max);
-        let t_start = if self.scope_window > 0.0 { t_end - self.scope_window } else { f64::NEG_INFINITY };
-        let normalize = self.scope_normalize;
-        let ereignisse = self.scope_ereignisse.clone();
-        let mut y_oben = f64::NEG_INFINITY;
-        let lines: Vec<egui_plot::Line> = self
-            .scope_series
-            .iter()
-            .filter(|s| s.visible && !s.points.is_empty())
-            .map(|s| {
-                let (min, max) = s.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-                let span = if (max - min).abs() < 1e-9 { 1.0 } else { max - min };
-                let pts: Vec<[f64; 2]> = s
-                    .points
-                    .iter()
-                    .filter(|p| p[0] >= t_start)
-                    .map(|p| if normalize { [p[0], (p[1] - min) / span * 100.0] } else { *p })
-                    .collect();
-                y_oben = pts.iter().map(|p| p[1]).fold(y_oben, f64::max);
-                egui_plot::Line::new(egui_plot::PlotPoints::from(pts)).name(s.label()).width(2.0_f32)
-            })
-            .collect();
-        let y_oben = if y_oben.is_finite() { y_oben } else { 0.0 };
-        egui_plot::Plot::new("scope")
-            .legend(egui_plot::Legend::default())
-            .x_axis_label("t [s]")
-            .y_axis_label(if normalize { tr!("% des Bereichs") } else { tr!("Wert") })
-            .auto_bounds([true, true].into())
-            .show(ui, |pui| {
-                for l in lines {
-                    pui.line(l);
+        let hoehe = (ui.ctx().screen_rect().height() * 0.55).clamp(245.0, 490.0);
+        let panelhoehe = (hoehe / gruppen.len() as f32).max(155.0);
+        let ereignisse = ereignis_gruppen(&self.scope_ereignisse, t_start);
+        let erster_punkt = gruppen.iter().flat_map(|(_, kurven)| kurven.iter())
+            .filter_map(|&i| self.scope_series[i].points.iter().find(|p| p[0] >= t_start).map(|p| p[0]))
+            .reduce(f64::min);
+        let dunkel = ui.visuals().dark_mode;
+        for (nummer, (einheit, kurven)) in gruppen.iter().enumerate() {
+            let titel = if normiert {
+                tr!("% des Bereichs")
+            } else if einheit.is_empty() {
+                tr!("Ohne Einheit")
+            } else {
+                einheit.to_string()
+            };
+            let letzte = nummer + 1 == gruppen.len();
+            let mut plot = egui_plot::Plot::new(("scope", normiert, einheit))
+                .height(panelhoehe)
+                .y_axis_min_width(64.0)
+                .include_x(t_ende)
+                .link_axis("scope_zeit", true, false)
+                .link_cursor("scope_zeit", true, false)
+                .auto_bounds([true, true].into())
+                .show_axes([letzte, true])
+                .y_axis_label(titel);
+            if let Some(t) = erster_punkt {
+                plot = plot.include_x(t);
+            }
+            if letzte {
+                plot = plot.x_axis_label("t [s]");
+            }
+            plot.show(ui, |pui| {
+                let mut y_oben = f64::NEG_INFINITY;
+                for &i in kurven {
+                    let serie = &self.scope_series[i];
+                    let umrechnung = normiert.then(|| {
+                        let (min, max) = serie.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+                        let span = if (max - min).abs() < 1e-9 { 1.0 } else { max - min };
+                        (min, span)
+                    });
+                    let punkte = serie.points.iter().filter(|p| p[0] >= t_start).map(|p| {
+                        let y = umrechnung.map_or(p[1], |(min, span)| (p[1] - min) / span * 100.0);
+                        y_oben = y_oben.max(y);
+                        [p[0], y]
+                    }).collect::<Vec<_>>();
+                    pui.line(egui_plot::Line::new(egui_plot::PlotPoints::from(punkte))
+                        .name(serie.label()).color(scope_farbe(i, dunkel)).width(2.0_f32));
                 }
-                // Beschriftung am höchsten Wert (nicht an der Grafik-Oberkante: das
-                // vergrößerte bei automatischem Bereich die Achse mit jedem Bild)
                 let farbe = egui::Color32::from_rgb(170, 90, 200);
-                for (t, text) in ereignis_gruppen(&ereignisse, t_start) {
-                    pui.vline(egui_plot::VLine::new(t).color(farbe).width(1.5_f32));
-                    pui.text(egui_plot::Text::new(egui_plot::PlotPoint::new(t, y_oben), format!(" {text}")).color(farbe).anchor(egui::Align2::LEFT_BOTTOM));
+                for (t, text) in &ereignisse {
+                    pui.vline(egui_plot::VLine::new(*t).color(farbe).width(1.5_f32));
+                    if nummer == 0 && y_oben.is_finite() {
+                        pui.text(egui_plot::Text::new(egui_plot::PlotPoint::new(*t, y_oben), format!(" {text}"))
+                            .color(farbe).anchor(egui::Align2::LEFT_BOTTOM));
+                    }
                 }
             });
+        }
     }
+
+}
+
+
+fn scope_skalen(series: &[Series], normiert: bool, t_start: f64) -> Vec<(&str, Vec<usize>)> {
+    let mut gruppen: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (i, serie) in series.iter().enumerate() {
+        if !serie.visible || serie.points.back().is_none_or(|p| p[0] < t_start) {
+            continue;
+        }
+        let einheit = if normiert { "" } else { serie.unit.trim() };
+        if let Some((_, kurven)) = gruppen.iter_mut().find(|(u, _)| *u == einheit) {
+            kurven.push(i);
+        } else {
+            gruppen.push((einheit, vec![i]));
+        }
+    }
+    gruppen
+}
+
+fn scope_farbe(i: usize, dunkel: bool) -> egui::Color32 {
+    let hue = (i as f32 * 0.618_034).fract();
+    let helligkeit = if dunkel { 0.95 } else { 0.62 };
+    egui::ecolor::Hsva::new(hue, 0.68, helligkeit, 1.0).into()
 }
 
 /// Ereignisse zur selben Zeit (z. B. „A: Ruckeln“ und „B: Ruckeln“ nach dem Ausrichten)
@@ -1218,4 +1329,99 @@ pub(super) fn did_auswahl(db: &LabelDb, tx: u16) -> Vec<(u16, String)> {
         }
     }
     v.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_skalen_trennen_einheiten_und_beachten_das_zeitfenster() {
+        let mut kurven = vec![
+            Series::new("Drehzahl", "/min", ChanKind::File),
+            Series::new("Temperatur", "°C", ChanKind::File),
+            Series::new("Öltemperatur", " °C ", ChanKind::File),
+            Series::new("Spannung", "V", ChanKind::File),
+            Series::new("Geschwindigkeit", "km/h", ChanKind::File),
+            Series::new("Ohne Einheit", "", ChanKind::File),
+        ];
+        for kurve in &mut kurven {
+            kurve.push(10.0, 1.0);
+        }
+        kurven[3].visible = false;
+        kurven[4].points[0][0] = 4.0;
+        assert_eq!(scope_skalen(&kurven, false, 5.0), vec![("/min", vec![0]), ("°C", vec![1, 2]), ("", vec![5])]);
+        assert_eq!(scope_skalen(&kurven, true, 5.0), vec![("", vec![0, 1, 2, 5])]);
+    }
+
+    #[test]
+    fn scope_ansicht_rendert_mehrere_skalen_auch_im_schmalen_fenster() {
+        let _g = crate::hintergrund::tests::testumgebung();
+        let mut app = App::new();
+        app.scope_series = vec![
+            Series::new("Drehzahl", "/min", ChanKind::File),
+            Series::new("Kühlmitteltemperatur", "°C", ChanKind::File),
+            Series::new("Bordspannung", "V", ChanKind::File),
+        ];
+        for (i, serie) in app.scope_series.iter_mut().enumerate() {
+            serie.push(1.0, 12.0 + i as f64 * 24.0);
+            serie.push(2.0, 13.0 + i as f64 * 25.0);
+        }
+        let ctx = egui::Context::default();
+        for (groesse, hell) in [(egui::vec2(760.0, 600.0), false), (egui::vec2(1100.0, 720.0), true)] {
+            ctx.set_visuals(if hell { egui::Visuals::light() } else { egui::Visuals::dark() });
+            let eingabe = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, groesse)), ..Default::default() };
+            let ausgabe = ctx.run(eingabe, |ctx| {
+                egui::SidePanel::left("test_sidebar").resizable(false).exact_width(220.0).show(ctx, |_| {});
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let ansicht = egui::ScrollArea::both().show(ui, |ui| app.ui_scope(ui));
+                    assert!(ansicht.content_size.x <= ansicht.inner_rect.width() + 2.0, "Ansicht braucht bei {:.0} px einen horizontalen Scrollbalken", groesse.x);
+                });
+            });
+            assert!(!ausgabe.shapes.is_empty());
+            assert_eq!(scope_skalen(&app.scope_series, false, f64::NEG_INFINITY).len(), 3);
+            assert!(app.scope_series.iter().all(|serie| serie.points.len() == 2));
+        }
+    }
+
+    /// CSV laden (z. B. über „Aufzeichnungen → CSV laden…“): die Kurven aus
+    /// der Datei ersetzen die bisherige Auswahl und lassen sich danach bei
+    /// beiden Fenstergrößen auf mehreren Skalen darstellen.
+    #[test]
+    fn scope_csv_laden_ersetzt_kurven_und_rendert_auf_mehreren_skalen() {
+        let _g = crate::hintergrund::tests::testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-scope-csv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        let csv_pfad = wurzel.join("scope.csv");
+        std::fs::write(
+            &csv_pfad,
+            "Zeit [s];Drehzahl [1/min];Kühlmitteltemperatur [°C];Steuergerätespannung [V];Ereignis\n\
+             0,5;3406,75;74;14,11;\n\
+             1,0;3300,5;74;14,14;\n\
+             1,5;3204,75;75;14,16;\n",
+        )
+        .unwrap();
+
+        let mut app = App::new();
+        app.scope_series = vec![Series::new("Alt", "V", ChanKind::File)];
+        app.scope_csv_laden(&csv_pfad);
+
+        assert_eq!(app.scope_series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Drehzahl", "Kühlmitteltemperatur", "Steuergerätespannung"], "CSV-Kurven ersetzen die bisherige Auswahl");
+        assert!(app.scope_series.iter().all(|s| s.points.len() == 3));
+        assert_eq!(app.scope_file.as_deref(), Some(csv_pfad.display().to_string().as_str()));
+
+        let ctx = egui::Context::default();
+        for groesse in [egui::vec2(760.0, 600.0), egui::vec2(1100.0, 720.0)] {
+            let eingabe = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, groesse)), ..Default::default() };
+            let ausgabe = ctx.run(eingabe, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_scope(ui));
+            });
+            assert!(!ausgabe.shapes.is_empty());
+        }
+        assert_eq!(scope_skalen(&app.scope_series, false, f64::NEG_INFINITY).len(), 3, "drei eigene Skalen (1/min, °C, V)");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 }
