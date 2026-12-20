@@ -192,9 +192,10 @@ impl App {
         let teil_lesen = kanal.is_none() && !self.mw_teile.contains_key(&addr) && self.tp_teilenummer(addr).is_none();
         let be = self.backend();
         let live = self.tp_live;
-        // Gegen verspätete Ergebnisse (anderes/voriges Gerät inzwischen gewählt):
-        // siehe `tp_block_kontext`/`tp_block_kontext_aktuell` in geraet.rs.
-        let kontext = self.tp_block_kontext(addr);
+        // Gegen verspätete Ergebnisse (anderes/voriges Gerät oder Block
+        // inzwischen gewählt): siehe `tp_block_kontext`/
+        // `tp_block_kontext_aktuell` in geraet.rs.
+        let kontext = self.tp_block_kontext(addr, block);
         let arbeit = move || -> hintergrund::Ergebnis {
             let teil = if teil_lesen { kwp::teilenummer_lesen(&be, addr) } else { None };
             let r = kanal.map_or_else(|| kwp::open_session(&be, addr), Ok).and_then(|mut ch| {
@@ -234,8 +235,7 @@ impl App {
             Ok(()) if !self.tp_live => self.status = tr!("Messwertblock gelesen."),
             Ok(()) => {}
             Err(e) if self.tp_live => {
-                self.tp_live = false;
-                self.tp_channel = None;
+                self.tp_live_stoppen();
                 self.status = tr!("Live-Messung gestoppt: {e}", e = e);
             }
             Err(e) => self.status = tr!("Fehler: {e}", e = format!("{:#}", e)),
@@ -312,8 +312,7 @@ impl App {
 
     /// Blockscan für ein Steuergerät starten (alle Blöcke 1–255, nur lesen).
     pub(super) fn bs_start(&mut self, addr: u8) {
-        self.tp_live = false;
-        self.tp_channel = None;
+        self.tp_live_stoppen();
         let be = self.backend();
         let (tx, rx) = mpsc::channel();
         let Some(sperre) = self.bus_belegen(tr!("Messwertblöcke")) else { return };
@@ -375,8 +374,7 @@ impl App {
         if let Some(b) = oeffnen {
             self.tp_addr = format!("{addr:#04x}");
             self.tp_block = b.to_string();
-            self.tp_live = false;
-            self.tp_channel = None;
+            self.tp_live_stoppen();
             self.block_lesen();
         }
     }
@@ -865,8 +863,7 @@ impl App {
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         // eigenen Live-Kanal zum Steuergerät vorher freigeben
-        self.tp_live = false;
-        self.tp_channel = None;
+        self.tp_live_stoppen();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let be = self.backend();
@@ -1095,8 +1092,7 @@ impl App {
             Some(FavAkt::Oeffnen(a, b)) => {
                 self.tp_addr = format!("{a:#04x}");
                 self.tp_block = b.to_string();
-                self.tp_live = false;
-                self.tp_channel = None;
+                self.tp_live_stoppen();
                 self.block_lesen();
             }
             Some(FavAkt::Entfernen(a, b)) => {
@@ -1230,8 +1226,7 @@ impl App {
             ui.label(tr!("Block:"));
             ui.add(egui::TextEdit::singleline(&mut self.tp_block).desired_width(50.0));
             if ui.button(tr!("Lesen")).clicked() {
-                self.tp_live = false;
-                self.tp_channel = None;
+                self.tp_live_stoppen();
                 self.block_lesen();
             }
             let caption = if self.tp_live { tr!("⏸ Live stoppen") } else { tr!("▶ Live (2×/s)") };
@@ -1239,6 +1234,11 @@ impl App {
             ui.toggle_value(&mut self.tp_live, caption);
             if !was_live && self.tp_live {
                 self.tp_csv = None;
+            }
+            if was_live && !self.tp_live {
+                // „Live stoppen“ macht einen noch laufenden Auftrag sofort
+                // ungültig, auch ohne Fehler (siehe tp_block_kontext_aktuell).
+                self.tp_live_stoppen();
             }
             let mut rec = self.tp_csv.is_some();
             if ui.add_enabled(self.tp_live, egui::Checkbox::new(&mut rec, tr!("⏺ CSV aufzeichnen"))).changed() {
@@ -1390,6 +1390,7 @@ mod tests {
     use super::*;
     use crate::hintergrund::tests::testumgebung;
     use ecu_werkbank::db::{eigen::mit_db, paket::Datenpaket, QuellArt};
+    use ecu_werkbank::report::{ModuleReport, ScanReport};
 
     fn paket(quelle: &str, teil: &str, name: &str) -> Datenpaket {
         paket_datei(quelle, teil, name, "syn.lbl")
@@ -1567,9 +1568,10 @@ mod tests {
         app.set_active_vehicle(Some(v.key.clone()));
         app.verbindung_nr();
 
-        // Auftrag 1: Adresse A (0x20) gewählt, Lesevorgang gestartet (Kontext gemerkt)
+        // Auftrag 1: Adresse A (0x20), Block 1 gewählt, Lesevorgang gestartet (Kontext gemerkt)
         app.tp_addr = "0x20".into();
-        let kontext_a1 = app.tp_block_kontext(0x20);
+        app.tp_block = "1".into();
+        let kontext_a1 = app.tp_block_kontext(0x20, 1);
         assert!(app.tp_block_kontext_aktuell(&kontext_a1));
 
         // Wechsel zu B (0x09): Kontext von Auftrag 1 ist sofort veraltet
@@ -1578,7 +1580,7 @@ mod tests {
 
         // Zurück zu A, zweiter (neuerer) Lesevorgang
         app.tp_addr = "0x20".into();
-        let kontext_a2 = app.tp_block_kontext(0x20);
+        let kontext_a2 = app.tp_block_kontext(0x20, 1);
         assert!(app.tp_block_kontext_aktuell(&kontext_a2), "Auftrag 2 (A) ist aktuell");
         assert!(!app.tp_block_kontext_aktuell(&kontext_a1), "Auftrag 1 bleibt veraltet, auch wieder auf A");
 
@@ -1592,6 +1594,175 @@ mod tests {
         app.block_ergebnis(kontext_a1, 0x20, 1, Some("ALT-001".into()), Err(anyhow::anyhow!("kein Kanal in diesem Test")));
         assert_eq!(app.mw_teile.get(&0x20).map(String::as_str), Some("NEU-002"), "verspätete Teilenummer von Auftrag 1 darf Auftrag 2 nicht überschreiben");
         assert_eq!(app.tp_block_values, vorher, "verspätetes Ergebnis darf die Messwertanzeige nicht anrühren");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// A → B → A **ohne neuen Leseauftrag**: reine Adressgleichheit würde den
+    /// Kontext von A wieder als „aktuell“ ausweisen, obwohl der Auftrag von
+    /// vor dem Wechsel stammt. Ein Gerätewechsel muss den Zähler bumpen
+    /// (siehe `tp_block_invalidieren`, aufgerufen aus `modul_waehlen`), auch
+    /// wenn kein neuer Leseauftrag gestartet wird.
+    #[test]
+    fn block_ergebnis_a_b_a_ohne_neuen_auftrag_bleibt_veraltet() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-abaneu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-ABANEU", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        app.tp_addr = "0x01".into();
+        app.tp_block = "1".into();
+        let kontext_a = app.tp_block_kontext(0x01, 1);
+        assert!(app.tp_block_kontext_aktuell(&kontext_a));
+
+        // Gerätewechsel zu B und zurück zu A — wie ihn modul_waehlen bei
+        // jeder Auswahl auslöst —, aber OHNE einen zweiten Leseauftrag.
+        app.tp_block_invalidieren();
+        app.tp_addr = "0x09".into();
+        app.tp_block_invalidieren();
+        app.tp_addr = "0x01".into();
+        app.tp_block = "1".into();
+
+        assert!(!app.tp_block_kontext_aktuell(&kontext_a), "Auftrag für A bleibt veraltet, auch ohne neuen Leseauftrag");
+
+        app.block_ergebnis(kontext_a, 0x01, 1, Some("ALT".into()), Err(anyhow::anyhow!("kein Kanal in diesem Test")));
+        assert!(!app.mw_teile.contains_key(&0x01), "verspätetes Ergebnis ohne neuen Leseauftrag darf nichts übernehmen");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Blockwechsel an derselben Adresse: der Kontext des alten Blocks wird
+    /// sofort ungültig, auch ohne Adress-, Fahrzeug- oder Verbindungswechsel.
+    #[test]
+    fn block_ergebnis_blockwechsel_derselben_adresse_verwirft_veraltetes() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-BLOCK", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        app.tp_addr = "0x01".into();
+        app.tp_block = "1".into();
+        let kontext_b1 = app.tp_block_kontext(0x01, 1);
+        assert!(app.tp_block_kontext_aktuell(&kontext_b1));
+
+        // Blockwechsel an derselben Adresse: Kontext von Block 1 ist sofort veraltet
+        app.tp_block = "2".into();
+        assert!(!app.tp_block_kontext_aktuell(&kontext_b1), "Block-1-Auftrag veraltet, sobald Block 2 gewählt ist");
+
+        app.block_ergebnis(kontext_b1, 0x01, 1, None, Err(anyhow::anyhow!("kein Kanal in diesem Test")));
+        assert!(app.tp_block_values.is_empty(), "verspätetes Ergebnis für den alten Block darf nichts übernehmen");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Verspätete, **erfolgreiche** Antwort nach „Live stoppen": wird
+    /// verworfen, obwohl Adresse, Block, Fahrzeug und Verbindung unverändert
+    /// bleiben — Messwerte, Live-Kanal und CSV-Zeile dürfen dann nicht
+    /// übernommen werden. Zum Vergleich übernimmt ein noch aktueller Kontext
+    /// dieselbe Art Ergebnis vollständig.
+    #[test]
+    fn block_ergebnis_live_stoppen_verwirft_spaetere_erfolgreiche_antwort() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let mut app = App::new();
+        app.transport = "demo".into();
+        let v = ecu_werkbank::vehicle::create("T-LIVE", "", "Demo").unwrap();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        app.tp_addr = "0x01".into();
+        app.tp_block = "1".into();
+        app.tp_live = true;
+        let csv_pfad = wurzel.join("block.csv");
+        app.tp_csv = Some(CsvLog::create(&csv_pfad).unwrap());
+
+        // Erster, noch aktueller Auftrag: eine erfolgreiche Antwort wird
+        // vollständig übernommen (Messwerte, Live-Kanal, CSV-Zeile).
+        let kontext1 = app.tp_block_kontext(0x01, 1);
+        let mut ch1 = kwp::open_session(&app.backend(), 0x01).unwrap();
+        let werte1 = Kwp::new(&mut ch1).read_block(1).unwrap();
+        app.block_ergebnis(kontext1, 0x01, 1, None, Ok((ch1, werte1)));
+        assert!(!app.tp_block_values.is_empty(), "aktuelles Ergebnis wird übernommen");
+        assert!(app.tp_channel.is_some(), "Live-Kanal wird gesetzt");
+        assert_eq!(app.tp_csv.as_ref().unwrap().rows(), 1, "CSV-Zeile wird geschrieben");
+
+        // Zweiter Auftrag läuft noch, als „Live stoppen“ geklickt wird: macht
+        // ihn sofort ungültig (siehe tp_live_stoppen), auch wenn Adresse,
+        // Block, Fahrzeug und Verbindung unverändert bleiben.
+        let kontext2 = app.tp_block_kontext(0x01, 1);
+        let mut ch2 = kwp::open_session(&app.backend(), 0x01).unwrap();
+        let werte2 = Kwp::new(&mut ch2).read_block(1).unwrap();
+        app.tp_live_stoppen();
+        let werte_vorher = app.tp_block_values.clone();
+        app.block_ergebnis(kontext2, 0x01, 1, None, Ok((ch2, werte2)));
+        assert_eq!(app.tp_block_values, werte_vorher, "verspätete Antwort nach „Live stoppen“ darf die Messwerte nicht ändern");
+        assert!(app.tp_channel.is_none(), "verspätete Antwort nach „Live stoppen“ darf den Live-Kanal nicht wieder öffnen");
+        assert_eq!(app.tp_csv.as_ref().unwrap().rows(), 1, "verspätete Antwort darf keine weitere CSV-Zeile schreiben");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Wechsel zwischen zwei TP-2.0-Steuergeräten bei laufender CSV-
+    /// Aufzeichnung: die Aufzeichnung gehört zum vorigen Gerät und muss beim
+    /// Gerätewechsel enden (siehe `modul_waehlen`), sonst landen Messwerte
+    /// des neu gewählten Geräts in derselben Datei.
+    #[test]
+    fn csv_aufzeichnung_endet_bei_tp20_geraetewechsel() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-csv-wechsel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let v = ecu_werkbank::vehicle::create("T-CSV", "", "Demo").unwrap();
+        let m = |adr: u16| ModuleReport { protocol: "TP 2.0".into(), address: Some(adr), name: "SG".into(), can: String::new(), ident: vec![], vin: None, dtcs: Some(Vec::new()) };
+        let mut r = ScanReport { created: "20.12.2026 12:00".into(), timestamp: 1, modules: vec![m(0x01), m(0x03)], ..Default::default() };
+        r.vehicle = v.key.clone();
+        ecu_werkbank::history::save(&r).unwrap();
+
+        let mut app = App::new();
+        app.transport = "demo".into();
+        app.set_active_vehicle(Some(v.key.clone()));
+        app.verbindung_nr();
+
+        // Gerät A (0x01) wählen, CSV-Aufzeichnung starten, eine erfolgreiche
+        // Antwort übernehmen: eine Zeile in der Datei.
+        app.modul_waehlen(0);
+        assert_eq!(app.tp_addr, "0x01");
+        app.tp_block = "1".into();
+        app.tp_live = true;
+        let csv_pfad = wurzel.join("block.csv");
+        app.tp_csv = Some(CsvLog::create(&csv_pfad).unwrap());
+        let kontext_a = app.tp_block_kontext(0x01, 1);
+        let mut ch = kwp::open_session(&app.backend(), 0x01).unwrap();
+        let werte = Kwp::new(&mut ch).read_block(1).unwrap();
+        app.block_ergebnis(kontext_a, 0x01, 1, None, Ok((ch, werte)));
+        assert_eq!(app.tp_csv.as_ref().map(CsvLog::rows), Some(1), "Gerät A schreibt eine Zeile");
+
+        // Wechsel zu Gerät B (0x03): die Aufzeichnung muss enden.
+        app.modul_waehlen(1);
+        assert_eq!(app.tp_addr, "0x03");
+        assert!(app.tp_csv.is_none(), "CSV-Aufzeichnung muss beim Gerätewechsel enden");
+
+        // Ein Ergebnis für Gerät B darf nicht mehr in die Datei von Gerät A
+        // geschrieben werden.
+        app.block_uebernehmen(0x03, 1, vec![kwp::BlockValue { formula: 0x01, a: 1, b: 2, text: None }]).unwrap();
+        let inhalt = std::fs::read_to_string(&csv_pfad).unwrap();
+        assert_eq!(inhalt.lines().count(), 2, "Datei enthält weiterhin nur Kopfzeile + die eine Zeile von Gerät A");
 
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);

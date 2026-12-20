@@ -26,6 +26,10 @@ pub(super) struct GeraetKontext {
     vehicle: Option<String>,
     verbindung: String,
     identitaet: (String, Option<u16>, String),
+    /// Nur für TP-2.0-Messwertblock-Aufträge: der gelesene Block. Bei der
+    /// listenbasierten Geräteauswahl (Fehler/Identifikation/Anpassung/UDS-
+    /// Messwerte) ungenutzt (`None`).
+    block: Option<u8>,
 }
 
 impl App {
@@ -43,6 +47,7 @@ impl App {
             vehicle: self.active_vehicle.clone(),
             verbindung: self.backend().describe(),
             identitaet: (m.protocol.clone(), m.address, m.can.clone()),
+            block: None,
         }
     }
 
@@ -54,18 +59,19 @@ impl App {
     }
 
     /// Wie `geraet_kontext`, aber für TP-2.0-Messwertblock-Aufträge (Einzel-
-    /// und Livebetrieb): die Identität ist die gewählte Adresse selbst,
-    /// unabhängig davon, ob sie aus der Steuergeräteliste oder von Hand (TP-
-    /// 2.0-Seite, Live-Messung) stammt. Eigener Auftragszähler, damit ein
-    /// fremder Lesevorgang anderswo (z. B. Fehler eines UDS-Geräts) diesen
-    /// hier nicht veraltet.
-    pub(super) fn tp_block_kontext(&mut self, addr: u8) -> GeraetKontext {
+    /// und Livebetrieb): die Identität ist Adresse und Block, unabhängig
+    /// davon, ob sie aus der Steuergeräteliste oder von Hand (TP-2.0-Seite,
+    /// Live-Messung) stammen. Eigener Auftragszähler, damit ein fremder
+    /// Lesevorgang anderswo (z. B. Fehler eines UDS-Geräts) diesen hier
+    /// nicht veraltet.
+    pub(super) fn tp_block_kontext(&mut self, addr: u8, block: u8) -> GeraetKontext {
         self.tp_block_job_id += 1;
         GeraetKontext {
             job_id: self.tp_block_job_id,
             vehicle: self.active_vehicle.clone(),
             verbindung: self.backend().describe(),
             identitaet: ("TP 2.0".to_string(), Some(u16::from(addr)), String::new()),
+            block: Some(block),
         }
     }
 
@@ -74,6 +80,23 @@ impl App {
             && self.active_vehicle == k.vehicle
             && self.backend().describe() == k.verbindung
             && self.tp_address().ok().map(u16::from) == k.identitaet.1
+            && self.tp_block.trim().parse::<u8>().ok() == k.block
+    }
+
+    /// Einen laufenden TP-2.0-Messwertblock-Auftrag sofort ungültig machen
+    /// (Gerät oder Block gewechselt): nur den Zähler bumpen — ein
+    /// verspätetes Ergebnis wird dann über `tp_block_kontext_aktuell`
+    /// verworfen, auch ohne dass inzwischen ein neuer Auftrag lief.
+    pub(super) fn tp_block_invalidieren(&mut self) {
+        self.tp_block_job_id += 1;
+    }
+
+    /// Live-Messung sofort stoppen: Takt anhalten, offenen Kanal schließen,
+    /// laufenden Auftrag ungültig machen (siehe `tp_block_invalidieren`).
+    pub(super) fn tp_live_stoppen(&mut self) {
+        self.tp_live = false;
+        self.tp_channel = None;
+        self.tp_block_invalidieren();
     }
 
     /// Ein Steuergerät aus dem letzten Scan wählen: Auswahl setzen, alte
@@ -93,6 +116,14 @@ impl App {
         self.tp_block_raw.clear();
         self.an_result.clear();
         self.mw_uds_werte.clear();
+        // Jeder Gerätewechsel macht einen laufenden TP-2.0-Messwertblock-
+        // Auftrag sofort ungültig — auch ohne dass inzwischen ein neuer
+        // Auftrag lief (siehe tp_block_kontext_aktuell).
+        self.tp_block_invalidieren();
+        // Eine laufende CSV-Aufzeichnung gehört zum bisherigen Gerät: beim
+        // Gerätewechsel beenden, sonst landen Messwerte des neu gewählten
+        // TP-2.0-Geräts in derselben Datei.
+        self.tp_csv = None;
         let m = self.active_vehicle.as_deref().and_then(ecu_werkbank::history::letzter).and_then(|(_, last)| last.modules.get(i).cloned());
         if let Some(m) = m {
             self.modul_kontext_setzen(&m);
@@ -105,11 +136,16 @@ impl App {
                 self.tp_addr = format!("{a:#04x}");
                 self.code_geraet_waehlen(Some(a), 0, 0, &m.name);
             }
-        } else if let Some((tx, rx)) = ecu_werkbank::profil::parse_can(&m.can) {
-            self.code_geraet_waehlen(None, tx, rx, &m.name);
-            self.ident_tx = format!("{tx:#05x}");
-            self.svc_tx = format!("{tx:#05x}");
-            self.svc_rx = format!("{rx:#05x}");
+        } else {
+            // UDS-Gerät gewählt: ein TP-2.0-Livestream der alten Adresse
+            // darf nicht im Hintergrund weiterlaufen.
+            self.tp_live_stoppen();
+            if let Some((tx, rx)) = ecu_werkbank::profil::parse_can(&m.can) {
+                self.code_geraet_waehlen(None, tx, rx, &m.name);
+                self.ident_tx = format!("{tx:#05x}");
+                self.svc_tx = format!("{tx:#05x}");
+                self.svc_rx = format!("{rx:#05x}");
+            }
         }
     }
 
