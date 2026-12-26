@@ -14,6 +14,7 @@
 
 use super::anzeigenamen::{Anzeigenamen, Eintrag, Geraeteadresse, Rohstand};
 use super::asam_katalog::{zusatztext, AsamErgebnis, AsamZuordnungsErgebnis};
+use super::web_beleg::{web_zusatztext, WebZuordnungsErgebnis};
 use super::Db;
 use crate::report::{ModuleReport, ScanReport};
 use anyhow::Result;
@@ -105,6 +106,10 @@ pub struct GeraetAbdeckung {
     /// Textkatalog-Zuordnung je `AsamZuordnung` des Geräts (leer, wenn keine
     /// vorhanden oder die Adresse nicht eindeutig ist)
     pub asam_katalog: Vec<AsamZuordnungsErgebnis>,
+    /// Web-Diagnosenachweise je `AsamZuordnung` des Geräts (leer, wenn keine
+    /// vorhanden oder die Adresse nicht eindeutig ist) — rein informativ, siehe
+    /// `web_beleg.rs`: ändert nie `stand` oder bestätigte Namen.
+    pub web_belege: Vec<WebZuordnungsErgebnis>,
 }
 
 impl GeraetAbdeckung {
@@ -236,6 +241,7 @@ impl Db {
                 adresse_abgeleitet: None,
                 rohlabel: None,
                 asam_katalog: Vec::new(),
+                web_belege: Vec::new(),
             };
             if teil.is_empty() {
                 g.hinweise.push(crate::tr!("Keine Teilenummer im Scan — Namen lassen sich keinem Gerät sicher zuordnen."));
@@ -324,6 +330,16 @@ impl Db {
                                 g.hinweise.push(t);
                             }
                             g.asam_katalog.push(erg);
+                            // Web-Diagnosenachweise sind rein informativ (siehe
+                            // `web_beleg.rs`) — anders als oben beim ASAM-Katalog
+                            // setzt ein mehrdeutiger Treffer hier `mehrdeutig`
+                            // nicht: er senkt nie den Datenstand und hat nie
+                            // Vorrang vor bestätigten Namen.
+                            let web_erg = self.web_zuordnung(&teil, adr, z)?;
+                            if let Some(t) = web_zusatztext(&web_erg) {
+                                g.hinweise.push(t);
+                            }
+                            g.web_belege.push(web_erg);
                         }
                     }
                 }
@@ -408,6 +424,45 @@ mod tests {
         assert_eq!(db.asam_katalog_zuordnung("9Z9906021A", 0x01, &z).unwrap(), g.asam_katalog[0]);
         assert!(g.hinweise.iter().any(|h| h.contains("mehrdeutig")), "{:?}", g.hinweise);
         assert_eq!(g.stand, Stand::Mehrdeutig, "{:?}", g);
+    }
+
+    /// Auftrag „Webnachweise in ECUWerkbank nutzen“, Punkt 1: ein Gerät mit
+    /// einem eindeutigen Web-Diagnosenachweis erscheint in
+    /// `GeraetAbdeckung.web_belege` und als Hinweis — aber ohne den Datenstand
+    /// (`Stand`) zu verschlechtern, da Web-Belege rein informativ sind und nie
+    /// Vorrang vor bestätigten Namen haben (siehe Modul-Doku `web_beleg.rs`).
+    #[test]
+    fn datenabdeckung_zeigt_web_beleg_zuordnung_ohne_stand_zu_senken() {
+        let db = Db::im_speicher().unwrap();
+        let paket = crate::db::paket::Datenpaket::aus_text(
+            "[quelle]\nname = \"Syn-Paket\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 0x01\nname = \"Motor\"\nteilenummer = \"9Z9906021A\"\n[hersteller.steuergeraet.diagnosereferenz]\nasam = [{ name = \"DEMO_Motor\", version = \"30.0.0\", rod = \"DEMO_Motor.rod\" }]\n",
+            false,
+        )
+        .unwrap();
+        db.paket_importieren(&paket, crate::db::QuellArt::User).unwrap();
+        let source_id = db.quelle_anlegen(crate::db::QuellArt::Community, "Webquelle", "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO web_beleg_eintrag (source_id, tabelle, zeile, kategorie, adresse, part_number, asam_kennung, asam_version, rod, belegart, vag_fehlernummer, dtc, felder_json)
+                 VALUES (?1, 'test.tsv', 1, 'Öffentliche Scans', '01', '9Z9906021A', 'DEMO_Motor', '30.0.0', 'DEMO_Motor.rod', 'Steuergerätezuordnung', '', '', '[]')",
+                rusqlite::params![source_id],
+            )
+            .unwrap();
+
+        let scan = ScanReport { created: "2026-12-26 10:00".into(), modules: vec![modul("UDS", Some(0x01), "Motor", &["9Z9906021A  0001"])], ..Default::default() };
+        let a = db.datenabdeckung(&scan).unwrap();
+        let g = &a.geraete[0];
+        assert_eq!(g.web_belege.len(), 1, "{:?}", g.web_belege);
+        match &g.web_belege[0].ergebnis {
+            super::super::web_beleg::WebErgebnis::Eindeutig(v) => assert_eq!(v.rod, "DEMO_Motor.rod"),
+            other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+        let z = crate::db::diagnosedaten::AsamZuordnung { name: "DEMO_Motor".into(), version: "30.0.0".into(), rod: "DEMO_Motor.rod".into() };
+        assert_eq!(db.web_zuordnung("9Z9906021A", 0x01, &z).unwrap(), g.web_belege[0]);
+        assert!(g.hinweise.iter().any(|h| h.contains("Diagnosenachweise")), "{:?}", g.hinweise);
+        // Kein Name/Kanal/Codierung in diesem Paket bekannt — der Datenstand bleibt
+        // „Keine“ (nicht „Mehrdeutig“ o. Ä.): ein Web-Beleg allein hebt ihn nie an.
+        assert_eq!(g.stand, Stand::Keine, "{:?}", g);
     }
 
     /// Review-Fund (Finding 4): bei `Eindeutig` erscheint bisher NICHTS in
