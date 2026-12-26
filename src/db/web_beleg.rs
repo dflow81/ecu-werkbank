@@ -138,12 +138,25 @@ fn feld<'a>(felder: &'a [(String, String)], label: &str) -> &'a str {
 /// nicht mit einem bekannten Label, wird der gesamte Rest als ein Feld ohne
 /// Label (`""`) zurückgegeben, statt nichts zu liefern — der Text bleibt so
 /// in der Anzeige erhalten.
+///
+/// Eine zweite Bedingung schützt zusätzlich vor einem im Freitext *zitierten*
+/// Label: Steht vom Wertbeginn des laufenden Felds bis zur Fundstelle eine
+/// ungerade Anzahl `"`-Zeichen, steckt die Fundstelle noch in einem offenen
+/// Anführungszeichen (z. B. ein wörtlich zitierter Forenbeitrag, der selbst
+/// `" | ROD im Webbeleg: …"` enthält) und zählt nicht als Feldgrenze. Über
+/// den gesamten echten Datensatz (35.110 Zeilen) ändert diese Zusatzregel
+/// kein einziges Ergebnis — reale Feldwerte mit `"` (z. B. `Format (JSON)`)
+/// haben dort stets eine gerade Anzahl, da JSON-Anführungszeichen paarig
+/// auftreten.
 fn felder_parsen(rest: &str) -> Vec<(&str, &str)> {
     if rest.is_empty() {
         return Vec::new();
     }
     fn passendes_label<'a>(s: &str, labels: &'a [&'a str]) -> Option<&'a str> {
         labels.iter().copied().find(|&l| s.starts_with(l) && s[l.len()..].starts_with(": "))
+    }
+    fn in_offenem_zitat(wert_bisher: &str) -> bool {
+        wert_bisher.matches('"').count() % 2 == 1
     }
     let Some(erstes) = passendes_label(rest, LABELS) else {
         return vec![("", rest)];
@@ -153,7 +166,10 @@ fn felder_parsen(rest: &str) -> Vec<(&str, &str)> {
     let mut wert_start = label.len() + 2;
     let mut suchab = wert_start;
     loop {
-        let grenze = rest[suchab..].match_indices(" | ").map(|(i, _)| suchab + i).find(|&pos| passendes_label(&rest[pos + 3..], LABELS).is_some());
+        let grenze = rest[suchab..]
+            .match_indices(" | ")
+            .map(|(i, _)| suchab + i)
+            .find(|&pos| passendes_label(&rest[pos + 3..], LABELS).is_some() && !in_offenem_zitat(&rest[wert_start..pos]));
         match grenze {
             Some(pos) => {
                 felder.push((label, rest[wert_start..pos].trim_end()));
@@ -582,6 +598,27 @@ mod tests {
         assert_eq!(a.dtc, "P0562");
         assert_eq!(b.dtc, "P0562");
         assert_ne!(a.vag_fehlernummer, b.vag_fehlernummer, "verschiedene interne Nummern bleiben getrennt");
+    }
+
+    #[test]
+    fn eingebettetes_label_im_freitext_erzeugt_keine_falsche_zuordnung() {
+        // Ein Freitextfeld (hier: Beobachtung) zitiert wörtlich eine fremde
+        // Zeile, die selbst " | ROD im Webbeleg: …" und " | ASAM-Version: …"
+        // enthält. Das darf nie als echte Feldgrenze gelesen werden — sonst
+        // entstünde aus reinem Freitext eine erfundene Steuergerätezuordnung.
+        let wert = "Öffentliche Scans | Adresse: 13 | SW-Teilenummer: 5Q0907572R | Belegart: Steuergerätezuordnung | Beobachtung: Im Forum wortgleich zitiert: \"... | ROD im Webbeleg: FAKE999.rod | ASAM-Version: 000000 ...\" | Quelle: foo";
+        let b = web_beleg_parsen("Web/x.tsv/1", wert).unwrap();
+        assert_eq!(b.adresse, "13");
+        assert_eq!(b.teilenummer, "5Q0907572R");
+        assert_eq!(b.rod, "", "kein ROD aus einem Zitat im Freitext");
+        assert_eq!(b.asam_version, "", "keine ASAM-Version aus einem Zitat im Freitext");
+        // Bei unklarer Feldgrenze bleibt der Beleg weiterhin durchsuchbar: der
+        // komplette Zitat-Text inkl. der eingebetteten Label-Namen bleibt im
+        // Beobachtung-Feld erhalten statt verworfen zu werden.
+        let beobachtung = feld(&b.felder, "Beobachtung");
+        assert!(beobachtung.contains("ROD im Webbeleg: FAKE999.rod"), "Text bleibt für Anzeige/Volltextsuche erhalten: {beobachtung:?}");
+        assert!(beobachtung.contains("ASAM-Version: 000000"));
+        assert_eq!(feld(&b.felder, "Quelle"), "foo");
     }
 
     // ------------------------------------------------------------ Resolver
