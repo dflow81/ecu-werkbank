@@ -172,6 +172,7 @@ impl App {
             svz_gelesen_fuer: None,
             ft_inline: None,
             dtc_arten: HashMap::new(),
+            dtc_codes: HashMap::new(),
             dtc_katalog: HashMap::new(),
             dpf_did: Default::default(),
             dpf_fak: [1.0; 4],
@@ -567,6 +568,7 @@ impl App {
                 if !d.hersteller {
                     self.dtc_arten.insert(zeile.clone(), d.fehlerart());
                 }
+                self.dtc_codes.insert(zeile.clone(), code);
                 zeile
             })
             .collect()
@@ -1028,5 +1030,31 @@ impl App {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecu_werkbank::uds::Dtc;
+
+    /// `web_beleg::fehler_treffer` (siehe geraet.rs) verlässt sich auf den
+    /// exakten Code aus `self.dtc_codes` statt auf eine Rückgewinnung aus dem
+    /// Anzeigetext — wichtig, weil interne VAG-Nummern (Herstellercodes)
+    /// beliebig viele Ziffern haben können, nicht nur fünf wie `code_in`
+    /// (gedacht für die Code-Suche) sie erkennt.
+    #[test]
+    fn uds_dtc_zeilen_merkt_sich_exakten_code_fuer_webbeleg_abgleich() {
+        let mut app = App::new();
+        let dtcs = vec![
+            Dtc { raw: 0x056200, status: 0x08, hersteller: false }, // genormt: P0562 00
+            Dtc { raw: 172_400, status: 0x08, hersteller: true },   // Herstellercode, 6-stellige interne Nummer
+        ];
+        let lines = app.uds_dtc_zeilen(&dtcs);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(dtcs[0].code(), "P0562");
+        assert_eq!(app.dtc_codes.get(&lines[0]).map(String::as_str), Some("P0562"));
+        assert_eq!(dtcs[1].code(), "172400");
+        assert_eq!(app.dtc_codes.get(&lines[1]).map(String::as_str), Some("172400"), "sechsstellige interne Nummer bleibt vollständig erhalten");
     }
 }

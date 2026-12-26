@@ -593,6 +593,11 @@ struct App {
     ft_inline: Option<(String, String)>,
     /// UDS-Fehlerart (3. Byte) je angezeigter Fehlerzeile — für die passende Fehlerkombination
     dtc_arten: HashMap<String, u8>,
+    /// Exakter Code je angezeigter UDS-Fehlerzeile (wie `uds::Dtc::code()` ihn liefert —
+    /// bei Herstellercodes die volle interne VAG-Nummer, sonst der SAE-Code) — Grundlage für
+    /// `web_beleg::fehler_treffer`, da der Anzeigetext allein (z. B. bei mehrstelligen
+    /// VAG-Nummern) keine zuverlässige Rückgewinnung erlaubt.
+    dtc_codes: HashMap<String, String>,
     /// Katalog-Zusätze (Alternativtexte, Kombinationen) je (Codes, UDS-Fehlerart)
     dtc_katalog: HashMap<(Vec<String>, Option<u8>), Vec<String>>,
     dpf_did: [String; 4],
