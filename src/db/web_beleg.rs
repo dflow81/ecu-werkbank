@@ -415,6 +415,56 @@ pub fn web_zusatztext(e: &WebZuordnungsErgebnis) -> Option<String> {
     }
 }
 
+/// Belegarten, die inhaltlich zu einem Fehlercode gehören (siehe
+/// [`fehler_treffer`]) — u. a. `Freeze Frame` (nur über `vag_fehlernummer`
+/// auffindbar, hat kein eigenes `dtc`-Feld in den Quelltabellen).
+pub const FEHLER_BELEGARTEN: &[&str] = &["Fehlerbeobachtung", "Fehlerbeobachtung Vergleichsstand", "Fehlerumgebungsdaten", "Freeze Frame"];
+
+/// Ergebnis der Fehler-Zuordnung eines angezeigten Fehlercodes (siehe
+/// [`fehler_treffer`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FehlerTreffer<'a> {
+    Keine,
+    /// Internes VAG-Nummer passt exakt, oder es gibt ohnehin nur einen
+    /// Kandidaten — sicher diesem Fehler zugeordnet.
+    Sicher(Vec<&'a WebBeleg>),
+    /// Nur der SAE-/DTC-Code passt, die interne VAG-Nummer ist nicht bekannt
+    /// (Standard-UDS liefert sie nicht) und es gibt mehrere Belege mit
+    /// unterschiedlicher interner Nummer zu diesem Code — keiner davon darf
+    /// stillschweigend als DER passende gelten.
+    Moeglich(Vec<&'a WebBeleg>),
+}
+
+/// Ordnet einen angezeigten Fehlercode (`code`: der exakte Code-String wie
+/// ihn `uds::Dtc::code()` liefert — bei Herstellercodes die volle Dezimalzahl,
+/// sonst der SAE-Code, z. B. „P0562“) den Web-Diagnosenachweisen einer bereits
+/// bekannten Variante zu. Ist die interne VAG-Nummer bekannt (sie steckt im
+/// `code`, wenn er rein numerisch ist) und passt exakt, entscheidet das direkt
+/// — auch für `Freeze Frame`, die kein `dtc`-Feld haben und sonst nie
+/// zuordenbar wären. Sonst zählt nur eine Übereinstimmung beim `dtc`-Feld
+/// (SAE-Code); gibt es dabei mehrere Belege mit unterschiedlicher interner
+/// Nummer, bleibt die Zuordnung unsicher (`Moeglich`) statt eine davon zu raten.
+pub fn fehler_treffer<'a>(belege: &'a [WebBeleg], code: &str) -> FehlerTreffer<'a> {
+    if code.is_empty() {
+        return FehlerTreffer::Keine;
+    }
+    let relevant = |b: &&WebBeleg| FEHLER_BELEGARTEN.contains(&b.belegart.as_str());
+    let exakt: Vec<&WebBeleg> = belege.iter().filter(relevant).filter(|b| !b.vag_fehlernummer.is_empty() && b.vag_fehlernummer == code).collect();
+    if !exakt.is_empty() {
+        return FehlerTreffer::Sicher(exakt);
+    }
+    let nach_dtc: Vec<&WebBeleg> = belege.iter().filter(relevant).filter(|b| !b.dtc.is_empty() && b.dtc == code).collect();
+    if nach_dtc.is_empty() {
+        return FehlerTreffer::Keine;
+    }
+    let verschiedene_nummern = nach_dtc.iter().map(|b| b.vag_fehlernummer.as_str()).filter(|v| !v.is_empty()).collect::<std::collections::BTreeSet<_>>().len();
+    if verschiedene_nummern > 1 {
+        FehlerTreffer::Moeglich(nach_dtc)
+    } else {
+        FehlerTreffer::Sicher(nach_dtc)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +477,28 @@ mod tests {
         let antwortquellen = b.felder.iter().find(|(l, _)| l == "Antwortquellen").unwrap();
         assert_eq!(antwortquellen.1, "https://a/1 | https://a/2");
         assert_eq!(feld(&b.felder, "Lizenz"), "CC BY-SA 4.0");
+    }
+
+    #[test]
+    fn echte_obdb_zeile_mit_zwei_quellen_bleibt_vollstaendig_erhalten() {
+        // Reale Zeile aus logs/uds-ev-ergaenzung.zip, Nachweise/obdb-uds-antwortbelege.tsv,
+        // Zeile 647 (TOML-Schlüssel Web/obdb-uds-antwortbelege.tsv/000646) — unverändert
+        // aus logs/uds-ev-webnachweise-ecuwerkbank.toml übernommen.
+        let wert = "OBDb-Antwortbeispiele | Modell: Audi-A4 | Modelljahr: 2009 | CAN-TX: 0x7E1 | CAN-RX: 0x7E9 | DID: 0x0302 | Signal-ID: A4_DRIVE_TIME | Bezeichnung: Total drive time | Einheit: hours | Format (JSON): {\"div\":4,\"len\":16,\"max\":16383,\"unit\":\"hours\"} | Positive Antwortbeispiele: 1 | Antwortdatenlängen: 2 | Erster Sollwert aus Testdatei: 2939.75 | Antwortquelle: https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/tests/test_cases/2009/commands/7E1.7E9.220302.yaml | Definitionsquellen: https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/signalsets/v3/2017-2017.json | https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/signalsets/v3/default.json | Lizenz: CC BY-SA 4.0";
+        let b = web_beleg_parsen("Web/obdb-uds-antwortbelege.tsv/000646", wert).unwrap();
+        assert_eq!(b.kategorie, "OBDb-Antwortbeispiele");
+        assert_eq!(
+            feld(&b.felder, "Definitionsquellen"),
+            "https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/signalsets/v3/2017-2017.json | https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/signalsets/v3/default.json",
+            "beide Quell-URLs bleiben in einem Feld, keine falsche Aufsplittung an den inneren \" | \""
+        );
+        assert_eq!(feld(&b.felder, "Antwortquelle"), "https://github.com/OBDb/Audi-A4/blob/b6d92921944feb8ed28b1cee67c38d158d48dae2/tests/test_cases/2009/commands/7E1.7E9.220302.yaml");
+        assert_eq!(feld(&b.felder, "Lizenz"), "CC BY-SA 4.0");
+        // keine SW-Teilenummer/ROD in dieser Tabelle — bleibt daher nur über
+        // die Katalogsuche auffindbar, nie im gerätebezogenen Resolver (siehe
+        // web_varianten: nur Zeilen mit rod <> '' zählen als Variante).
+        assert_eq!(b.rod, "");
+        assert_eq!(b.teilenummer, "");
     }
 
     #[test]
@@ -677,5 +749,94 @@ mod tests {
         assert_eq!(belege.len(), 3);
         let fehlerbeobachtungen: Vec<&str> = belege.iter().filter(|b| b.belegart == "Fehlerbeobachtung").map(|b| b.vag_fehlernummer.as_str()).collect();
         assert_eq!(fehlerbeobachtungen, vec!["172400", "172416"], "mehrere interne Nummern bleiben einzeln sichtbar");
+    }
+
+    // ------------------------------------------------------- fehler_treffer
+
+    fn beobachtung(vag: &str, dtc: &str) -> WebBeleg {
+        WebBeleg {
+            tabelle: "test.tsv".into(),
+            zeile: 1,
+            kategorie: "Öffentliche Scans".into(),
+            adresse: String::new(),
+            teilenummer: "3Q0909059AF".into(),
+            asam_kennung: "EV_BrakeBoostG2BoschVW48X".into(),
+            asam_version: "015024".into(),
+            rod: "EV_BrakeBoostG2BoschVW48X_015.rod".into(),
+            belegart: "Fehlerbeobachtung".into(),
+            vag_fehlernummer: vag.into(),
+            dtc: dtc.into(),
+            felder: Vec::new(),
+        }
+    }
+
+    fn freeze_frame(vag: &str) -> WebBeleg {
+        WebBeleg { belegart: "Freeze Frame".into(), dtc: String::new(), ..beobachtung(vag, "") }
+    }
+
+    #[test]
+    fn echtes_beispiel_bekannte_interne_nummer_entscheidet_direkt() {
+        // Realer Fall: 24 verschiedene VAG-Fehlernummern zu P0562 00 (siehe
+        // echtes_beispiel_fehlerbeobachtung_mit_mehreren_internen_nummern).
+        // Meldet das Steuergerät eine davon als VAG-Hersteller-Code (so wie
+        // `uds::Dtc::code()` sie liefert, ohne Umweg über den Anzeigetext),
+        // entscheidet die exakt passende Nummer — auch bei vielen Kandidaten.
+        let belege: Vec<WebBeleg> = (1..=24).map(|i| beobachtung(&format!("1724{i:02}"), "P0562")).collect();
+        match fehler_treffer(&belege, "172405") {
+            FehlerTreffer::Sicher(v) => {
+                assert_eq!(v.len(), 1);
+                assert_eq!(v[0].vag_fehlernummer, "172405");
+            }
+            other => panic!("erwartet Sicher, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unbekannte_interne_nummer_bei_mehreren_treffern_bleibt_moeglich() {
+        // Standard-UDS liefert bei genormten Codes keine interne VAG-Nummer —
+        // `code` ist dann nur der SAE-Code "P0562". Mehrere Belege mit
+        // unterschiedlicher interner Nummer zum selben Code dürfen dann nicht
+        // zu einem geraten "dem" Treffer werden.
+        let belege = vec![beobachtung("172400", "P0562"), beobachtung("172416", "P0562")];
+        match fehler_treffer(&belege, "P0562") {
+            FehlerTreffer::Moeglich(v) => assert_eq!(v.len(), 2),
+            other => panic!("erwartet Moeglich, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn einziger_treffer_ohne_interne_nummer_bleibt_sicher() {
+        let belege = vec![beobachtung("", "P0562")];
+        match fehler_treffer(&belege, "P0562") {
+            FehlerTreffer::Sicher(v) => assert_eq!(v.len(), 1),
+            other => panic!("erwartet Sicher (einziger Kandidat), war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn freeze_frame_haengt_nur_bei_exakter_interner_nummer() {
+        let belege = vec![beobachtung("172400", "P0562"), beobachtung("172416", "P0562"), freeze_frame("172400"), freeze_frame("172416")];
+        // Nur der SAE-Code bekannt (keine interne Nummer) → Freeze Frames
+        // haben kein `dtc`-Feld und werden daher NIE spekulativ angehängt.
+        match fehler_treffer(&belege, "P0562") {
+            FehlerTreffer::Moeglich(v) => assert!(v.iter().all(|b| b.belegart == "Fehlerbeobachtung"), "kein Freeze Frame ohne bekannte interne Nummer"),
+            other => panic!("erwartet Moeglich, war {other:?}"),
+        }
+        // Interne Nummer bekannt und passt → genau das zugehörige Freeze Frame, sonst nichts.
+        match fehler_treffer(&belege, "172400") {
+            FehlerTreffer::Sicher(v) => {
+                assert_eq!(v.len(), 2, "Fehlerbeobachtung + Freeze Frame zur selben Nummer");
+                assert!(v.iter().any(|b| b.belegart == "Freeze Frame"));
+                assert!(v.iter().all(|b| b.vag_fehlernummer == "172400"));
+            }
+            other => panic!("erwartet Sicher, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kein_treffer_ohne_passenden_code() {
+        let belege = vec![beobachtung("172400", "P0562")];
+        assert_eq!(fehler_treffer(&belege, "P0300"), FehlerTreffer::Keine);
+        assert_eq!(fehler_treffer(&belege, ""), FehlerTreffer::Keine);
     }
 }
