@@ -4,6 +4,9 @@
 
 use super::*;
 use super::scope::did_auswahl;
+use ecu_werkbank::db::diagnosedaten::AsamZuordnung;
+use ecu_werkbank::db::eigen::mit_db;
+use ecu_werkbank::db::web_beleg::{self, WebErgebnis, WebVariante};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModulReiter {
@@ -264,10 +267,24 @@ impl App {
             ui.label(&self.fz_info);
         }
         let model = self.vehicle_model();
+        // Nur bei bereits eindeutiger Variante (siehe web_belege_fuer_modul) —
+        // bei Mehrdeutigkeit zeigt erst die Identifikation-Ansicht die Auswahl;
+        // bis dahin keine möglicherweise falsch zugeordnete Beobachtung zeigen.
+        let web_belege = self.web_belege_fuer_modul(m);
         for line in self.fz_lines.clone() {
-            if code_in(&line).is_some() {
-                let notes = code_in(&line).map(|c| self.repairs_for(&c)).unwrap_or_default();
+            if let Some(code) = code_in(&line) {
+                let notes = self.repairs_for(&code);
                 self.dtc_row(ui, &line, &model, &notes);
+                let treffer: Vec<&web_beleg::WebBeleg> = web_belege.iter().filter(|b| b.belegart == "Fehlerbeobachtung" && (b.dtc == code || b.vag_fehlernummer == code)).collect();
+                if !treffer.is_empty() {
+                    ui.indent(("web_fehler", &line), |ui| {
+                        for b in treffer {
+                            egui::CollapsingHeader::new(tr!("🌐 Webbeleg")).id_source(("web_fehler_beleg", &line, b.tabelle.clone(), b.zeile)).show(ui, |ui| {
+                                self.ui_web_beleg_felder(ui, b);
+                            });
+                        }
+                    });
+                }
             } else {
                 ui.monospace(line);
             }
@@ -288,6 +305,134 @@ impl App {
         } else {
             self.ui_ident(ui);
         }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+        self.ui_diagnosenachweise(ui, m);
+    }
+
+    /// Teilenummer und Diagnoseadresse eines Steuergeräts — gemeinsame
+    /// Grundlage für [`Self::ui_diagnosenachweise`] und
+    /// [`Self::web_belege_fuer_modul`]. `None`, wenn eines von beidem
+    /// unbekannt ist (keine Teilenummer im Ident, keine Adresse gemeldet).
+    fn web_identitaet(m: &ecu_werkbank::report::ModuleReport) -> Option<(String, u16)> {
+        let teil = ecu_werkbank::verbauliste::teilenummer(&m.ident);
+        let adresse = m.address?;
+        (!teil.is_empty()).then_some((teil, adresse))
+    }
+
+    /// Web-Diagnosenachweise einer bereits eindeutigen Variante für dieses
+    /// Steuergerät — leer bei Mehrdeutigkeit (die löst erst die
+    /// Identifikation-Ansicht auf) oder ohne bekannte Teilenummer/Adresse.
+    fn web_belege_fuer_modul(&self, m: &ecu_werkbank::report::ModuleReport) -> Vec<web_beleg::WebBeleg> {
+        let Some((teil, adresse)) = Self::web_identitaet(m) else { return Vec::new() };
+        let z = AsamZuordnung { name: String::new(), version: String::new(), rod: String::new() };
+        let Ok(erg) = mit_db(|d| d.web_zuordnung(&teil, adresse, &z)) else { return Vec::new() };
+        match erg.ergebnis {
+            WebErgebnis::Eindeutig(v) => mit_db(|d| d.web_belege(&teil, &v)).unwrap_or_default(),
+            WebErgebnis::Keine | WebErgebnis::Mehrdeutig(_) => Vec::new(),
+        }
+    }
+
+    /// Label/Wert-Felder eines Web-Diagnosenachweises als Tabelle — der
+    /// formatierte Katalogtext bleibt dabei vollständig sichtbar, auch wenn
+    /// einzelne Felder fehlen.
+    fn ui_web_beleg_felder(&self, ui: &mut egui::Ui, b: &web_beleg::WebBeleg) {
+        egui::Grid::new(("web_beleg_felder", b.tabelle.clone(), b.zeile)).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+            ui.weak(tr!("Kategorie"));
+            ui.label(&b.kategorie);
+            ui.end_row();
+            for (label, wert) in &b.felder {
+                if label.is_empty() {
+                    ui.weak("");
+                } else {
+                    ui.weak(label);
+                }
+                ui.label(wert);
+                ui.end_row();
+            }
+        });
+    }
+
+    /// Von „Bestätigen“ in [`Self::ui_diagnosenachweise`] aufgerufen.
+    fn web_knopf_bestaetigen(&mut self, teil: &str, adresse: u16, v: &WebVariante) -> bool {
+        self.status = match mit_db(|d| d.web_bestaetigen(teil, adresse, v)) {
+            Ok(()) => tr!("Variante {a} bestätigt.", a = &v.rod),
+            Err(e) => format!("{e:#}"),
+        };
+        true
+    }
+
+    /// Von „Bestätigung aufheben“ in [`Self::ui_diagnosenachweise`] aufgerufen.
+    fn web_knopf_aufheben(&mut self, teil: &str, adresse: u16) -> bool {
+        self.status = match mit_db(|d| d.web_bestaetigung_aufheben(teil, adresse)) {
+            Ok(_) => tr!("Bestätigung aufgehoben."),
+            Err(e) => format!("{e:#}"),
+        };
+        true
+    }
+
+    /// Neuer Bereich „Diagnosenachweise“ unter Identifikation (Auftrag
+    /// „Webnachweise in ECUWerkbank nutzen“): Belege aus dem Web-Textkatalog
+    /// zum gewählten Steuergerät, nach Varianten aufgelöst wie beim
+    /// ASAM-/ROD-Resolver (eindeutig/mehrdeutig/keine, mit Bestätigung).
+    fn ui_diagnosenachweise(&mut self, ui: &mut egui::Ui, m: &ecu_werkbank::report::ModuleReport) {
+        let Some((teil, adresse)) = Self::web_identitaet(m) else {
+            ui.weak(tr!("Diagnosenachweise: keine Teilenummer bekannt."));
+            return;
+        };
+        let z = AsamZuordnung { name: String::new(), version: String::new(), rod: String::new() };
+        let erg = match mit_db(|d| d.web_zuordnung(&teil, adresse, &z)) {
+            Ok(e) => e,
+            Err(e) => {
+                ui.weak(format!("{e:#}"));
+                return;
+            }
+        };
+        egui::CollapsingHeader::new(tr!("Diagnosenachweise")).id_source("diagnosenachweise").default_open(!matches!(erg.ergebnis, WebErgebnis::Keine)).show(ui, |ui| match &erg.ergebnis {
+            WebErgebnis::Keine => {
+                if erg.bestaetigung == Some(ecu_werkbank::db::asam_katalog::AsamPruefstand::Fehlt) {
+                    ui.colored_label(stufe_color(Stufe::Hinweis), format!("⚠ {}", tr!("Webbeleg seit Bestätigung entfernt")));
+                    if ui.small_button(tr!("Bestätigung aufheben")).clicked() {
+                        self.web_knopf_aufheben(&teil, adresse);
+                    }
+                } else {
+                    ui.weak(tr!("Keine Diagnosenachweise für dieses Steuergerät."));
+                }
+            }
+            WebErgebnis::Eindeutig(v) => {
+                let text = web_beleg::web_zusatztext(&erg).unwrap_or_default();
+                let mut r = egui::RichText::new(text);
+                if erg.bestaetigung == Some(ecu_werkbank::db::asam_katalog::AsamPruefstand::Geaendert) {
+                    r = r.color(stufe_color(Stufe::Hinweis));
+                }
+                ui.label(r);
+                if erg.bestaetigung.is_some() && ui.small_button(tr!("Bestätigung aufheben")).clicked() {
+                    self.web_knopf_aufheben(&teil, adresse);
+                }
+                let belege = mit_db(|d| d.web_belege(&teil, v)).unwrap_or_default();
+                for b in &belege {
+                    egui::CollapsingHeader::new(format!("{} · {}", b.belegart, b.tabelle)).id_source(("web_beleg", b.tabelle.clone(), b.zeile)).show(ui, |ui| {
+                        self.ui_web_beleg_felder(ui, b);
+                    });
+                }
+            }
+            WebErgebnis::Mehrdeutig(liste) => {
+                ui.weak(tr!("{a} Varianten im Webbeleg — bitte bestätigen:", a = liste.len()));
+                egui::Grid::new("web_varianten").striped(true).show(ui, |ui| {
+                    for v in liste {
+                        ui.label(&v.rod);
+                        ui.label(&v.asam_kennung);
+                        ui.label(&v.asam_version);
+                        ui.label(tr!("{a} Belege", a = v.belege));
+                        if ui.small_button(tr!("Bestätigen")).on_hover_text(tr!("Diese Variante ausdrücklich für Teilenummer und Adresse verwenden.")).clicked() {
+                            self.web_knopf_bestaetigen(&teil, adresse, v);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
     }
 
     fn ui_modul_anpassung(&mut self, ui: &mut egui::Ui, m: &ecu_werkbank::report::ModuleReport) {
