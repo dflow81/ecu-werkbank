@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub mod anzeigenamen;
 pub mod asam_katalog;
+pub mod web_beleg;
 pub mod datenabdeckung;
 pub mod labelwahl;
 pub mod protokoll;
@@ -35,7 +36,22 @@ pub mod teile;
 pub mod textkatalog;
 
 /// Migrationen in Reihenfolge; Index + 1 = Schema-Version.
-const MIGRATIONEN: &[&str] = &[include_str!("schema_001.sql"), include_str!("schema_002.sql"), include_str!("schema_003.sql"), include_str!("schema_004.sql"), include_str!("schema_005.sql"), include_str!("schema_006.sql"), include_str!("schema_007.sql"), include_str!("schema_008.sql"), include_str!("schema_009.sql"), include_str!("schema_010.sql"), include_str!("schema_011.sql"), include_str!("schema_012.sql"), include_str!("schema_013.sql")];
+const MIGRATIONEN: &[&str] = &[
+    include_str!("schema_001.sql"),
+    include_str!("schema_002.sql"),
+    include_str!("schema_003.sql"),
+    include_str!("schema_004.sql"),
+    include_str!("schema_005.sql"),
+    include_str!("schema_006.sql"),
+    include_str!("schema_007.sql"),
+    include_str!("schema_008.sql"),
+    include_str!("schema_009.sql"),
+    include_str!("schema_010.sql"),
+    include_str!("schema_011.sql"),
+    include_str!("schema_012.sql"),
+    include_str!("schema_013.sql"),
+    include_str!("schema_014.sql"),
+];
 
 /// Aktuelle Schema-Version dieses Programms.
 pub const SCHEMA_VERSION: u32 = MIGRATIONEN.len() as u32;
@@ -188,6 +204,10 @@ pub struct ImportErgebnis {
     /// (siehe `asam_eintrag_parsen`) — übersprungen, aber laut Spec gemeldet,
     /// nicht nur stillschweigend ignoriert.
     pub katalog_asam_uebersprungen: usize,
+    /// `Web/…`-präfigierte Zeilen, die nicht dem erwarteten Format entsprachen
+    /// (siehe `web_beleg_parsen`) — übersprungen, aber gemeldet, nicht nur
+    /// stillschweigend ignoriert.
+    pub katalog_web_uebersprungen: usize,
 }
 
 impl ImportErgebnis {
@@ -210,6 +230,7 @@ impl ImportErgebnis {
             (self.katalog_einheiten, crate::trs!("Einheiten")),
             (self.katalog_labelzeilen, crate::trs!("Labelzeilen")),
             (self.katalog_asam_uebersprungen, crate::trs!("ASAM-Katalogeinträge übersprungen (unerwartetes Format)")),
+            (self.katalog_web_uebersprungen, crate::trs!("Web-Diagnosenachweise übersprungen (unerwartetes Format)")),
         ] {
             if n > 0 {
                 t.push(format!("{n} {was}"));
@@ -310,6 +331,9 @@ impl Db {
             if v == 12 {
                 Self::asam_katalog_aus_textkatalog_nachtragen(&tx).with_context(|| crate::tr!("Migration {a}", a = v))?;
             }
+            if v == 14 {
+                Self::web_beleg_aus_textkatalog_nachtragen(&tx).with_context(|| crate::tr!("Migration {a}", a = v))?;
+            }
             tx.pragma_update(None, "user_version", v)?;
             tx.commit()?;
         }
@@ -337,6 +361,22 @@ impl Db {
         for (source_id, ident, text) in zeilen {
             if let Some(e) = asam_katalog::asam_eintrag_parsen(&ident, &text) {
                 ein.execute(params![source_id, e.sammlung, e.dateiname, e.asam_kennung, e.datensatz_id, e.vorhanden.join(","), e.offen.join(",")])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Wie [`Db::asam_katalog_aus_textkatalog_nachtragen`], für
+    /// `web_beleg_eintrag` (Schema-Version 14, `Web/…`-Zeilen).
+    fn web_beleg_aus_textkatalog_nachtragen(tx: &rusqlite::Transaction) -> Result<()> {
+        let zeilen: Vec<(i64, String, String)> = {
+            let mut sel = tx.prepare("SELECT source_id, ident, text FROM text_catalog WHERE kind = 'TEXT' AND ident LIKE 'Web/%'")?;
+            let v = sel.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        for (source_id, ident, text) in zeilen {
+            if let Some(b) = web_beleg::web_beleg_parsen(&ident, &text) {
+                web_beleg::web_beleg_insert(tx, source_id, &b)?;
             }
         }
         Ok(())
@@ -965,6 +1005,34 @@ mod tests {
         assert_eq!(eintraege.len(), 1, "{eintraege:?}");
         assert_eq!(eintraege[0].1.sammlung, "30.0.0");
         assert_eq!(eintraege[0].1.datensatz_id, "123456");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_v14_traegt_bestehende_web_textkataloge_nach() {
+        let dir = std::env::temp_dir().join(format!("ecuwb-mig-web-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.sqlite");
+        {
+            // Datei wie von einem Programm mit Schema 13 (vor `web_beleg_eintrag`),
+            // mit einer Web/…-Zeile im Textkatalog wie vom alten Import angelegt.
+            let con = Db::alte_datei(&p, 13).unwrap();
+            con.execute("INSERT INTO data_source (source_type, source_name, imported_at) VALUES ('USER', 'Alter Webkatalog', 'x')", []).unwrap();
+            let q = con.last_insert_rowid();
+            con.execute(
+                "INSERT INTO text_catalog (source_id, kind, file, category, ident, ident_key, line_no, text, text_key)
+                 VALUES (?1, 'TEXT', '[rod_textkatalog]', '', 'Web/x.tsv/1', 'WEB/X.TSV/1', 0, ?2, ?2)",
+                params![q, "Öffentliche Scans | Adresse: 13 | SW-Teilenummer: 5Q0907572R | ASAM-Kennung: EV_ACCBOSCHVW416 | ASAM-Version: 003014 | ROD im Webbeleg: EV_ACCBOSCHVW416_003_VW37.rod | Belegart: Steuergerätezuordnung"],
+            )
+            .unwrap();
+        }
+        let db = Db::oeffnen(&p).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let (teilenummer, rod): (String, String) = db.con.query_row("SELECT part_number, rod FROM web_beleg_eintrag", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(teilenummer, "5Q0907572R");
+        assert_eq!(rod, "EV_ACCBOSCHVW416_003_VW37.rod");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

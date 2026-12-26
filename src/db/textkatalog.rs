@@ -239,6 +239,7 @@ impl Db {
         // immer lokal — egal, was in der Datei steht
         tx.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", [q])?;
         let mut asam_uebersprungen = 0usize;
+        let mut web_uebersprungen = 0usize;
         {
             let mut info = tx.prepare("INSERT INTO text_catalog_info (source_id, key, value) VALUES (?1, ?2, ?3)")?;
             for (key, wert) in &k.umfang {
@@ -283,6 +284,16 @@ impl Db {
                     None => {}
                 }
             }
+            // wie oben für ASAM, aber für Web-Diagnosenachweise (Schlüssel
+            // `Web/<Tabelle>.tsv/<Zeile>`, siehe web_beleg.rs) — ebenfalls rein
+            // additiv, die normale Kennung→Text-Zeile bleibt unverändert.
+            for (kennung, text) in &k.rod_textkatalog {
+                match super::web_beleg::web_beleg_parsen(kennung, text) {
+                    Some(b) => super::web_beleg::web_beleg_insert(&tx, q, &b)?,
+                    None if kennung.starts_with("Web/") => web_uebersprungen += 1,
+                    None => {}
+                }
+            }
             for f in &k.quelle_datei {
                 for (i, zeile) in f.zeilen.iter().enumerate() {
                     let kennung = label_kennung(zeile);
@@ -298,6 +309,7 @@ impl Db {
             katalog_einheiten: k.rod_einheiten.len(),
             katalog_labelzeilen: k.labelzeilen(),
             katalog_asam_uebersprungen: asam_uebersprungen,
+            katalog_web_uebersprungen: web_uebersprungen,
             ..Default::default()
         })
     }
@@ -589,6 +601,147 @@ version = "2"
         assert_eq!(treffer.len(), 1);
         assert_eq!(treffer[0].0, alte_quelle, "Quelle gleichen Namens behält ihre id");
         assert_eq!(treffer[0].1.datensatz_id, "999999");
+    }
+
+    /// Erfundene Beispieldaten: Web-Diagnosenachweise im `[rod_textkatalog]`
+    /// (siehe `web_beleg::web_beleg_parsen`).
+    const WEB_BEISPIEL: &str = r#"
+[quelle]
+name = "Web-Testkatalog"
+version = "1"
+
+[rod_textkatalog]
+"Web/uds-ev-gesamtlisten-nachweise.tsv/000001" = "Öffentliche Scans | Adresse: 13 | SW-Teilenummer: 5Q0907572R | ASAM-Kennung: EV_ACCBOSCHVW416 | ASAM-Version: 003014 | ROD im Webbeleg: EV_ACCBOSCHVW416_003_VW37.rod | Belegart: Steuergerätezuordnung | Beobachtung: Teilenummer, ASAM-Version und ROD-Datei im selben Diagnoseblock. | Quelle: https://forums.ross-tech.com/index.php?threads%2F33976%2F= | Quellenart: Suchauszug"
+"Web/obdb-uds-antwortbelege.tsv/000001" = "OBDb-Antwortbeispiele | Modell: Audi-A1 | Antwortquellen: https://a/1 | https://a/2 | Lizenz: CC BY-SA 4.0"
+"Web/tab.tsv/bad" = "Öffentliche Scans | Adresse: 01"
+"#;
+
+    #[test]
+    fn import_speichert_web_belege_strukturiert() {
+        let db = Db::im_speicher().unwrap();
+        let e = db.textkatalog_importieren(&Textkatalog::aus_text(WEB_BEISPIEL).unwrap()).unwrap();
+        assert_eq!(e.katalog_texte, 3, "alle drei Zeilen bleiben als Volltext erhalten");
+        assert_eq!(e.katalog_web_uebersprungen, 1, "die Zeile mit nicht-numerischer Zeilennummer wird gemeldet");
+
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM web_beleg_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 2, "nur die beiden gültigen Web/…-Zeilen landen strukturiert");
+
+        let (teilenummer, asam_version, rod, belegart): (String, String, String, String) = db
+            .con
+            .query_row(
+                "SELECT part_number, asam_version, rod, belegart FROM web_beleg_eintrag WHERE tabelle = 'uds-ev-gesamtlisten-nachweise.tsv'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(teilenummer, "5Q0907572R");
+        assert_eq!(asam_version, "003014");
+        assert_eq!(rod, "EV_ACCBOSCHVW416_003_VW37.rod");
+        assert_eq!(belegart, "Steuergerätezuordnung");
+
+        // OBDb-Quell-URL-Liste bleibt als ein Feld erhalten, nicht an ihrem
+        // eigenen " | " aufgetrennt
+        let felder_json: String = db.con.query_row("SELECT felder_json FROM web_beleg_eintrag WHERE tabelle = 'obdb-uds-antwortbelege.tsv'", [], |r| r.get(0)).unwrap();
+        let felder: Vec<(String, String)> = serde_json::from_str(&felder_json).unwrap();
+        assert_eq!(felder.iter().find(|(l, _)| l == "Antwortquellen").unwrap().1, "https://a/1 | https://a/2");
+
+        // nichts davon landet in Export oder Schnittstelle (wie beim ASAM-Katalog)
+        let (export, _) = db.paket_exportieren("x", "CC0-1.0").unwrap();
+        assert!(export.hersteller.is_empty() && export.fehler.is_empty());
+    }
+
+    #[test]
+    fn reimport_ersetzt_web_belege_ohne_duplikate() {
+        let db = Db::im_speicher().unwrap();
+        db.textkatalog_importieren(&Textkatalog::aus_text(WEB_BEISPIEL).unwrap()).unwrap();
+        db.textkatalog_importieren(&Textkatalog::aus_text(WEB_BEISPIEL).unwrap()).unwrap();
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM web_beleg_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 2, "Reimport derselben Quelle ersetzt — keine Duplikate");
+    }
+
+    #[test]
+    fn entfernte_quelle_nimmt_web_belege_mit() {
+        let db = Db::im_speicher().unwrap();
+        db.textkatalog_importieren(&Textkatalog::aus_text(WEB_BEISPIEL).unwrap()).unwrap();
+        let q = db.quellen().unwrap();
+        assert!(db.quelle_entfernen(q[0].id).unwrap());
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM web_beleg_eintrag", [], |r| r.get(0)).unwrap();
+        assert_eq!(gesamt, 0);
+    }
+
+    /// Abnahme gegen die echte Datei (`logs/uds-ev-webnachweise-ecuwerkbank.toml`,
+    /// nicht Teil des Repositories — `logs/` ist in `.gitignore`). Ohne die
+    /// Datei wird der Test übersprungen, statt fehlzuschlagen (z. B. in CI).
+    #[test]
+    fn echte_datei_35110_eintraege_durchsuchbar() {
+        let pfad = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/logs/uds-ev-webnachweise-ecuwerkbank.toml"));
+        if !pfad.exists() {
+            eprintln!("übersprungen: {} fehlt", pfad.display());
+            return;
+        }
+        let db = Db::im_speicher().unwrap();
+        let k = Textkatalog::lesen(pfad).unwrap();
+        assert_eq!(k.rod_textkatalog.len(), 35110);
+        let e = db.textkatalog_importieren(&k).unwrap();
+        assert_eq!(e.katalog_texte, 35110);
+        let q = db.quellen().unwrap();
+        assert_eq!(q[0].zeilen, 35110);
+
+        // Volltextsuche findet OBDb-Zeilen (Modell) und Passat-Zeilen (Kennung)
+        assert!(db.katalog_suchen("Audi-A1", Suchfeld::Alles, 10).unwrap().1 > 0);
+        assert!(db.katalog_suchen("Passat", Suchfeld::Alles, 10).unwrap().1 > 0);
+
+        // OBDb-Quell-URL-Liste bleibt in einer Stichprobe als ein Feld erhalten
+        let felder_json: String = db
+            .con
+            .query_row("SELECT felder_json FROM web_beleg_eintrag WHERE tabelle = 'obdb-uds-antwortbelege.tsv' LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let felder: Vec<(String, String)> = serde_json::from_str(&felder_json).unwrap();
+        let quelle = felder.iter().find(|(l, _)| l == "Antwortquelle" || l == "Definitionsquellen");
+        assert!(quelle.is_some(), "{felder:?}");
+
+        // T-Roc: VW26 und VW27 bleiben getrennte Datensätze
+        let rods: std::collections::HashSet<String> = db
+            .con
+            .prepare("SELECT DISTINCT rod FROM web_beleg_eintrag WHERE tabelle = 'uds-ev-websuche-troc-kanalexporte.tsv'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(rods.contains("EV_BCMBOSCH_022_VW26.rod"), "{rods:?}");
+        assert!(rods.contains("EV_BCMBOSCH_022_VW27.rod"), "{rods:?}");
+
+        // 5Q0614517GT (VW48-Variante) und 5Q0614517GF (Basisvariante, ohne
+        // Suffix) sind eigenständig belegt und werden nicht zusammengeführt —
+        // trotz ähnlichen Dateinamens braucht jede Teilenummer ihre eigene
+        // Weiterleitung (siehe Abnahmekriterium im Auftrag).
+        let rod_gt: String = db.con.query_row("SELECT rod FROM web_beleg_eintrag WHERE part_number = '5Q0614517GT' AND belegart = 'Steuergerätezuordnung'", [], |r| r.get(0)).unwrap();
+        let rod_gf: String = db.con.query_row("SELECT rod FROM web_beleg_eintrag WHERE part_number = '5Q0614517GF'", [], |r| r.get(0)).unwrap();
+        assert_eq!(rod_gt, "EV_Brake1UDSContiMK100OMG_060_VW48.rod");
+        assert_eq!(rod_gf, "EV_Brake1UDSContiMK100OMG_060.rod");
+        assert_ne!(rod_gt, rod_gf, "ähnlicher Dateiname ohne Suffix braucht eine eigenständige Weiterleitung");
+
+        // echter widersprüchlicher Fall: dieselbe Teilenummer mit zwei
+        // verschiedenen ROD-Dateien aus zwei Belegen — beide bleiben sichtbar,
+        // keine stille Wahl.
+        let rods_572s: std::collections::HashSet<String> = db
+            .con
+            .prepare("SELECT DISTINCT rod FROM web_beleg_eintrag WHERE part_number = '5Q0907572S' AND belegart = 'Steuergerätezuordnung'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rods_572s.len(), 2, "{rods_572s:?}");
+
+        // Reimport liefert dieselbe Gesamtzahl (keine Duplikate)
+        db.textkatalog_importieren(&k).unwrap();
+        let gesamt: i64 = db.con.query_row("SELECT COUNT(*) FROM web_beleg_eintrag", [], |r| r.get(0)).unwrap();
+        let q = db.quellen().unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].zeilen, 35110);
+        assert!(gesamt > 0);
     }
 
     #[test]
