@@ -51,6 +51,7 @@ const MIGRATIONEN: &[&str] = &[
     include_str!("schema_012.sql"),
     include_str!("schema_013.sql"),
     include_str!("schema_014.sql"),
+    include_str!("schema_015.sql"),
 ];
 
 /// Aktuelle Schema-Version dieses Programms.

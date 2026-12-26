@@ -222,6 +222,199 @@ pub(crate) fn web_beleg_insert(tx: &rusqlite::Transaction, source_id: i64, b: &W
     Ok(())
 }
 
+// ---------------------------------------------------------------- Resolver
+
+use super::asam_katalog::AsamPruefstand;
+use super::diagnosedaten::AsamZuordnung;
+use super::teile::norm;
+use super::Db;
+use rusqlite::OptionalExtension;
+
+/// Basisname eines Dateipfads (ohne Pfadanteil) — wie
+/// `asam_katalog::basisname` (dort privat), hier eigenständig, da beide
+/// Module unabhängig denselben einfachen Vergleich brauchen.
+fn basisname(pfad: &str) -> &str {
+    pfad.rsplit(['/', '\\']).next().unwrap_or(pfad)
+}
+
+/// Eine für eine Teilenummer belegte Variante (Dateiname + ASAM-Kennung/
+/// -Version), mit der Gesamtzahl aller Web-Belege (alle Belegarten) für
+/// genau diese Variante.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebVariante {
+    pub rod: String,
+    pub asam_kennung: String,
+    pub asam_version: String,
+    pub belege: usize,
+}
+
+/// Ergebnis der Zuordnung einer Teilenummer zu den importierten
+/// Web-Diagnosenachweisen — wie [`super::asam_katalog::AsamErgebnis`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebErgebnis {
+    Keine,
+    Eindeutig(WebVariante),
+    Mehrdeutig(Vec<WebVariante>),
+}
+
+/// Wie [`super::asam_katalog::AsamZuordnungsErgebnis`]: Resolver-Ergebnis,
+/// ergänzt um eine ggf. gültige gespeicherte Bestätigung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebZuordnungsErgebnis {
+    pub ergebnis: WebErgebnis,
+    pub bestaetigung: Option<AsamPruefstand>,
+}
+
+/// Fingerabdruck einer Variante (Dateiname, ASAM-Kennung/-Version, Belegzahl)
+/// — ändert sich, wenn sich der Bestand zu dieser Variante nach einem
+/// Reimport ändert (wie `asam_katalog::asam_fingerabdruck`).
+fn fingerabdruck(v: &WebVariante) -> String {
+    let text = format!("{}\0{}\0{}\0{}", v.rod, v.asam_kennung, v.asam_version, v.belege);
+    crate::update::sha256(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pruefen(varianten: &[WebVariante], fp: &str) -> AsamPruefstand {
+    if varianten.is_empty() {
+        return AsamPruefstand::Fehlt;
+    }
+    if varianten.iter().any(|v| fingerabdruck(v) == fp) {
+        AsamPruefstand::Gueltig
+    } else {
+        AsamPruefstand::Geaendert
+    }
+}
+
+/// Rohes Ergebnis aus den belegten Varianten: ist die Teilenummer bereits
+/// über eine andere Quelle bekannt (`z.rod` nicht leer) und passt eine der
+/// Varianten dazu, entscheidet das direkt — sonst ist ein einziger Kandidat
+/// automatisch eindeutig (anders als beim ASAM-Katalog gibt es hier keinen
+/// separaten „Datenstand“, der zusätzlich bestätigt werden müsste: die
+/// ASAM-Version ist bereits Teil der Variante selbst). Mehrere Kandidaten
+/// ohne passenden `z`-Beleg bleiben mehrdeutig — keine stille Wahl.
+fn web_ergebnis_roh(varianten: &[WebVariante], z: &AsamZuordnung) -> WebErgebnis {
+    if varianten.is_empty() {
+        return WebErgebnis::Keine;
+    }
+    if !z.rod.is_empty() {
+        let basis = basisname(&z.rod);
+        if let Some(v) = varianten.iter().find(|v| v.rod == basis) {
+            return WebErgebnis::Eindeutig(v.clone());
+        }
+    }
+    if varianten.len() == 1 {
+        return WebErgebnis::Eindeutig(varianten[0].clone());
+    }
+    WebErgebnis::Mehrdeutig(varianten.to_vec())
+}
+
+fn row_zu_webbeleg(r: &rusqlite::Row) -> rusqlite::Result<WebBeleg> {
+    let felder_json: String = r.get("felder_json")?;
+    let felder: Vec<(String, String)> = serde_json::from_str(&felder_json).unwrap_or_default();
+    Ok(WebBeleg {
+        tabelle: r.get("tabelle")?,
+        zeile: r.get("zeile")?,
+        kategorie: r.get("kategorie")?,
+        adresse: r.get("adresse")?,
+        teilenummer: r.get("part_number")?,
+        asam_kennung: r.get("asam_kennung")?,
+        asam_version: r.get("asam_version")?,
+        rod: r.get("rod")?,
+        belegart: r.get("belegart")?,
+        vag_fehlernummer: r.get("vag_fehlernummer")?,
+        dtc: r.get("dtc")?,
+        felder,
+    })
+}
+
+impl Db {
+    /// Alle für eine Teilenummer belegten Varianten (Dateiname + ASAM-Kennung/
+    /// -Version), über alle Quellen und Belegarten hinweg (nur Zeilen mit
+    /// bekanntem ROD-Dateinamen — Tabellen ohne ROD-Spalte, z. B. Passat/OBDb,
+    /// zählen hier nicht als Variante).
+    pub fn web_varianten(&self, teilenummer: &str) -> Result<Vec<WebVariante>> {
+        let teil = norm(teilenummer);
+        let mut st = self.con.prepare(
+            "SELECT rod, asam_kennung, asam_version, COUNT(*) FROM web_beleg_eintrag
+              WHERE part_number = ?1 AND rod <> ''
+              GROUP BY rod, asam_kennung, asam_version
+              ORDER BY rod, asam_kennung, asam_version",
+        )?;
+        let v = st
+            .query_map(params![teil], |r| Ok(WebVariante { rod: r.get(0)?, asam_kennung: r.get(1)?, asam_version: r.get(2)?, belege: r.get::<_, i64>(3)? as usize }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Wie [`Db::web_varianten`], ergänzt um eine ggf. gespeicherte, erneut
+    /// geprüfte Bestätigung (siehe [`WebZuordnungsErgebnis`]).
+    pub fn web_zuordnung(&self, teilenummer: &str, adresse: u16, z: &AsamZuordnung) -> Result<WebZuordnungsErgebnis> {
+        let teil = norm(teilenummer);
+        let varianten = self.web_varianten(&teil)?;
+        let ergebnis = web_ergebnis_roh(&varianten, z);
+        let gespeichert: Option<String> =
+            self.con.query_row("SELECT fingerprint FROM web_beleg_beleg WHERE part_number = ?1 AND diagnostic_address = ?2", params![teil, adresse], |r| r.get(0)).optional()?;
+        let Some(fp) = gespeichert else {
+            return Ok(WebZuordnungsErgebnis { ergebnis, bestaetigung: None });
+        };
+        Ok(match pruefen(&varianten, &fp) {
+            AsamPruefstand::Gueltig => {
+                let v = varianten.into_iter().find(|v| fingerabdruck(v) == fp).expect("gerade als vorhanden geprüft");
+                WebZuordnungsErgebnis { ergebnis: WebErgebnis::Eindeutig(v), bestaetigung: Some(AsamPruefstand::Gueltig) }
+            }
+            stand => WebZuordnungsErgebnis { ergebnis, bestaetigung: Some(stand) },
+        })
+    }
+
+    /// Eine Variante für Teilenummer und Diagnoseadresse ausdrücklich
+    /// bestätigen (Mehrdeutigkeit manuell auflösen).
+    pub fn web_bestaetigen(&self, teilenummer: &str, adresse: u16, v: &WebVariante) -> Result<()> {
+        let teil = norm(teilenummer);
+        let fp = fingerabdruck(v);
+        self.con.execute(
+            "INSERT INTO web_beleg_beleg (part_number, diagnostic_address, fingerprint, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (part_number, diagnostic_address) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at",
+            params![teil, adresse, fp, crate::report::now_local()],
+        )?;
+        Ok(())
+    }
+
+    /// Bestätigung aufheben; `true` = es gab eine.
+    pub fn web_bestaetigung_aufheben(&self, teilenummer: &str, adresse: u16) -> Result<bool> {
+        let n = self.con.execute("DELETE FROM web_beleg_beleg WHERE part_number = ?1 AND diagnostic_address = ?2", params![norm(teilenummer), adresse])?;
+        Ok(n > 0)
+    }
+
+    /// Alle Web-Diagnosenachweise (alle Belegarten) einer bestätigten/eindeutigen
+    /// Variante für eine Teilenummer.
+    pub fn web_belege(&self, teilenummer: &str, v: &WebVariante) -> Result<Vec<WebBeleg>> {
+        let teil = norm(teilenummer);
+        let mut st = self.con.prepare(
+            "SELECT tabelle, zeile, kategorie, adresse, part_number, asam_kennung, asam_version, rod, belegart, vag_fehlernummer, dtc, felder_json
+               FROM web_beleg_eintrag
+              WHERE part_number = ?1 AND rod = ?2 AND asam_kennung = ?3 AND asam_version = ?4
+              ORDER BY tabelle, zeile",
+        )?;
+        let v = st.query_map(params![teil, v.rod, v.asam_kennung, v.asam_version], row_zu_webbeleg)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+}
+
+/// Kurzer Anzeige-Zusatz zu einem Resolver-Ergebnis — wie
+/// `asam_katalog::zusatztext`.
+pub fn web_zusatztext(e: &WebZuordnungsErgebnis) -> Option<String> {
+    match &e.ergebnis {
+        WebErgebnis::Keine => (e.bestaetigung == Some(AsamPruefstand::Fehlt)).then(|| format!("⚠ {}", crate::tr!("Webbeleg seit Bestätigung entfernt"))),
+        WebErgebnis::Eindeutig(v) => {
+            let hinweis = match e.bestaetigung {
+                Some(AsamPruefstand::Geaendert) => format!(" ({})", crate::tr!("Bestand seit Bestätigung geändert")),
+                _ => String::new(),
+            };
+            Some(crate::tr!("→ {n} Diagnosenachweise ({r}){h}", n = v.belege, r = &v.rod, h = hinweis))
+        }
+        WebErgebnis::Mehrdeutig(liste) => Some(crate::tr!("→ {n} Varianten im Webbeleg", n = liste.len())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +510,172 @@ mod tests {
         assert_eq!(a.dtc, "P0562");
         assert_eq!(b.dtc, "P0562");
         assert_ne!(a.vag_fehlernummer, b.vag_fehlernummer, "verschiedene interne Nummern bleiben getrennt");
+    }
+
+    // ------------------------------------------------------------ Resolver
+
+    use crate::db::QuellArt;
+
+    fn zuordnung(name: &str, version: &str, rod: &str) -> AsamZuordnung {
+        AsamZuordnung { name: name.into(), version: version.into(), rod: rod.into() }
+    }
+
+    /// Legt eine Quelle und einen Web-Beleg für Tests an; gibt die `source_id` zurück.
+    #[allow(clippy::too_many_arguments)]
+    fn beleg_anlegen(db: &Db, teilenummer: &str, rod: &str, asam_kennung: &str, asam_version: &str, belegart: &str, vag_fehlernummer: &str, dtc: &str) -> i64 {
+        let source_id = db.quelle_anlegen(QuellArt::Community, "Testquelle", "1", "frei", "Test").unwrap();
+        db.con
+            .execute(
+                "INSERT INTO web_beleg_eintrag (source_id, tabelle, zeile, kategorie, adresse, part_number, asam_kennung, asam_version, rod, belegart, vag_fehlernummer, dtc, felder_json)
+                 VALUES (?1, 'test.tsv', 1, 'Öffentliche Scans', '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]')",
+                params![source_id, norm(teilenummer), asam_kennung, asam_version, rod, belegart, vag_fehlernummer, dtc],
+            )
+            .unwrap();
+        source_id
+    }
+
+    #[test]
+    fn eindeutige_variante_nach_teilenummer() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "1K0907530AA", "DEMO_Motor.rod", "DEMO_Motor", "30.0.0", "Steuergerätezuordnung", "", "");
+
+        let z = zuordnung("", "", "");
+        match db.web_zuordnung("1K0907530AA", 0x01, &z).unwrap().ergebnis {
+            WebErgebnis::Eindeutig(v) => {
+                assert_eq!(v.rod, "DEMO_Motor.rod");
+                assert_eq!(v.asam_kennung, "DEMO_Motor");
+                assert_eq!(v.belege, 1);
+            }
+            other => panic!("erwartet Eindeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn widerspruechliche_variante_bleibt_mehrdeutig() {
+        // echter Datenfall (5Q0907572S): dieselbe Teilenummer mit zwei
+        // verschiedenen ROD-Dateien aus zwei Belegen.
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW37.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+
+        let z = zuordnung("", "", "");
+        match db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap().ergebnis {
+            WebErgebnis::Mehrdeutig(v) => {
+                assert_eq!(v.len(), 2);
+                assert_ne!(v[0].rod, v[1].rod, "keine stille Zusammenführung");
+            }
+            other => panic!("erwartet Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bereits_bekannte_asam_zuordnung_entscheidet_direkt() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW37.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+
+        // das Steuergerät meldet selbst bereits die VW41-Variante
+        let z = zuordnung("EV_ACCBOSCHVW416", "003015", "EV_ACCBOSCHVW416_003_VW41.rod");
+        match db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap().ergebnis {
+            WebErgebnis::Eindeutig(v) => assert_eq!(v.rod, "EV_ACCBOSCHVW416_003_VW41.rod"),
+            other => panic!("erwartet Eindeutig (bereits bekannt), war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keine_variante_ohne_beleg() {
+        let db = Db::im_speicher().unwrap();
+        let z = zuordnung("", "", "");
+        assert_eq!(db.web_zuordnung("UNBEKANNT", 0x01, &z).unwrap().ergebnis, WebErgebnis::Keine);
+    }
+
+    #[test]
+    fn bestaetigung_wird_bei_naechstem_abruf_verwendet() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW37.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        let varianten = db.web_varianten("5Q0907572S").unwrap();
+        assert_eq!(varianten.len(), 2);
+
+        db.web_bestaetigen("5Q0907572S", 0x13, &varianten[1]).unwrap();
+
+        let z = zuordnung("", "", "");
+        let r = db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Gueltig));
+        match r.ergebnis {
+            WebErgebnis::Eindeutig(v) => assert_eq!(v, varianten[1]),
+            other => panic!("erwartet Eindeutig (bestätigt), war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bestaetigung_nach_geaendertem_bestand_erkannt() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW37.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        let varianten = db.web_varianten("5Q0907572S").unwrap();
+        db.web_bestaetigen("5Q0907572S", 0x13, &varianten[1]).unwrap();
+
+        // ein neuer Beleg zur selben Variante ändert ihre Belegzahl
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Fehlerbeobachtung", "16401", "C102D");
+
+        let z = zuordnung("", "", "");
+        let r = db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Geaendert));
+        match r.ergebnis {
+            WebErgebnis::Mehrdeutig(v) => assert_eq!(v.len(), 2, "weiterhin die rohe, aktuelle Liste"),
+            other => panic!("erwartet weiterhin Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bestaetigung_nach_entfernter_quelle_erkannt() {
+        let db = Db::im_speicher().unwrap();
+        let q1 = beleg_anlegen(&db, "1K0907530AA", "DEMO_Motor.rod", "DEMO_Motor", "30.0.0", "Steuergerätezuordnung", "", "");
+        let v = db.web_varianten("1K0907530AA").unwrap();
+        db.web_bestaetigen("1K0907530AA", 0x01, &v[0]).unwrap();
+
+        assert!(db.quelle_entfernen(q1).unwrap());
+
+        let z = zuordnung("", "", "");
+        let r = db.web_zuordnung("1K0907530AA", 0x01, &z).unwrap();
+        assert_eq!(r.bestaetigung, Some(AsamPruefstand::Fehlt));
+        assert_eq!(r.ergebnis, WebErgebnis::Keine);
+        assert_eq!(web_zusatztext(&r).as_deref(), Some("⚠ Webbeleg seit Bestätigung entfernt"));
+    }
+
+    #[test]
+    fn bestaetigung_aufheben_entfernt_sie() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW37.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "5Q0907572S", "EV_ACCBOSCHVW416_003_VW41.rod", "EV_ACCBOSCHVW416", "003015", "Steuergerätezuordnung", "", "");
+        let varianten = db.web_varianten("5Q0907572S").unwrap();
+        db.web_bestaetigen("5Q0907572S", 0x13, &varianten[0]).unwrap();
+        let z = zuordnung("", "", "");
+        assert!(matches!(db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap().ergebnis, WebErgebnis::Eindeutig(_)));
+
+        assert!(db.web_bestaetigung_aufheben("5Q0907572S", 0x13).unwrap());
+        assert!(!db.web_bestaetigung_aufheben("5Q0907572S", 0x13).unwrap(), "zweites Aufheben: keine mehr da");
+
+        let r = db.web_zuordnung("5Q0907572S", 0x13, &z).unwrap();
+        assert_eq!(r.bestaetigung, None);
+        assert!(matches!(r.ergebnis, WebErgebnis::Mehrdeutig(_)));
+    }
+
+    #[test]
+    fn web_belege_liefert_alle_belegarten_der_bestaetigten_variante() {
+        let db = Db::im_speicher().unwrap();
+        beleg_anlegen(&db, "3Q0909059AF", "EV_BrakeBoostG2BoschVW48X_015.rod", "EV_BrakeBoostG2BoschVW48X", "015024", "Steuergerätezuordnung", "", "");
+        beleg_anlegen(&db, "3Q0909059AF", "EV_BrakeBoostG2BoschVW48X_015.rod", "EV_BrakeBoostG2BoschVW48X", "015024", "Fehlerbeobachtung", "172400", "P0562");
+        beleg_anlegen(&db, "3Q0909059AF", "EV_BrakeBoostG2BoschVW48X_015.rod", "EV_BrakeBoostG2BoschVW48X", "015024", "Fehlerbeobachtung", "172416", "P0562");
+
+        let varianten = db.web_varianten("3Q0909059AF").unwrap();
+        assert_eq!(varianten.len(), 1);
+        assert_eq!(varianten[0].belege, 3);
+
+        let belege = db.web_belege("3Q0909059AF", &varianten[0]).unwrap();
+        assert_eq!(belege.len(), 3);
+        let fehlerbeobachtungen: Vec<&str> = belege.iter().filter(|b| b.belegart == "Fehlerbeobachtung").map(|b| b.vag_fehlernummer.as_str()).collect();
+        assert_eq!(fehlerbeobachtungen, vec!["172400", "172416"], "mehrere interne Nummern bleiben einzeln sichtbar");
     }
 }
