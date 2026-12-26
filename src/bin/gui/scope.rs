@@ -1097,14 +1097,14 @@ impl App {
                         }
                     }
                 });
-                ui.add_sized([56.0, 20.0], egui::TextEdit::singleline(&mut self.scope_did));
-                ui.label("TX");
-                ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
-                ui.label("RX");
-                ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_rx));
-                // bekannte DIDs dieses Steuergeräts (eigene Namen, Labels, Fahrzeug-Datenbank)
-                // eigene Aufklappliste statt ComboBox: die schließt bei jedem Klick, auch ins Suchfeld
-                let knopf = ui.button("▾").on_hover_text(tr!("Bekannte Kennungen (DIDs) mit Namen"));
+                // Parameter (DID) im Klartext wählen: eigene Aufklappliste statt ComboBox
+                // (die schließt bei jedem Klick, auch ins Suchfeld) — Namen kommen aus der
+                // Fahrzeug-Datenbank zum gerade gewählten Steuergerät (akt_tx), aktualisieren
+                // sich also von selbst, sobald oben ein anderes Steuergerät gewählt wird.
+                let akt_did = parse_hex(&self.scope_did);
+                let dids = akt_tx.map(|tx| did_auswahl(&self.db, tx)).unwrap_or_default();
+                let did_text = dids.iter().find(|(d, _)| Some(*d) == akt_did).map(|(d, n)| format!("{d:#06x}  {n}")).unwrap_or_else(|| tr!("Parameter wählen"));
+                let knopf = ui.add_enabled(akt_tx.is_some(), egui::Button::new(did_text)).on_hover_text(tr!("Bekannte Messwerte (DIDs) dieses Steuergeräts, aus der Fahrzeug-Datenbank"));
                 let popup_id = ui.make_persistent_id("scope_did_liste");
                 if knopf.clicked() {
                     ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -1112,13 +1112,11 @@ impl App {
                 let frisch = knopf.clicked();
                 egui::popup::popup_below_widget(ui, popup_id, &knopf, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                     ui.set_min_width(320.0);
-                    let Some(tx) = parse_hex(&self.scope_tx) else {
-                        ui.weak(tr!("Erst die Anfrage-ID (TX) eintragen, z. B. 0x7E0."));
+                    let Some(tx) = akt_tx else {
                         return;
                     };
-                    let liste = did_auswahl(&self.db, tx);
-                    if liste.is_empty() {
-                        ui.weak(tr!("Zu {a} sind keine Kennungen mit Namen bekannt — DID von Hand eintragen. Eigene Namen: Fahrzeug-Datenbank → Eigene Texte → Kennungs-Namen.", a = format!("{tx:#05x}")));
+                    if dids.is_empty() {
+                        ui.weak(tr!("Zu {a} sind keine Kennungen mit Namen bekannt — DID unten von Hand eintragen. Eigene Namen: Fahrzeug-Datenbank → Eigene Texte → Kennungs-Namen.", a = format!("{tx:#05x}")));
                     } else {
                         let feld = ui.add(egui::TextEdit::singleline(&mut self.scope_did_suche).hint_text(tr!("🔍 suchen …")).desired_width(f32::INFINITY));
                         if frisch {
@@ -1127,12 +1125,12 @@ impl App {
                     }
                     let suche = self.scope_did_suche.trim().to_lowercase();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (did, n) in liste {
+                        for (did, n) in &dids {
                             let zeile = format!("{did:04X}  {n}");
                             if !suche.is_empty() && !zeile.to_lowercase().contains(&suche) {
                                 continue;
                             }
-                            if ui.selectable_label(parse_hex(&self.scope_did) == Some(did), zeile).clicked() {
+                            if ui.selectable_label(Some(*did) == akt_did, zeile).clicked() {
                                 self.scope_did = format!("{did:#06x}");
                                 ui.memory_mut(|m| m.close_popup());
                                 if parse_hex(&self.scope_rx).is_none() {
@@ -1142,6 +1140,12 @@ impl App {
                         }
                     });
                 });
+                ui.label(tr!("hex:"));
+                ui.add_sized([56.0, 20.0], egui::TextEdit::singleline(&mut self.scope_did)).on_hover_text(tr!("DID von Hand (hex), falls nicht in der Liste"));
+                ui.label("TX");
+                ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
+                ui.label("RX");
+                ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_rx));
                 if ui.button(tr!("hinzufügen")).clicked() {
                     match (parse_hex(&self.scope_did), parse_hex(&self.scope_tx), parse_hex(&self.scope_rx)) {
                         (Some(did), Some(tx), Some(rx)) => self.scope_add_did_series(tx, rx, did),
