@@ -59,6 +59,35 @@ impl App {
         l
     }
 
+    /// Bekannte UDS-Steuergeräte (TX, RX, Name): aus dem laufenden Scan dieser
+    /// Sitzung ([`App::scan_results`], ohne Namen — die Suche liest sie nicht
+    /// einzeln aus) und dem letzten vollständigen Scan des Fahrzeugs (liefert
+    /// die Namen, auch für Geräte, die diese Sitzung noch nicht gefunden hat)
+    /// — wie [`Self::tp20_bekannte`] für TP 2.0.
+    pub(super) fn uds_bekannte(&mut self) -> Vec<(u16, u16, String)> {
+        if let Some((t, l)) = &self.uds_bekannt {
+            if t.elapsed() < std::time::Duration::from_secs(5) {
+                return l.clone();
+            }
+        }
+        let hist: Vec<(u16, u16, String)> = self
+            .active_vehicle
+            .as_deref()
+            .and_then(ecu_werkbank::history::letzter)
+            .map(|(_, r)| r.modules.iter().filter(|m| m.protocol == "UDS").filter_map(|m| uds_tx_rx(&m.can).map(|(tx, rx)| (tx, rx, m.name.clone()))).collect())
+            .unwrap_or_default();
+        let mut l: Vec<(u16, u16, String)> =
+            self.scan_results.iter().map(|&(tx, rx)| (tx, rx, hist.iter().find(|(t, _, _)| *t == tx).map(|(_, _, n)| n.clone()).unwrap_or_default())).collect();
+        for (tx, rx, name) in hist {
+            if !l.iter().any(|(x, _, _)| *x == tx) {
+                l.push((tx, rx, name));
+            }
+        }
+        l.sort_by_key(|(tx, _, _)| *tx);
+        self.uds_bekannt = Some((std::time::Instant::now(), l.clone()));
+        l
+    }
+
     /// Lesbarer Name einer Messwertblock-Kurve: Steuergerät · Block · eigener
     /// Feldname (sonst Blockname/„~Art“ und Feldnummer).
     pub(super) fn kwp_kanal_name(&mut self, addr: u8, block: u8, field: usize, art: Option<&str>) -> String {
@@ -1053,6 +1082,21 @@ impl App {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("+ UDS-DID:"));
+                let bekannte = self.uds_bekannte();
+                let akt_tx = parse_hex(&self.scope_tx);
+                let text = bekannte.iter().find(|(tx, _, _)| Some(*tx) == akt_tx).map(|(tx, _, n)| if n.is_empty() { format!("{tx:#06x}") } else { format!("{tx:#06x}  {n}") }).unwrap_or_else(|| tr!("Steuergerät wählen"));
+                egui::ComboBox::from_id_source("scope_uds_geraet").selected_text(text).width(190.0).show_ui(ui, |ui| {
+                    if bekannte.is_empty() {
+                        ui.weak(tr!("Erst scannen."));
+                    }
+                    for (tx, rx, n) in &bekannte {
+                        let zeile = if n.is_empty() { format!("{tx:#06x}") } else { format!("{tx:#06x}  {n}") };
+                        if ui.selectable_label(Some(*tx) == akt_tx, zeile).clicked() {
+                            self.scope_tx = format!("{tx:#x}");
+                            self.scope_rx = format!("{rx:#x}");
+                        }
+                    }
+                });
                 ui.add_sized([56.0, 20.0], egui::TextEdit::singleline(&mut self.scope_did));
                 ui.label("TX");
                 ui.add_sized([52.0, 20.0], egui::TextEdit::singleline(&mut self.scope_tx));
@@ -1258,6 +1302,13 @@ impl App {
 }
 
 
+/// TX/RX aus dem `can`-Feld eines UDS-[`ecu_werkbank::report::ModuleReport`]
+/// (Format `"0x7e0/0x7e8"`, siehe `report.rs`) lesen.
+fn uds_tx_rx(can: &str) -> Option<(u16, u16)> {
+    let (t, r) = can.split_once('/')?;
+    Some((parse_hex(t)?, parse_hex(r)?))
+}
+
 fn scope_skalen(series: &[Series], normiert: bool, t_start: f64) -> Vec<(&str, Vec<usize>)> {
     let mut gruppen: Vec<(&str, Vec<usize>)> = Vec::new();
     for (i, serie) in series.iter().enumerate() {
@@ -1334,6 +1385,33 @@ pub(super) fn did_auswahl(db: &LabelDb, tx: u16) -> Vec<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hintergrund::tests::testumgebung;
+
+    /// Wie beim TP-2.0-Pendant (`tp20_bekannte`): laufender Scan dieser Sitzung
+    /// (ohne Namen) und letzter vollständiger Scan (liefert die Namen, auch für
+    /// ein Gerät, das diese Sitzung noch nicht gefunden hat) ergänzen sich.
+    #[test]
+    fn uds_bekannte_kombiniert_laufenden_scan_mit_dem_letzten_scan_des_fahrzeugs() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-uds-bekannte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let v = ecu_werkbank::vehicle::create("T-UDS 1", "", "Demo").unwrap();
+        let m = ecu_werkbank::report::ModuleReport { protocol: "UDS".into(), address: Some(0x09), name: "Bordnetz".into(), can: "0x709/0x711".into(), ident: vec![], vin: None, dtcs: Some(Vec::new()) };
+        let mut r = ecu_werkbank::report::ScanReport { created: "10.12.2026 12:00".into(), timestamp: 1, modules: vec![m], ..Default::default() };
+        r.vehicle = v.key.clone();
+        ecu_werkbank::history::save(&r).unwrap();
+
+        let mut app = App::new();
+        app.set_active_vehicle(Some(v.key.clone()));
+        // in dieser Sitzung gefunden, aber noch nicht im letzten Scan (daher ohne Namen)
+        app.scan_results = vec![(0x715, 0x71d)];
+
+        let bekannte = app.uds_bekannte();
+        assert_eq!(bekannte, vec![(0x709, 0x711, "Bordnetz".to_string()), (0x715, 0x71d, String::new())]);
+
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
 
     #[test]
     fn scope_skalen_trennen_einheiten_und_beachten_das_zeitfenster() {

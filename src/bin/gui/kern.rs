@@ -470,6 +470,7 @@ impl App {
             tp_sweep_at: 0,
             tp_found: Vec::new(),
             tp20_bekannt: None,
+            uds_bekannt: None,
             voll_scan: false,
             tp_autostart: tabsel == "tp20",
             demo_autostart: tabsel.clone(),

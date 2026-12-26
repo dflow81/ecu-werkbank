@@ -74,6 +74,16 @@ pub(super) fn sperrgrund(aktion: rechte::Aktion, sim: bool) -> Option<String> {
     Some(tr!("Braucht Stufe „{a}“ – 🔓 oben rechts", a = aktion.mindeststufe().name()))
 }
 
+/// Enter gilt als „Absenden“, wenn eines der übergebenen Felder gerade durch
+/// Enter den Fokus verloren hat (Standard-egui-Idiom `lost_focus() && Enter`).
+/// `Response::lost_focus()` fragt den Fokus live ab, statt ihn einzufrieren —
+/// ein `request_focus()` auf dasselbe Feld VOR diesem Aufruf würde „gerade
+/// verloren“ sofort wieder aufheben. Deshalb immer zuerst prüfen, danach erst
+/// `request_focus()` aufrufen (siehe Anmeldefenster/PIN-Dialog).
+fn enter_abgesendet(antworten: &[&egui::Response], ui: &egui::Ui) -> bool {
+    antworten.iter().any(|r| r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 /// Knopf, der nur mit ausreichender Stufe aktiv ist; sonst ausgegraut mit Hinweis.
 pub(super) fn knopf(ui: &mut egui::Ui, aktion: rechte::Aktion, sim: bool, button: egui::Button) -> egui::Response {
     match sperrgrund(aktion, sim) {
@@ -100,6 +110,9 @@ pub(super) struct BenutzerUi {
     pin2: String,
     meldung: String,
     letzte_eingabe: std::time::Instant,
+    /// Namensfeld der Ersteinrichtung einmalig fokussiert (nicht jeden Rahmen,
+    /// sonst könnte man nie ins PIN-Feld wechseln)
+    ersteinrichtung_fokussiert: bool,
     /// PIN-Dialog zum Zurückholen der Stufe nach Leerlauf
     anheben: Option<String>,
     // Kontenverwaltung
@@ -131,6 +144,7 @@ impl BenutzerUi {
             pin2: String::new(),
             meldung: String::new(),
             letzte_eingabe: std::time::Instant::now(),
+            ersteinrichtung_fokussiert: false,
             anheben: None,
             neu_name: String::new(),
             neu_stufe: Stufe::Lesen,
@@ -200,10 +214,15 @@ impl App {
                     ui.strong(tr!("Erstes Konto einrichten"));
                     ui.label(tr!("Das erste Konto verwaltet die Benutzer und hat die Stufe „Codieren“. Weitere Konten legst du danach im Reiter „Benutzer“ an."));
                     ui.add_space(8.0);
-                    ui.add(egui::TextEdit::singleline(&mut b.name).hint_text(tr!("Name")).desired_width(220.0));
-                    ui.add(egui::TextEdit::singleline(&mut b.pin).password(true).hint_text(tr!("PIN (mindestens 4 Zeichen)")).desired_width(220.0));
-                    ui.add(egui::TextEdit::singleline(&mut b.pin2).password(true).hint_text(tr!("PIN wiederholen")).desired_width(220.0));
-                    if ui.button(tr!("Einrichten")).clicked() {
+                    let r_name = ui.add(egui::TextEdit::singleline(&mut b.name).hint_text(tr!("Name")).desired_width(220.0));
+                    if !b.ersteinrichtung_fokussiert {
+                        r_name.request_focus();
+                        b.ersteinrichtung_fokussiert = true;
+                    }
+                    let r_pin = ui.add(egui::TextEdit::singleline(&mut b.pin).password(true).hint_text(tr!("PIN (mindestens 4 Zeichen)")).desired_width(220.0));
+                    let r_pin2 = ui.add(egui::TextEdit::singleline(&mut b.pin2).password(true).hint_text(tr!("PIN wiederholen")).desired_width(220.0));
+                    let enter = enter_abgesendet(&[&r_name, &r_pin, &r_pin2], ui);
+                    if ui.button(tr!("Einrichten")).clicked() || enter {
                         if b.pin != b.pin2 {
                             b.meldung = tr!("Die beiden PINs sind verschieden.");
                         } else {
@@ -267,8 +286,9 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(tr!("PIN für {a}:", a = n));
                         let r = ui.add(egui::TextEdit::singleline(&mut b.pin).password(true).desired_width(160.0));
+                        let enter = enter_abgesendet(&[&r], ui);
                         r.request_focus();
-                        if ui.button(tr!("Anmelden")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        if ui.button(tr!("Anmelden")).clicked() || enter {
                             match b.konten().and_then(|k| k.finden(&n)).cloned().map(|k| rechte::pin_anmelden(&k, &b.pin)) {
                                 Some(Ok(())) => {
                                     b.angemeldet = true;
@@ -350,8 +370,9 @@ impl App {
         egui::Window::new(tr!("🔓 Stufe zurückholen")).collapsible(false).resizable(false).open(&mut offen).show(ctx, |ui| {
             ui.label(tr!("PIN:"));
             let r = ui.add(egui::TextEdit::singleline(&mut pin).password(true).desired_width(140.0));
+            let enter = enter_abgesendet(&[&r], ui);
             r.request_focus();
-            if ui.button(tr!("OK")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            if ui.button(tr!("OK")).clicked() || enter {
                 match rechte::anheben(&pin) {
                     Ok(()) => fertig = true,
                     Err(e) => self.status = format!("{e:#}"),
@@ -538,5 +559,74 @@ mod tests {
         let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
         let (g, an) = startzustand(Ok(Some(k)), false, false);
         assert_eq!(anmeldung_zustand(&g, an), Anmeldung::Auswahl);
+    }
+
+    fn enter_taste() -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enter_meldet_mit_pin_an_trotz_request_focus_jeden_rahmens() {
+        // Regressionstest für einen echten Bug: `Response::lost_focus()` fragt den
+        // Fokus-Zustand live ab (nicht eingefroren) — ein `request_focus()` auf
+        // dasselbe Feld VOR der Prüfung hebt „gerade verloren“ sofort wieder auf.
+        // Das PIN-Feld rief `request_focus()` bisher vor der Enter-Prüfung auf und
+        // konnte Enter dadurch nie erkennen.
+        let _s = ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        let mut app = App::new();
+        app.benutzer.geladen = Ok(Some(k));
+        app.benutzer.angemeldet = false;
+        app.benutzer.gewaehlt = Some("Meister".into());
+        app.benutzer.pin = "4711".into();
+        let ctx = egui::Context::default();
+        // Bild 1: Feld erscheint und bekommt den Fokus (wie nach einem Klick hinein).
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.anmeldefenster(ui, Anmeldung::Auswahl));
+        });
+        // Bild 2: Enter drücken, während das PIN-Feld aus Bild 1 fokussiert ist.
+        let _ = ctx.run(enter_taste(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.anmeldefenster(ui, Anmeldung::Auswahl));
+        });
+        assert!(app.benutzer.angemeldet, "Enter im PIN-Feld muss anmelden, auch wenn request_focus() bei jedem Bild erneut aufgerufen wird");
+    }
+
+    #[test]
+    fn enter_richtet_erstes_konto_ein() {
+        // Bisher fehlte im Ersteinrichtungs-Formular jede Enter-Behandlung —
+        // nur der Knopf „Einrichten“ konnte absenden.
+        let _s = ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::new();
+        app.benutzer.geladen = Ok(None);
+        app.benutzer.angemeldet = false;
+        app.benutzer.name = "Meister".into();
+        app.benutzer.pin = "4711".into();
+        app.benutzer.pin2 = "4711".into();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.anmeldefenster(ui, Anmeldung::Ersteinrichtung));
+        });
+        let _ = ctx.run(enter_taste(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.anmeldefenster(ui, Anmeldung::Ersteinrichtung));
+        });
+        assert!(app.benutzer.angemeldet, "Enter im Ersteinrichtungs-Formular muss das Konto anlegen und anmelden");
+    }
+
+    #[test]
+    fn enter_holt_stufe_im_pin_dialog_zurueck() {
+        let _s = ANMELDE_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let k = Konten::erstes_anlegen("Meister", "4711").unwrap();
+        rechte::anmelden(k.liste().first().unwrap());
+        rechte::leerlauf(std::time::Duration::from_secs(99_999), std::time::Duration::from_secs(60));
+        assert!(rechte::angemeldet().2 < rechte::angemeldet().1, "nach Leerlauf abgesunken");
+        let mut app = App::new();
+        app.benutzer.anheben = Some("4711".into());
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| app.pin_dialog(ctx));
+        let _ = ctx.run(enter_taste(), |ctx| app.pin_dialog(ctx));
+        assert_eq!(rechte::angemeldet().2, rechte::angemeldet().1, "Enter im PIN-Dialog muss die Stufe zurückholen");
     }
 }

@@ -988,6 +988,8 @@ struct App {
     tp_found: Vec<Tp20Found>,
     /// Zwischenspeicher der bekannten TP-2.0-Steuergeräte (Suche + letzter Scan), alle paar Sekunden neu
     tp20_bekannt: Option<(std::time::Instant, Vec<(u8, String)>)>,
+    /// Zwischenspeicher der bekannten UDS-Steuergeräte (TX, RX, Name; Suche + letzter Scan)
+    uds_bekannt: Option<(std::time::Instant, Vec<(u16, u16, String)>)>,
     /// Voller Suchlauf statt Schnell-Scan mit Fahrzeugprofil
     voll_scan: bool,
     /// Demo/Screenshot: Suche beim Start auslösen (VAG_TAB=tp20)
@@ -1494,11 +1496,43 @@ impl eframe::App for App {
         // füllen weiter den restlichen Platz.
         let tab = self.tab;
         egui::CentralPanel::default().show(ctx, |ui| {
+            let fokus = ctx.memory(|m| m.focused()).is_some();
+            let scroll = ui.input(|i| pfeiltasten_scroll(i, fokus));
+            if scroll != egui::Vec2::ZERO {
+                ui.scroll_with_delta(scroll);
+            }
             egui::ScrollArea::both().id_source(("reiter", tab)).auto_shrink([false, false]).show(ui, |ui| self.reiter_zeigen(ui))
         });
     }
 }
 
+
+/// Scroll-Versatz aus den Pfeiltasten für den aktuellen Reiter, wenn der Platz
+/// im Fenster nicht reicht — wie das Mausrad, das über `ScrollArea` schon von
+/// selbst funktioniert (es reagiert nur auf Hover, keinen Fokus). `fokus`:
+/// hat gerade ein Feld/Knopf die Tastatur (dann bewegen Pfeiltasten den
+/// Textcursor oder eine Auswahl, nicht die Seite). Vorzeichen wie bei
+/// [`egui::Ui::scroll_with_delta`]: positiv = Inhalt nach oben/links.
+fn pfeiltasten_scroll(i: &egui::InputState, fokus: bool) -> egui::Vec2 {
+    if fokus {
+        return egui::Vec2::ZERO;
+    }
+    const SCHRITT: f32 = 48.0;
+    let mut v = egui::Vec2::ZERO;
+    if i.key_pressed(egui::Key::ArrowDown) {
+        v.y -= SCHRITT;
+    }
+    if i.key_pressed(egui::Key::ArrowUp) {
+        v.y += SCHRITT;
+    }
+    if i.key_pressed(egui::Key::ArrowRight) {
+        v.x -= SCHRITT;
+    }
+    if i.key_pressed(egui::Key::ArrowLeft) {
+        v.x += SCHRITT;
+    }
+    v
+}
 
 fn parse_hex(s: &str) -> Option<u16> {
     let s = s.trim();
@@ -2228,3 +2262,42 @@ fn group_of(t: Tab) -> Option<usize> {
 // ---------------------------------------------------------------------------
 // Softwarestände, Nachrüstung, Partikelfilter, Fehlerbilder, Sicherheit
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arrow_eingabe(key: egui::Key) -> egui::RawInput {
+        egui::RawInput { events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], ..Default::default() }
+    }
+
+    #[test]
+    fn pfeiltasten_scrollen_nur_ohne_fokus() {
+        let ctx = egui::Context::default();
+        let mut ohne_fokus = egui::Vec2::ZERO;
+        let mut mit_fokus = egui::Vec2::ZERO;
+        let _ = ctx.run(arrow_eingabe(egui::Key::ArrowDown), |ctx| {
+            ohne_fokus = ctx.input(|i| pfeiltasten_scroll(i, false));
+            mit_fokus = ctx.input(|i| pfeiltasten_scroll(i, true));
+        });
+        assert_eq!(ohne_fokus, egui::vec2(0.0, -48.0), "Pfeil runter scrollt den Inhalt nach unten");
+        assert_eq!(mit_fokus, egui::Vec2::ZERO, "mit Fokus (z. B. Textfeld) bewegen Pfeiltasten den Cursor, nicht die Seite");
+    }
+
+    #[test]
+    fn pfeiltasten_scrollen_in_alle_richtungen() {
+        let ctx = egui::Context::default();
+        for (taste, erwartet) in [
+            (egui::Key::ArrowUp, egui::vec2(0.0, 48.0)),
+            (egui::Key::ArrowDown, egui::vec2(0.0, -48.0)),
+            (egui::Key::ArrowLeft, egui::vec2(48.0, 0.0)),
+            (egui::Key::ArrowRight, egui::vec2(-48.0, 0.0)),
+        ] {
+            let mut v = egui::Vec2::ZERO;
+            let _ = ctx.run(arrow_eingabe(taste), |ctx| {
+                v = ctx.input(|i| pfeiltasten_scroll(i, false));
+            });
+            assert_eq!(v, erwartet, "{taste:?}");
+        }
+    }
+}
