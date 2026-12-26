@@ -6,7 +6,16 @@ use super::*;
 use super::scope::did_auswahl;
 use ecu_werkbank::db::diagnosedaten::AsamZuordnung;
 use ecu_werkbank::db::eigen::mit_db;
-use ecu_werkbank::db::web_beleg::{self, WebErgebnis, WebVariante};
+use ecu_werkbank::db::web_beleg::{self, FehlerTreffer, WebErgebnis, WebVariante};
+
+/// Belegarten aus dem Web-Textkatalog, die zur Anpassung/Codierung gehören
+/// (VCDS-Kanalexporte, dokumentierte Anpassungsnamen, Vergleichsstände) —
+/// siehe `ui_modul_anpassung`.
+const WEB_BELEGARTEN_ANPASSUNG: &[&str] = &["VCDS ADPMAP", "VCDS ADPHEX", "Dokumentierter Anpassungsname", "Anpassungskarte Vergleichsstand"];
+
+/// Belegarten aus dem Web-Textkatalog, die zu Messwerten gehören — siehe
+/// `ui_modul_messwerte`.
+const WEB_BELEGARTEN_MESSWERTE: &[&str] = &["Messwertanzeige", "Dokumentierter Messwertname", "Messwertkarte Vergleichsstand"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModulReiter {
@@ -275,20 +284,37 @@ impl App {
             if let Some(code) = code_in(&line) {
                 let notes = self.repairs_for(&code);
                 self.dtc_row(ui, &line, &model, &notes);
-                let treffer: Vec<&web_beleg::WebBeleg> = web_belege.iter().filter(|b| b.belegart == "Fehlerbeobachtung" && (b.dtc == code || b.vag_fehlernummer == code)).collect();
-                if !treffer.is_empty() {
-                    ui.indent(("web_fehler", &line), |ui| {
-                        for b in treffer {
-                            egui::CollapsingHeader::new(tr!("🌐 Webbeleg")).id_source(("web_fehler_beleg", &line, b.tabelle.clone(), b.zeile)).show(ui, |ui| {
-                                self.ui_web_beleg_felder(ui, b);
-                            });
-                        }
-                    });
-                }
+                // `self.dtc_codes` trägt den exakten Code wie `uds::Dtc::code()`
+                // ihn liefert (bei Herstellercodes die volle interne VAG-Nummer,
+                // auch mit mehr als 5 Ziffern) — `code_in` als Rückfallebene nur
+                // für Zeilen außerhalb der UDS-Erfassung (z. B. TP 2.0).
+                let web_code = self.dtc_codes.get(&line).cloned().unwrap_or(code);
+                let treffer = web_beleg::fehler_treffer(&web_belege, &web_code);
+                self.ui_web_fehler_treffer(ui, &line, treffer);
             } else {
                 ui.monospace(line);
             }
         }
+    }
+
+    /// Anzeige zu [`web_beleg::fehler_treffer`] für eine Fehlerzeile: sichere
+    /// Treffer (interne Nummer bekannt und passend, oder einziger Kandidat)
+    /// als „Webbeleg“, unsichere (nur SAE-Code bekannt, mehrere Kandidaten
+    /// mit unterschiedlicher interner Nummer) deutlich als „Mögliche
+    /// Webbelege“ — nie stillschweigend einen davon auswählen.
+    fn ui_web_fehler_treffer(&mut self, ui: &mut egui::Ui, line: &str, treffer: FehlerTreffer) {
+        let (ueberschrift, liste) = match treffer {
+            FehlerTreffer::Keine => return,
+            FehlerTreffer::Sicher(v) => (tr!("🌐 Webbeleg"), v),
+            FehlerTreffer::Moeglich(v) => (tr!("🌐 Mögliche Webbelege (interne Nummer unbekannt)"), v),
+        };
+        ui.indent(("web_fehler", line), |ui| {
+            for b in liste {
+                egui::CollapsingHeader::new(format!("{ueberschrift} · {}", b.belegart)).id_source(("web_fehler_beleg", line, b.tabelle.clone(), b.zeile)).show(ui, |ui| {
+                    self.ui_web_beleg_felder(ui, b);
+                });
+            }
+        });
     }
 
     fn ui_modul_identifikation(&mut self, ui: &mut egui::Ui, m: &ecu_werkbank::report::ModuleReport) {
@@ -455,6 +481,7 @@ impl App {
                     }
                 }
             });
+            self.ui_web_belege_abschnitt(ui, m, "anpassung_tp20", WEB_BELEGARTEN_ANPASSUNG);
             return;
         }
         let Some((tx, _rx)) = ecu_werkbank::profil::parse_can(&m.can) else {
@@ -471,6 +498,31 @@ impl App {
                     self.svc_rx = format!("{rx:#05x}");
                 }
                 self.tab = Tab::Service;
+            }
+        });
+        self.ui_web_belege_abschnitt(ui, m, "anpassung_uds", WEB_BELEGARTEN_ANPASSUNG);
+    }
+
+    /// Zeigt die Web-Diagnosenachweise einer bereits eindeutigen Variante
+    /// (siehe `web_belege_fuer_modul`), gefiltert auf die für diesen Reiter
+    /// passenden Belegarten — rein informativ, wie bei `ui_diagnosenachweise`:
+    /// bei Mehrdeutigkeit bleibt der Abschnitt leer, die Auswahl trifft man
+    /// unter Identifikation. Leer bei keinen Treffern (kein eigener Hinweis
+    /// nötig, der Reiter hat sonst schon genug Platzhaltertexte). `tag`
+    /// unterscheidet die egui-ID der Aufrufstellen voneinander.
+    fn ui_web_belege_abschnitt(&mut self, ui: &mut egui::Ui, m: &ecu_werkbank::report::ModuleReport, tag: &'static str, belegarten: &'static [&'static str]) {
+        let belege: Vec<web_beleg::WebBeleg> = self.web_belege_fuer_modul(m).into_iter().filter(|b| belegarten.contains(&b.belegart.as_str())).collect();
+        if belege.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(tr!("🌐 Diagnosenachweise zu dieser Variante ({n})", n = belege.len())).id_source(("web_belege_abschnitt", tag)).show(ui, |ui| {
+            for b in &belege {
+                egui::CollapsingHeader::new(format!("{} · {}", b.belegart, b.tabelle)).id_source(("web_belege_abschnitt_item", b.tabelle.clone(), b.zeile)).show(ui, |ui| {
+                    self.ui_web_beleg_felder(ui, b);
+                });
             }
         });
     }
@@ -506,6 +558,7 @@ impl App {
                 self.tp_addr = format!("{a:#04x}");
             }
             self.ui_tp20_messwertblock(ui);
+            self.ui_web_belege_abschnitt(ui, m, "messwerte_tp20", WEB_BELEGARTEN_MESSWERTE);
             return;
         }
         let Some((tx, rx)) = ecu_werkbank::profil::parse_can(&m.can) else {
@@ -513,6 +566,7 @@ impl App {
             return;
         };
         self.ui_modul_messwerte_uds(ui, m, tx, rx);
+        self.ui_web_belege_abschnitt(ui, m, "messwerte_uds", WEB_BELEGARTEN_MESSWERTE);
     }
 
     /// Kompakte Liste: Kennung + Name (ggf. mit Einheit), Wert; „Alle
