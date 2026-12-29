@@ -2,6 +2,13 @@
 
 Alle für Nutzer wichtigen Änderungen. Neueste oben.
 
+## Unveröffentlicht
+
+### Neu
+- **Erste Daten für einen Audi** (nur lesen): `daten/community/audi/a6-c7.toml`, am eigenen A6 C7 (Modelljahr 2018)
+  geprüft — Kombi 4G8 920 934 R: km und Tage bis bzw. seit Ölservice; Gateway 4G8 907 468 K: Batterie-Bilanz
+  und Durchsatz; Heckklappe 4G9 959 107 C: Zähler, Schloss und Verhalten der Tasten am Schlüssel und an der Fahrertür.
+
 ## 1.10.2 — 20.12.2026
 
 ### Neu

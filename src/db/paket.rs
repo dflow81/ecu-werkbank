@@ -595,6 +595,7 @@ impl Db {
 
 /// Community-Daten, die mit dem Programm ausgeliefert werden (offen lizenziert).
 pub const COMMUNITY: &[(&str, &str)] = &[
+    ("audi/a6-c7.toml", include_str!("../../daten/community/audi/a6-c7.toml")),
     ("vw/adressliste.toml", include_str!("../../daten/community/vw/adressliste.toml")),
     ("vw/kombi-service.toml", include_str!("../../daten/community/vw/kombi-service.toml")),
 ];
@@ -926,5 +927,31 @@ max = 2000.0
         assert_eq!(wert(&golf, Art::KmSeitOelwechsel, &[0x00, 0xCA]), Some(20200.0));
         assert_eq!(wert(&golf, Art::TageSeitOelwechsel, &[0x01, 0xF0]), Some(496.0));
         assert!(golf.werte.iter().all(|w| w.art != Art::KmBisInspektion));
+    }
+
+    #[test]
+    fn audi_a6_c7_am_eigenen_auto_geprueft() {
+        use crate::service::Art;
+        let db = Db::im_speicher().unwrap();
+        db.community_uebernehmen().unwrap();
+        // Rohwerte ausgedacht, Aufbau wie am Auto
+        let kombi = db.wissen_zur_teilenummer_an("4G8 920 934 R", Some(0x17)).unwrap().unwrap().service.unwrap();
+        assert!(!kombi.kann_zuruecksetzen(), "nur lesen");
+        let wert = |art: Art, roh: &[u8]| kombi.werte.iter().find(|w| w.art == art).and_then(|w| w.aus(roh));
+        assert_eq!(wert(Art::KmSeitOelwechsel, &[0x00, 0x05]), Some(500.0));
+        assert_eq!(wert(Art::KmBisOelwechsel, &[0x38, 0xA4]), Some(14500.0));
+        assert_eq!(wert(Art::KmBisOelwechsel, &[0xFF, 0x9C]), Some(-100.0), "überfällig");
+        assert_eq!(wert(Art::TageSeitOelwechsel, &[0x00, 0x0A]), Some(10.0));
+        assert_eq!(wert(Art::TageBisOelwechsel, &[0x01, 0x63]), Some(355.0));
+        // Batterie: 3 Byte, 0,1 Ah, Nullpunkt bei 10 000 Ah
+        let gateway = db.wissen_zur_teilenummer_an("4G8907468K", Some(0x19)).unwrap().unwrap();
+        let bilanz = gateway.dids.iter().find(|d| d.did == 0x2A17).unwrap();
+        let ah = |roh: &[u8]| crate::raw_to_f64(roh) * bilanz.faktor + bilanz.offset;
+        assert!((ah(&[0x01, 0x86, 0xA0])).abs() < 1e-6);
+        assert!((ah(&[0x01, 0x86, 0x3C]) + 10.0).abs() < 1e-6, "entladen ist negativ");
+        // Heckklappe: Bit 1 Antippen öffnet, Bit 2 Halten schließt, Bit 3 Antippen schließt
+        let klappe = db.wissen_zur_teilenummer_an("4G9959107C", Some(0x6D)).unwrap().unwrap();
+        let taste = klappe.dids.iter().find(|d| d.did == 0x286B).unwrap();
+        assert_eq!(taste.texte.iter().map(|t| t.wert).collect::<Vec<_>>(), [0x06, 0x0A]);
     }
 }

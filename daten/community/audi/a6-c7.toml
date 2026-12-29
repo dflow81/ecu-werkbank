@@ -1,0 +1,110 @@
+# Audi A6 C7 (Typ 4G, Facelift, Modelljahr 2018, 2.0 TDI) — NUR LESEN.
+#
+# Eigene Bezeichnungen, keine Texte aus Werkstatt-Programmen. Aufgenommen ist nur,
+# was am Auto geprüft wurde (27.12.2026, mit einem ELM327). Wonach zu suchen war,
+# zeigten VCDS-Auszüge, die andere Fahrer in Foren veröffentlicht haben.
+#
+#   Kombi 4G8 920 934 R (0x714 → 0x77E)
+#     Dieselben Kennungen wie beim Polo (vw/kombi-service.toml), hier für den Ölservice:
+#     0x2243 × 100 km + 0x2260 = 15 000 km, das ist 0x22A0 (Einheit 100 km)
+#     0x2244 + 0x2261 = 365 Tage, das ist 0x22A1
+#     0x22A7 passt zum Tag, an dem die Inspektion zurückgestellt wurde
+#   Gateway 4G8 907 468 K (0x710 → 0x77A)
+#     0x2A17 und 0x2A18 stehen mit denselben Zahlen im Batterie-Verlauf (0x0493);
+#     dort ohne den Abzug von 10 000 Ah. Der nächste, noch leere Eintrag steht dort
+#     auf 09999, der Nullpunkt liegt also bei 10 000 Ah
+#   Heckklappe 4G9 959 107 C (0x723 → 0x78D)
+#     0x2869, Taste an der Fahrertür, auf 06: Antippen öffnet, Halten schließt.
+#     0x286B, Taste am Schlüssel: Auf 06 bewirkte Antippen bei offener Klappe nichts,
+#     seit 0A schließt es sie. Zum Öffnen drückt man weiterhin etwa eine Sekunde.
+#     Dazu passt je ein Bit: 1 Antippen öffnet, 2 Halten schließt, 3 Antippen
+#     schließt. Bit 0 wäre demnach „Halten öffnet“, nicht ausprobiert.
+#     0x2847 bis 0x284A zählen bei jeder Betätigung hoch.
+#     0x2854 ist 03 bei geschlossener und 00 bei offener Klappe.
+
+[quelle]
+name = "Audi A6 C7: Kombi, Batterie, Heckklappe"
+version = "1"
+lizenz = "CC0-1.0"
+herkunft = "Am eigenen Auto gelesen und geprüft (27.12.2026), eigene Bezeichnungen"
+
+[[hersteller]]
+name = "Audi"
+wmi = ["WAU"]
+
+# ── Service-Anzeige: Ölservice und Inspektion ──────────────────────────────
+[[hersteller.steuergeraet]]
+adresse = 0x17
+name = "Kombiinstrument"
+protokoll = "UDS"
+tx = 0x714
+rx = 0x77E
+teilenummer = "4G8920934R"
+dids = [
+    { did = 0x2243, name = "Strecke seit Ölservice", einheit = "km", faktor = 100.0 },
+    { did = 0x2244, name = "Tage seit Ölservice", einheit = "d" },
+    { did = 0x2260, name = "Strecke bis Ölservice", einheit = "km" },
+    { did = 0x2261, name = "Tage bis Ölservice", einheit = "d" },
+    { did = 0x22A0, name = "Ölservice-Intervall Strecke", einheit = "km", faktor = 100.0 },
+    { did = 0x22A1, name = "Ölservice-Intervall Zeit", einheit = "d" },
+    { did = 0x22A7, name = "Tage seit Inspektion", einheit = "d" },
+]
+
+[hersteller.steuergeraet.service]
+tx = 0x714
+rx = 0x77E
+sitzung = 0x03
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_bis_oelwechsel"
+did = 0x2260
+laenge = 2
+vorzeichen = true
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_bis_oelwechsel"
+did = 0x2261
+laenge = 2
+vorzeichen = true
+
+[[hersteller.steuergeraet.service.werte]]
+art = "km_seit_oelwechsel"
+did = 0x2243
+laenge = 2
+faktor = 100.0
+
+[[hersteller.steuergeraet.service.werte]]
+art = "tage_seit_oelwechsel"
+did = 0x2244
+laenge = 2
+
+# ── Batterie-Bilanz im Gateway ─────────────────────────────────────────────
+[[hersteller.steuergeraet]]
+adresse = 0x19
+name = "Gateway"
+protokoll = "UDS"
+tx = 0x710
+rx = 0x77A
+teilenummer = "4G8907468K"
+dids = [
+    { did = 0x2A17, name = "Batterie: Bilanz seit dem Anlernen", einheit = "Ah", faktor = 0.1, offset = -10000 },
+    { did = 0x2A18, name = "Batterie: Durchsatz seit dem Anlernen", einheit = "Ah", faktor = 0.1 },
+]
+
+# ── Elektrische Heckklappe ─────────────────────────────────────────────────
+[[hersteller.steuergeraet]]
+adresse = 0x6D
+name = "Heckklappe"
+protokoll = "UDS"
+tx = 0x723
+rx = 0x78D
+teilenummer = "4G9959107C"
+dids = [
+    { did = 0x2847, name = "Zähler: Taste an der Fahrertür" },
+    { did = 0x2848, name = "Zähler: Taste am Schlüssel" },
+    { did = 0x2849, name = "Zähler: Öffnungen" },
+    { did = 0x284A, name = "Zähler: Schließungen" },
+    { did = 0x2854, name = "Schloss der Heckklappe", texte = [{ wert = 0, text = "offen" }, { wert = 3, text = "geschlossen" }] },
+    { did = 0x2869, name = "Taste an der Fahrertür", texte = [{ wert = 0x06, text = "Antippen öffnet, Halten schließt" }] },
+    { did = 0x286B, name = "Taste am Schlüssel", texte = [{ wert = 0x06, text = "Antippen schließt nicht" }, { wert = 0x0A, text = "Antippen schließt" }] },
+]
