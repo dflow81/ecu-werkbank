@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(c, 200);
         assert_eq!(v["schema_version"], super::super::SCHEMA_VERSION);
         let (_, h) = antworten(&db, "GET", "/api/v1/hersteller");
-        let vw = h[0]["id"].as_i64().unwrap();
+        let vw = h.as_array().unwrap().iter().find(|e| e["name"] == "Volkswagen").unwrap()["id"].as_i64().unwrap();
         let (c, sg) = antworten(&db, "GET", &format!("/api/v1/hersteller/{vw}/steuergeraete"));
         assert_eq!(c, 200);
         let bordnetz = sg.as_array().unwrap().iter().find(|e| e["adresse"] == 9).unwrap();
