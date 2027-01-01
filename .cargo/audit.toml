@@ -1,0 +1,12 @@
+[advisories]
+# Nicht durch uns behebbar: kommt transitiv über accesskit_unix/atspi (zbus 3.15.2,
+# Barrierefreiheit von egui/eframe) und ashpd (zbus 5.19.0, Datei-Dialog von rfd).
+# `cargo update` findet keine kompatible neuere Version — der Fix müsste von dort
+# kommen (Wechsel auf zbus >=5.19.1 bzw. >=6.9.0). Wieder aufnehmen, sobald das
+# möglich ist (stichprobenartig mit `cargo audit` nachprüfen, z. B. alle paar Monate).
+ignore = [
+    "RUSTSEC-2026-0724", # zbus: Nachricht mit unbekanntem Header-Feld kann D-Bus-Verbindung kappen
+    "RUSTSEC-2026-0740", # zbus: eine Nachricht kann D-Bus-Verbindung kappen oder Speicher aufbrauchen
+    "RUSTSEC-2026-0752", # zbus: Deadlock kann einen D-Bus-Dienst lahmlegen
+    "RUSTSEC-2026-0741", # zvariant: nicht vertrauenswürdige Daten können Speicher aufbrauchen oder abstürzen
+]
