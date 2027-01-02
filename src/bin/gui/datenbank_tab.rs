@@ -252,6 +252,12 @@ impl App {
             }
             ZipAuswahl::NurZip(mut zips) => {
                 self.tab = Tab::Datenbank;
+                // `sicherung_ansehen` tut nichts, solange eine Sicherung gelesen wird: dann
+                // die ganze Auswahl abweisen, statt die erste ZIP stillschweigend zu verlieren
+                if self.ds_inhalt_job.is_some() {
+                    self.status = tr!("Bitte warten, bis die aktuelle Sicherung gelesen ist, und dann erneut auswählen.");
+                    return;
+                }
                 let erstes = zips.remove(0);
                 self.dbs.zip_warteschlange = zips;
                 self.sicherung_ansehen(erstes);
