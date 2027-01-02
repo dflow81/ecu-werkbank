@@ -117,7 +117,21 @@ pub fn suche(pfad: &Path, filter: &KatalogFilter, nach_id: i64, grenze: u32) -> 
         args.push(Box::new(filter.datei.clone()));
     }
     if !filter.kennung.is_empty() {
-        bedingungen.push(format!("z.kennung = ?{}", args.len() + 1));
+        // Numerisch vergleichen (führende Nullen egal), wenn die Eingabe rein
+        // numerisch ist — "98291" muss auch eine als "098291" gespeicherte
+        // Kennung finden, und umgekehrt (siehe Design-Beispiel „RF/FFMUX/5").
+        // Ist die Eingabe nicht rein numerisch (z. B. eine alphanumerische
+        // Kennung), bleibt es beim exakten Textvergleich — ein numerischer
+        // Vergleich würde dafür über `CAST(... AS INTEGER)` ohnehin nur 0
+        // liefern und falsch matchen.
+        if filter.kennung.chars().all(|c| c.is_ascii_digit()) {
+            bedingungen.push(format!(
+                "(z.kennung = ?{a} OR (z.kennung != '' AND z.kennung NOT GLOB '*[^0-9]*' AND CAST(z.kennung AS INTEGER) = CAST(?{a} AS INTEGER)))",
+                a = args.len() + 1
+            ));
+        } else {
+            bedingungen.push(format!("z.kennung = ?{}", args.len() + 1));
+        }
         args.push(Box::new(filter.kennung.clone()));
     }
     if !filter.abschnitt.is_empty() {
@@ -500,6 +514,39 @@ pub(crate) mod tests {
         ]);
         let filter = KatalogFilter { kennung: "019512".into(), ..Default::default() };
         assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), vec!["019512"]);
+    }
+
+    /// Führende Nullen egal — Design-Beispiel „RF/FFMUX/5": Suche nach
+    /// `98291` muss die als `098291` gespeicherte Kennung finden (und
+    /// umgekehrt), numerischer statt Text-Vergleich.
+    #[test]
+    fn filter_kennung_vergleicht_numerisch_fuehrende_nullen_egal() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_mit_zeilen(&dir, &[
+            (1, "TXT", "1", "098291", "Spannung Klemme 30"),
+            (1, "TXT", "2", "000009", "andere Kennung"),
+        ]);
+        let filter = KatalogFilter { kennung: "98291".into(), ..Default::default() };
+        assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), vec!["098291"]);
+        // und umgekehrt: mit führenden Nullen gesucht, ohne gespeichert
+        let dir2 = testverzeichnis("katalog");
+        let pfad2 = fixture_mit_zeilen(&dir2, &[(1, "TXT", "1", "9", "ohne führende Null")]);
+        let filter2 = KatalogFilter { kennung: "00009".into(), ..Default::default() };
+        assert_eq!(kennungen(&suche(&pfad2, &filter2, 0, 10).unwrap()), vec!["9"]);
+    }
+
+    /// Eine nicht rein numerische Eingabe bleibt exakter Textvergleich — ein
+    /// numerischer Vergleich würde `CAST('AB12' AS INTEGER)` zu `0` machen und
+    /// jede andere nicht-numerische Kennung fälschlich treffen.
+    #[test]
+    fn filter_kennung_alphanumerisch_bleibt_exakter_textvergleich() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_mit_zeilen(&dir, &[
+            (1, "TXT", "1", "AB12", "eins"),
+            (1, "TXT", "2", "XY99", "zwei — auch nicht numerisch, darf nicht mittreffen"),
+        ]);
+        let filter = KatalogFilter { kennung: "AB12".into(), ..Default::default() };
+        assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), vec!["AB12"]);
     }
 
     #[test]
