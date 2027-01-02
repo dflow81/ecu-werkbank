@@ -467,7 +467,13 @@ impl App {
             self.sicherung_quelle_uebernehmen(zip.clone(), id, ersetzen);
         }
         if schliessen {
-            self.ds_inhalt = None;
+            // ZIP-Warteschlange aus „Datei importieren…“: nächste Sicherung gleich anzeigen
+            if self.dbs.zip_warteschlange.is_empty() {
+                self.ds_inhalt = None;
+            } else {
+                let naechste = self.dbs.zip_warteschlange.remove(0);
+                self.sicherung_ansehen(naechste);
+            }
         }
     }
 

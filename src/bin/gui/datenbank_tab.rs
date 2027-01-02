@@ -100,6 +100,8 @@ pub(super) struct DatenbankSeite {
     /// gewählte Quelle zum Ansehen/Bearbeiten und ihr Inhalt
     quelle: Option<i64>,
     inhalt: Option<Inhalt>,
+    /// weitere ZIP-Sicherungen aus „Datei importieren…“, nacheinander nach dem Schließen der Ansicht
+    pub(super) zip_warteschlange: Vec<PathBuf>,
     filter: String,
     bearbeitung: Option<Bearbeitung>,
     teil_suche: String,
@@ -169,6 +171,7 @@ impl Default for DatenbankSeite {
             vorschau: None,
             quelle: None,
             inhalt: None,
+            zip_warteschlange: Vec::new(),
             filter: String::new(),
             bearbeitung: None,
             teil_suche: String::new(),
@@ -209,6 +212,30 @@ struct KatalogExportAnsicht {
     bezuege: HashMap<i64, Vec<db::katalog_extern::KatalogBezugTreffer>>,
 }
 
+/// Ergebnis der Prüfung einer Dateiauswahl auf ECUWerkbank-Sicherungs-ZIPs.
+#[derive(Debug, PartialEq)]
+enum ZipAuswahl {
+    /// keine der Dateien ist eine ZIP-Datei: normaler Import
+    KeineZip,
+    /// nur ZIP-Dateien (Reihenfolge der Auswahl bleibt erhalten)
+    NurZip(Vec<PathBuf>),
+    /// ZIPs zusammen mit anderen Dateien: wird abgelehnt, nicht aufgeteilt
+    Gemischt,
+}
+
+/// Erkennt, ob eine Dateiauswahl ZIP-Sicherungen enthält (Endung ohne Rücksicht auf Groß-/Kleinschreibung).
+fn zip_auswahl_art(dateien: &[PathBuf]) -> ZipAuswahl {
+    let ist_zip = |p: &PathBuf| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let zips: Vec<PathBuf> = dateien.iter().filter(|p| ist_zip(p)).cloned().collect();
+    if zips.is_empty() {
+        ZipAuswahl::KeineZip
+    } else if zips.len() == dateien.len() {
+        ZipAuswahl::NurZip(zips)
+    } else {
+        ZipAuswahl::Gemischt
+    }
+}
+
 impl App {
     /// Dateien prüfen: Vorschau in einer leeren Datenbank im Speicher (eigene Daten bleiben unberührt).
     /// Läuft in einem eigenen Thread; die lange Prüfung braucht die eigene
@@ -217,6 +244,20 @@ impl App {
     pub(super) fn db_dateien_importieren(&mut self, dateien: Vec<PathBuf>) {
         if dateien.is_empty() {
             return;
+        }
+        match zip_auswahl_art(&dateien) {
+            ZipAuswahl::Gemischt => {
+                self.status = tr!("ZIP-Sicherungen bitte einzeln auswählen, nicht zusammen mit anderen Dateien.");
+                return;
+            }
+            ZipAuswahl::NurZip(mut zips) => {
+                self.tab = Tab::Datenbank;
+                let erstes = zips.remove(0);
+                self.dbs.zip_warteschlange = zips;
+                self.sicherung_ansehen(erstes);
+                return;
+            }
+            ZipAuswahl::KeineZip => {}
         }
         self.tab = Tab::Datenbank;
         if let Some(a) = &self.dbs.auftrag {
@@ -508,7 +549,7 @@ impl App {
             ui.label(tr!("Lizenz:"));
             ui.add(egui::TextEdit::singleline(&mut self.dbs.lizenz).desired_width(100.0).hint_text(tr!("z. B. MIT"))).on_hover_text(tr!("Für DBC und CSV. Ohne Angabe bleiben die Daten nur bei dir."));
             if ui.button(tr!("📂 Datei importieren…")).clicked() {
-                let mut endungen: Vec<String> = ["dbc", "toml", "json", "csv", "odx", "pdx"].map(String::from).to_vec();
+                let mut endungen: Vec<String> = ["dbc", "toml", "json", "csv", "odx", "pdx", "zip"].map(String::from).to_vec();
                 // eigene Formate der Plugin-Importer
                 endungen.extend(ecu_werkbank::plugins::importer_endungen());
                 if let Some(v) = rfd::FileDialog::new().add_filter(tr!("Fahrzeugdaten"), &endungen).pick_files() {
@@ -1837,6 +1878,16 @@ mod tests {
     use super::*;
     use crate::hintergrund::tests::testumgebung;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn erkennt_reine_zip_gemischte_und_keine_zip_auswahl() {
+        let zip = |n: &str| PathBuf::from(n).with_extension("zip");
+        let other = |n: &str| PathBuf::from(n).with_extension("toml");
+        assert_eq!(zip_auswahl_art(&[other("a")]), ZipAuswahl::KeineZip);
+        assert!(matches!(zip_auswahl_art(&[zip("a"), zip("b")]), ZipAuswahl::NurZip(v) if v.len() == 2));
+        assert_eq!(zip_auswahl_art(&[zip("a"), other("b")]), ZipAuswahl::Gemischt);
+        assert!(matches!(zip_auswahl_art(&[PathBuf::from("X.ZIP")]), ZipAuswahl::NurZip(v) if v.len() == 1));
+    }
 
     /// Scheitert die Prüfung selbst (z. B. Datenbank gesperrt), ist das ein Fehler —
     /// nicht „die Datenbank hat sich geändert“.
