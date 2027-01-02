@@ -42,3 +42,6 @@ Scan-*.txt
 *.sqlite-wal
 *.sqlite-shm
 *-klartext.toml
+
+# Arbeitsbereich für subagent-driven-development (Ablage, kein Teil des Repos)
+/.superpowers/
