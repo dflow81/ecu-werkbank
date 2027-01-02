@@ -160,6 +160,19 @@ pub(super) struct DatenbankSeite {
     katalog_ext_details: Option<Result<KatalogAnsicht, String>>,
     /// Detailansicht wird im Hintergrund geladen
     katalog_ansicht_job: Option<mpsc::Receiver<Result<KatalogAnsicht, String>>>,
+    /// Addendum: Originaltext eines Exports (`original_txt`), erst nach Klick auf
+    /// „Quelltext anzeigen" geladen (kann mehrere MB groß sein) — (Dateiname, Text).
+    katalog_original_txt: Option<Result<(String, String), String>>,
+    katalog_original_txt_job: Option<mpsc::Receiver<Result<(String, String), String>>>,
+    /// Addendum: Referenzdokumente (`quellendokument`) — gewähltes Dokument und sein
+    /// Inhalt (Name, Text), ebenfalls erst nach Klick geladen.
+    katalog_doc_gewaehlt: String,
+    katalog_doc_text: Option<Result<(String, String), String>>,
+    katalog_doc_job: Option<mpsc::Receiver<Result<(String, String), String>>>,
+    /// Addendum: UDS-Belege (`uds_beleg`) nach DID, gruppiert nach Kontext —
+    /// `uds_beleg` ist eine kleine Tabelle (9 Zeilen real geprüft), daher synchron.
+    katalog_uds_did: String,
+    katalog_uds_ergebnis: Option<Result<Vec<(String, Vec<db::katalog_extern::UdsBeleg>)>, String>>,
 }
 
 impl Default for DatenbankSeite {
@@ -208,6 +221,13 @@ impl Default for DatenbankSeite {
             katalog_such_job: None,
             katalog_ext_details: None,
             katalog_ansicht_job: None,
+            katalog_original_txt: None,
+            katalog_original_txt_job: None,
+            katalog_doc_gewaehlt: String::new(),
+            katalog_doc_text: None,
+            katalog_doc_job: None,
+            katalog_uds_did: String::new(),
+            katalog_uds_ergebnis: None,
         }
     }
 }
@@ -1397,6 +1417,44 @@ impl App {
         if let Some(r) = katalog_ext_abholen(&mut self.dbs.katalog_ansicht_job, ctx) {
             self.dbs.katalog_ext_details = Some(r);
         }
+        if let Some(r) = katalog_ext_abholen(&mut self.dbs.katalog_original_txt_job, ctx) {
+            self.dbs.katalog_original_txt = Some(r);
+        }
+        if let Some(r) = katalog_ext_abholen(&mut self.dbs.katalog_doc_job, ctx) {
+            self.dbs.katalog_doc_text = Some(r);
+        }
+    }
+
+    /// Originaltext eines Exports im Hintergrund laden (kann mehrere MB groß
+    /// sein) — siehe „Quelltext anzeigen" in [`Self::ui_db_katalog_ansicht`].
+    fn katalog_original_txt_anzeigen(&mut self, pfad: PathBuf, datei: String) {
+        self.dbs.katalog_original_txt = None;
+        let fuer_ergebnis = datei.clone();
+        self.dbs.katalog_original_txt_job = Some(katalog_ext_faden(move || {
+            let text = db::katalog_extern::original_txt_lesen(&pfad, &datei)?;
+            Ok((fuer_ergebnis, text))
+        }));
+    }
+
+    /// Inhalt eines Referenzdokuments (`quellendokument`) im Hintergrund laden
+    /// (bis zu mehreren MB groß) — siehe „📄 Referenzdokumente" in
+    /// [`Self::ui_db_katalog_extern`].
+    fn katalog_doc_anzeigen(&mut self, pfad: PathBuf, name: String) {
+        self.dbs.katalog_doc_text = None;
+        let fuer_ergebnis = name.clone();
+        self.dbs.katalog_doc_job = Some(katalog_ext_faden(move || {
+            let text = db::katalog_extern::quellendokument_lesen(&pfad, &name)?;
+            Ok((fuer_ergebnis, text))
+        }));
+    }
+
+    /// `uds_beleg` nach der aktuell eingegebenen DID durchsuchen, nach `kontext`
+    /// gruppiert — `uds_beleg` ist eine kleine Tabelle, daher synchron, siehe
+    /// [`Self::ui_db_katalog_uds_belege`]. Eigene Methode statt Inline-Code im
+    /// Render-Pfad, damit ein Test sie ohne simulierten Klick aufrufen kann.
+    fn katalog_uds_suchen(&mut self, pfad: &std::path::Path) {
+        let r = db::katalog_extern::uds_belege_fuer_did(pfad, &self.dbs.katalog_uds_did).map(db::katalog_extern::gruppiert_nach_kontext).map_err(|e| format!("{e:#}"));
+        self.dbs.katalog_uds_ergebnis = Some(r);
     }
 
     /// Suche im Hintergrund starten; die alte Trefferliste und Detailansicht verschwinden.
@@ -1410,6 +1468,9 @@ impl App {
     fn katalog_ext_oeffnen(&mut self, pfad: PathBuf, export_id: i64, einstieg: KatalogEinstieg) {
         if !matches!(&self.dbs.katalog_ext_details, Some(Ok(a)) if a.export_id == export_id) {
             self.dbs.katalog_ext_details = None;
+            // gehört zum vorherigen Export, nicht mehr gültig
+            self.dbs.katalog_original_txt = None;
+            self.dbs.katalog_original_txt_job = None;
         }
         self.dbs.katalog_ansicht_job = Some(katalog_ext_faden(move || katalog_ext_ansicht(&pfad, export_id, einstieg)));
     }
@@ -1420,6 +1481,102 @@ impl App {
         self.dbs.katalog_such_job = None;
         self.dbs.katalog_ext_details = None;
         self.dbs.katalog_ansicht_job = None;
+        self.dbs.katalog_original_txt = None;
+        self.dbs.katalog_original_txt_job = None;
+    }
+
+    /// Addendum: Referenzdokumente des Katalogs (`quellendokument`, 30 Zeilen
+    /// real geprüft) — Name+Format synchron gelesen (kleine Tabelle, kein
+    /// Hintergrundauftrag nötig), der eigentliche Inhalt (bis zu mehreren MB)
+    /// erst nach Klick auf „Quelltext anzeigen", im Hintergrund.
+    fn ui_db_katalog_referenzdokumente(&mut self, ui: &mut egui::Ui, pfad: &std::path::Path) {
+        let dokumente = db::katalog_extern::quellendokumente(pfad).unwrap_or_default();
+        if dokumente.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(tr!("📄 Referenzdokumente")).id_source("katalog_doc_header").default_open(true).show(ui, |ui| {
+            if self.dbs.katalog_doc_gewaehlt.is_empty() || !dokumente.iter().any(|(n, _)| *n == self.dbs.katalog_doc_gewaehlt) {
+                self.dbs.katalog_doc_gewaehlt = dokumente[0].0.clone();
+            }
+            let mut anzeigen = false;
+            ui.horizontal_wrapped(|ui| {
+                let aktuell = self.dbs.katalog_doc_gewaehlt.clone();
+                egui::ComboBox::from_id_source("katalog_doc_gewaehlt").selected_text(aktuell).width(320.0).show_ui(ui, |ui| {
+                    for (name, format) in &dokumente {
+                        ui.selectable_value(&mut self.dbs.katalog_doc_gewaehlt, name.clone(), format!("{name} ({format})"));
+                    }
+                });
+                let laedt = self.dbs.katalog_doc_job.is_some();
+                if ui.add_enabled(!laedt, egui::Button::new(tr!("Quelltext anzeigen"))).clicked() {
+                    anzeigen = true;
+                }
+                if laedt {
+                    ui.spinner();
+                    ui.weak(tr!("wird geladen …"));
+                }
+            });
+            if anzeigen {
+                self.katalog_doc_anzeigen(pfad.to_path_buf(), self.dbs.katalog_doc_gewaehlt.clone());
+            }
+            match &mut self.dbs.katalog_doc_text {
+                Some(Ok((name, text))) if *name == self.dbs.katalog_doc_gewaehlt => {
+                    egui::ScrollArea::vertical().id_source("katalog_doc_text").max_height(180.0).show(ui, |ui| {
+                        ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).interactive(false));
+                    });
+                }
+                Some(Err(e)) => {
+                    let e = e.clone();
+                    ui.colored_label(stufe_color(Stufe::Warnung), e);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// Addendum: `uds_beleg` — strukturierte Web-Diagnosenachweise, gruppiert
+    /// nach `kontext` (nie zusammengefasst, siehe `web_beleg_eintrag`-Anzeige
+    /// in `geraet.rs`). `uds_beleg` ist eine kleine Tabelle (9 Zeilen real
+    /// geprüft), daher synchron statt im Hintergrund.
+    fn ui_db_katalog_uds_belege(&mut self, ui: &mut egui::Ui, pfad: &std::path::Path) {
+        egui::CollapsingHeader::new(tr!("🔩 UDS-Belege (DID) durchsuchen")).id_source("katalog_uds_header").default_open(true).show(ui, |ui| {
+            let mut suchen = false;
+            ui.horizontal(|ui| {
+                ui.label(tr!("DID:"));
+                ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_uds_did).desired_width(80.0).hint_text("0286"));
+                if ui.button(tr!("Suchen")).clicked() {
+                    suchen = true;
+                }
+            });
+            if suchen {
+                self.katalog_uds_suchen(pfad);
+            }
+            match &self.dbs.katalog_uds_ergebnis {
+                None => {}
+                Some(Err(e)) => {
+                    ui.colored_label(stufe_color(Stufe::Warnung), e);
+                }
+                Some(Ok(gruppen)) if gruppen.is_empty() => {
+                    ui.label(tr!("Keine Treffer."));
+                }
+                Some(Ok(gruppen)) => {
+                    for (kontext, belege) in gruppen {
+                        egui::CollapsingHeader::new(kontext).id_source(("uds_beleg_kontext", kontext.clone())).default_open(true).show(ui, |ui| {
+                            for b in belege {
+                                ui.label(tr!(
+                                    "{a}: {b} {c} (Faktor {d}, Nutzdaten „{e}“) — {f}",
+                                    a = b.signal,
+                                    b = b.wert,
+                                    c = b.einheit,
+                                    d = b.faktor,
+                                    e = b.nutzdaten,
+                                    f = b.quelle
+                                ));
+                            }
+                        });
+                    }
+                }
+            }
+        });
     }
 
     /// Den externen Diagnosekatalog durchsuchen (nur sichtbar, wenn
@@ -1442,6 +1599,8 @@ impl App {
         }
         let Some(qid) = self.dbs.katalog_ext_quelle else { return };
         let Some(pfad) = kataloge.iter().find(|q| q.id == qid).map(|q| PathBuf::from(&q.herkunft)) else { return };
+        self.ui_db_katalog_referenzdokumente(ui, &pfad);
+        self.ui_db_katalog_uds_belege(ui, &pfad);
         let mut suchen = false;
         let mut anderer = None;
         ui.horizontal_wrapped(|ui| {
@@ -1573,6 +1732,37 @@ impl App {
         if !ansicht.details.aliase.is_empty() {
             ui.weak(tr!("Aliase: {a}", a = ansicht.details.aliase.join(", ")));
         }
+        // Originaltext (`original_txt`): nicht automatisch geladen (kann mehrere
+        // MB groß sein, siehe `original_txt_lesen`), erst nach Klick, im Hintergrund.
+        // Der Klick wird nur vorgemerkt (`quelltext_klick`) — `self.dbs` mutabel zu
+        // leihen, während `ansicht` (aus `self.dbs.katalog_ext_details`) noch für
+        // die Zeilenliste unten gebraucht wird, ginge sonst nicht.
+        let mut quelltext_klick = false;
+        let original_txt_datei = ansicht.details.original_txt_datei.clone();
+        if let Some(datei_name) = &original_txt_datei {
+            let laedt_text = self.dbs.katalog_original_txt_job.is_some();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!laedt_text, egui::Button::new(tr!("Quelltext anzeigen"))).clicked() {
+                    quelltext_klick = true;
+                }
+                if laedt_text {
+                    ui.spinner();
+                    ui.weak(tr!("Quelltext wird geladen …"));
+                }
+            });
+            match &mut self.dbs.katalog_original_txt {
+                Some(Ok((d, text))) if d == datei_name => {
+                    egui::ScrollArea::vertical().id_source(("katalog_original_txt", ansicht.export_id)).max_height(180.0).show(ui, |ui| {
+                        ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).interactive(false));
+                    });
+                }
+                Some(Err(e)) => {
+                    let e = e.clone();
+                    ui.colored_label(stufe_color(Stufe::Warnung), e);
+                }
+                _ => {}
+            }
+        }
         let seiten = ansicht.details.zeilen.div_ceil(u64::from(KATALOG_SEITE)).max(1);
         let mut ziel = None;
         ui.horizontal_wrapped(|ui| {
@@ -1608,6 +1798,11 @@ impl App {
         let export_id = ansicht.export_id;
         if let Some(Ok(a)) = &mut self.dbs.katalog_ext_details {
             a.hinrollen = false;
+        }
+        if quelltext_klick {
+            if let Some(datei_name) = original_txt_datei {
+                self.katalog_original_txt_anzeigen(pfad.clone(), datei_name);
+            }
         }
         if let Some(n) = ziel {
             self.katalog_ext_oeffnen(pfad, export_id, KatalogEinstieg::Seite(n));
@@ -2468,6 +2663,95 @@ mod tests {
         .unwrap();
         c.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) INSERT INTO zeile SELECT i, 1, 'MWB', i, 'K' || i, 'Rohzeile ' || i || '.', '[]' FROM n", [zeilen]).unwrap();
         c.execute_batch("INSERT INTO katalogtreffer SELECT 1, id, 1000000 FROM zeile WHERE export_id = 1; INSERT INTO suche(suche) VALUES ('rebuild');").unwrap();
+    }
+
+    /// Zusätzliche Tabellen für das Addendum (2027-01-02) auf eine bestehende
+    /// `katalog_datei()`-Fixture aufgesetzt: `original_txt` (ein gzip-Blob für
+    /// Export 1 „GROSS"), `quellendokument` (ein Referenzdokument) und
+    /// `uds_beleg` (zwei Zeilen zur DID 0286 mit unterschiedlichem Kontext —
+    /// wie die beiden echten Zeilen „ODIS-Fehlerumgebungsdaten, 1 Byte").
+    fn katalog_datei_addendum(pfad: &std::path::Path) {
+        /// `gzip.compress(b"Zeile 1\nZeile 2\n", mtime=0)` (Python).
+        const GZIP_BEISPIEL: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 139, 74, 205, 204, 73, 85, 48, 228, 138, 2, 211, 70, 92, 0, 194, 146, 25, 100, 16, 0, 0, 0];
+        let c = rusqlite::Connection::open(pfad).unwrap();
+        c.execute_batch(
+            "CREATE TABLE original_txt (datei TEXT PRIMARY KEY, export_id INTEGER, gzip_bytes BLOB NOT NULL);
+             CREATE TABLE quellendokument (name TEXT PRIMARY KEY, format TEXT NOT NULL, inhalt BLOB NOT NULL);
+             CREATE TABLE uds_beleg (signal TEXT NOT NULL, vcds_kennung TEXT NOT NULL, did TEXT NOT NULL, kontext TEXT NOT NULL, nutzdaten TEXT NOT NULL, wert TEXT NOT NULL, einheit TEXT NOT NULL, faktor TEXT NOT NULL, quelle TEXT NOT NULL);
+             INSERT INTO uds_beleg VALUES
+                ('Spannung Klemme 30', '', '0286', 'ODIS-Fehlerumgebungsdaten, 1 Byte', '8E', '14.2', 'V', '0.1', 'q1'),
+                ('Spannung Klemme 30', '', '0286', 'ODIS-Fehlerumgebungsdaten, 1 Byte', '91', '14.5', 'V', '0.1', 'q2'),
+                ('Spannung Klemme 30', '', '0286', 'Lesebefehl für VW e-up', '', '', '', '', 'q3');",
+        )
+        .unwrap();
+        c.execute("INSERT INTO original_txt (datei, export_id, gzip_bytes) VALUES ('GROSS.txt', 1, ?1)", [GZIP_BEISPIEL]).unwrap();
+        c.execute("INSERT INTO quellendokument (name, format, inhalt) VALUES ('hinweise.md', 'MD', ?1)", [b"Testinhalt fuer das Referenzdokument".as_slice()]).unwrap();
+    }
+
+    /// Addendum (2027-01-02): „Quelltext anzeigen" für Originaltext und
+    /// Referenzdokument (beide erst nach Klick, im Hintergrund geladen), sowie
+    /// `uds_beleg` gruppiert nach Kontext — zwei Belege mit demselben Kontext
+    /// dürfen nicht zu einem zusammengefasst werden.
+    #[test]
+    fn katalog_quelltext_referenzdokumente_und_uds_belege_in_der_oberflaeche() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-katalogaddendum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let pfad = wurzel.join("katalog.sqlite3");
+        katalog_datei(&pfad, 5);
+        katalog_datei_addendum(&pfad);
+        mit_db(|d| d.katalog_registrieren(&pfad, "Syn-Katalog")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        bild(&mut app, &ctx);
+
+        // Referenzdokumente: Block sichtbar, Inhalt erst nach Klick (Hintergrund)
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Referenzdokumente"), "{t}");
+        assert!(!t.contains("Testinhalt"), "Inhalt darf nicht automatisch geladen sein: {t}");
+        app.dbs.katalog_doc_gewaehlt = "hinweise.md".into();
+        app.katalog_doc_anzeigen(pfad.clone(), "hinweise.md".into());
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_doc_job.is_none());
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Testinhalt fuer das Referenzdokument"), "{t}");
+
+        // Originaltext eines Exports: Knopf nur sichtbar/aktiv für den Export mit original_txt.
+        // `ui_db_katalog_ansicht` wird nur nach einer Suche gezeichnet (siehe
+        // `ui_db_katalog_extern`), daher erst wie im Vorbild-Test suchen.
+        app.katalog_ext_suchen(pfad.clone(), db::katalog_extern::KatalogFilter { datei: "GROSS.csv".into(), ..Default::default() }, 0);
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_such_job.is_none());
+        app.katalog_ext_oeffnen(pfad.clone(), 1, KatalogEinstieg::Seite(0));
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_ansicht_job.is_none());
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Quelltext anzeigen"), "{t}");
+        assert!(!t.contains("Zeile 1"), "Originaltext darf nicht automatisch geladen sein: {t}");
+        app.katalog_original_txt_anzeigen(pfad.clone(), "GROSS.txt".into());
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_original_txt_job.is_none());
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Zeile 1") && t.contains("Zeile 2"), "{t}");
+
+        // UDS-Belege: DID 0286 liefert drei Zeilen, gruppiert in zwei Kontexte;
+        // die beiden Zeilen mit gleichem Kontext bleiben beide sichtbar.
+        app.dbs.katalog_uds_did = "0286".into();
+        app.katalog_uds_suchen(&pfad);
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("ODIS-Fehlerumgebungsdaten, 1 Byte"), "{t}");
+        assert!(t.contains("Lesebefehl für VW e-up"), "{t}");
+        let Some(Ok(gruppen)) = &app.dbs.katalog_uds_ergebnis else { panic!("{}", app.status) };
+        assert_eq!(gruppen.len(), 2, "{gruppen:?}");
+        let odis = &gruppen.iter().find(|(k, _)| k == "ODIS-Fehlerumgebungsdaten, 1 Byte").unwrap().1;
+        assert_eq!(odis.len(), 2, "beide Belege mit diesem Kontext müssen erhalten bleiben: {odis:?}");
+
+        // numerischer DID-Abgleich: "286" ohne führende Null findet dieselben Zeilen
+        app.dbs.katalog_uds_did = "286".into();
+        app.katalog_uds_suchen(&pfad);
+        let Some(Ok(gruppen2)) = &app.dbs.katalog_uds_ergebnis else { panic!("{}", app.status) };
+        assert_eq!(gruppen2.len(), 2);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 
     /// Detailansicht eines großen Exports: im Hintergrund geladen (das Bild nach

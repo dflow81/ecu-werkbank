@@ -9,7 +9,7 @@
 use super::asam_katalog::AsamKandidat;
 use super::{Db, Importart, QuellArt};
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
 /// Tabellen, die jeder Katalog haben muss. Die Klartext-Hinweise
@@ -212,6 +212,11 @@ pub struct KatalogExportDetails {
     pub status: Vec<(String, String)>,
     /// `rod_alias.alias`-Werte, die auf diesen Export zeigen.
     pub aliase: Vec<String>,
+    /// `original_txt.datei`, wenn für diesen Export ein Original-Rohtext
+    /// vorliegt — Schlüssel für [`original_txt_lesen`]. `original_txt` ist
+    /// keine Pflichttabelle (siehe [`TABELLEN`]), daher `None`, wenn sie fehlt
+    /// oder keine passende Zeile hat.
+    pub original_txt_datei: Option<String>,
 }
 
 /// Kopfdaten einer geöffneten ROD-Fassung für die Katalog-Ansicht in der GUI.
@@ -225,7 +230,12 @@ pub fn export_details(pfad: &Path, export_id: i64) -> Result<KatalogExportDetail
     let status = st.query_map(params![export_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut st = con.prepare("SELECT alias FROM rod_alias WHERE ziel_export_id = ?1 ORDER BY alias")?;
     let aliase = st.query_map(params![export_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    Ok(KatalogExportDetails { export, zeilen, status, aliase })
+    let original_txt_datei = if tabelle_vorhanden(&con, "original_txt")? {
+        con.query_row("SELECT datei FROM original_txt WHERE export_id = ?1", params![export_id], |r| r.get(0)).optional()?
+    } else {
+        None
+    };
+    Ok(KatalogExportDetails { export, zeilen, status, aliase, original_txt_datei })
 }
 
 /// Eine Zeile der Detailansicht mit ihren aufgelösten Feldbezügen.
@@ -320,6 +330,142 @@ pub fn katalogbezug(pfad: &Path, export_id: i64, abschnitt: &str, nummer: &str) 
         con.query_row("SELECT id FROM zeile WHERE export_id = ?1 AND abschnitt = ?2 AND nummer = ?3", params![export_id, abschnitt, nummer], |r| r.get(0))?;
     let mut st = con.prepare(BEZUG_SQL)?;
     bezuege_der_zeile(&mut st, zeile_id)
+}
+
+// --------------------------------------- Rohtext/Referenzdokumente (Addendum)
+
+/// Entpackt einen gzip-komprimierten Blob, wie ihn `original_txt.gzip_bytes`
+/// enthält (real gegen `testdaten-diagnosekatalog.sqlite3` geprüft: alle
+/// 20.433 Zeilen beginnen mit der gzip-Magie `1f 8b` und einem minimalen
+/// 10-Byte-Header ohne Zusatzfelder, `FLG = 0`). Die 10 Header-Bytes werden
+/// übersprungen, der Rest ist ein roher DEFLATE-Strom — `miniz_oxide` (schon
+/// Abhängigkeit für PNG/Firmenkopf-Daten, siehe `bild.rs`) entpackt den direkt,
+/// ohne einen neuen Crate wie `flate2`. Der 8-Byte-Trailer (CRC32/Länge) wird
+/// dabei ignoriert, `decompress_to_vec` endet am Ende des DEFLATE-Stroms.
+///
+/// Ein gzip mit Zusatzfeldern (FNAME/FEXTRA/FCOMMENT/FHCRC, `FLG != 0`) wäre
+/// im echten Katalog nie vorgekommen — klar abgelehnt statt falsch entpackt.
+fn gzip_entpacken(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.len() < 10 || bytes[0] != 0x1f || bytes[1] != 0x8b {
+        bail!(crate::tr!("kein gzip-Datenstrom (fehlende Kennung)"));
+    }
+    if bytes[3] != 0 {
+        bail!(crate::tr!("gzip mit Zusatzfeldern (Name/Kommentar) wird nicht unterstützt"));
+    }
+    miniz_oxide::inflate::decompress_to_vec(&bytes[10..]).map_err(|e| anyhow::anyhow!(crate::tr!("gzip entpacken: {a:?}", a = e)))
+}
+
+/// Originaltext zu einem Export laden und entpacken (`original_txt.gzip_bytes`,
+/// Schlüssel `datei`, siehe [`KatalogExportDetails::original_txt_datei`]). Kann
+/// mehrere MB groß sein (größter real geprüfter Blob ~2,7 MB) — deshalb nie
+/// automatisch aufgerufen, nur über einen eigenen „Quelltext anzeigen"-Knopf,
+/// und in der GUI im Hintergrund (siehe `katalog_original_txt_anzeigen`).
+pub fn original_txt_lesen(pfad: &Path, datei: &str) -> Result<String> {
+    let con = oeffnen(pfad)?;
+    let bytes: Vec<u8> = con.query_row("SELECT gzip_bytes FROM original_txt WHERE datei = ?1", params![datei], |r| r.get(0))?;
+    let entpackt = gzip_entpacken(&bytes)?;
+    Ok(String::from_utf8_lossy(&entpackt).into_owned())
+}
+
+/// Referenzdokumente des Katalogs (`quellendokument`, 30 Zeilen real geprüft):
+/// Name und Format, ohne den — teils mehrere MB großen — Inhalt. `quellendokument`
+/// ist keine Pflichttabelle; eine leere Liste bei fehlender Tabelle statt `Err`,
+/// damit ein Katalog ohne Referenzdokumente die Ansicht nicht verhindert.
+pub fn quellendokumente(pfad: &Path) -> Result<Vec<(String, String)>> {
+    let con = oeffnen(pfad)?;
+    if !tabelle_vorhanden(&con, "quellendokument")? {
+        return Ok(Vec::new());
+    }
+    let mut st = con.prepare("SELECT name, format FROM quellendokument ORDER BY name")?;
+    let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+/// Inhalt eines Referenzdokuments (`quellendokument.inhalt`, Schlüssel `name`).
+/// Real geprüft: anders als in der Design-Annahme ist `inhalt` **kein** gzip
+/// (alle 30 Zeilen beginnen mit lesbarem Text/TSV, nicht mit der gzip-Magie
+/// `1f 8b`) — hier wird deshalb nicht entpackt, nur als UTF-8 gelesen (verlustfrei
+/// bei ungültigen Bytes, `from_utf8_lossy`, wie bei [`original_txt_lesen`]).
+/// Nicht automatisch geladen (bis zu ~8,7 MB real geprüft), siehe [`quellendokumente`].
+pub fn quellendokument_lesen(pfad: &Path, name: &str) -> Result<String> {
+    let con = oeffnen(pfad)?;
+    let inhalt: Vec<u8> = con.query_row("SELECT inhalt FROM quellendokument WHERE name = ?1", params![name], |r| r.get(0))?;
+    Ok(String::from_utf8_lossy(&inhalt).into_owned())
+}
+
+// ------------------------------------------------- uds_beleg (Addendum)
+
+/// Ein strukturierter Web-Diagnosenachweis aus `uds_beleg` (9 Zeilen real
+/// geprüft) — die strukturierte Fassung derselben Belege, die unstrukturiert
+/// auch in `web_beleg_eintrag` stehen (siehe `super::web_beleg`). Mehrere
+/// Zeilen mit gleichem `did`/`signal`, aber unterschiedlichem `kontext`, sind
+/// **unterschiedliche Belege** (Beispiel DID `0286`: „Lesebefehl für VW e-up,
+/// Batteriemanagement 8C" vs. „ODIS-Fehlerumgebungsdaten, 1 Byte", mit
+/// unterschiedlichem `faktor`) — nie zu einem Wert zusammenfassen, siehe
+/// [`gruppiert_nach_kontext`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UdsBeleg {
+    pub signal: String,
+    pub vcds_kennung: String,
+    pub did: String,
+    pub kontext: String,
+    pub nutzdaten: String,
+    pub wert: String,
+    pub einheit: String,
+    pub faktor: String,
+    pub quelle: String,
+}
+
+/// Alle `uds_beleg`-Zeilen zu einer DID — numerisch verglichen, führende
+/// Nullen egal (`"0286"` findet auch eine gespeicherte `"286"` und umgekehrt),
+/// dieselbe Technik wie bei der Kennung-Suche in [`suche`]. Ist `did` nicht
+/// rein numerisch (z. B. ein künftiger Hex-Wert mit Buchstaben), wird exakt
+/// verglichen statt numerisch. `uds_beleg` ist keine Pflichttabelle; eine
+/// leere Liste bei fehlender Tabelle statt `Err`.
+pub fn uds_belege_fuer_did(pfad: &Path, did: &str) -> Result<Vec<UdsBeleg>> {
+    let con = oeffnen(pfad)?;
+    if !tabelle_vorhanden(&con, "uds_beleg")? {
+        return Ok(Vec::new());
+    }
+    let sql = if did.chars().all(|c| c.is_ascii_digit()) && !did.is_empty() {
+        "SELECT signal, vcds_kennung, did, kontext, nutzdaten, wert, einheit, faktor, quelle FROM uds_beleg
+         WHERE did = ?1 OR (did != '' AND did NOT GLOB '*[^0-9]*' AND CAST(did AS INTEGER) = CAST(?1 AS INTEGER))"
+    } else {
+        "SELECT signal, vcds_kennung, did, kontext, nutzdaten, wert, einheit, faktor, quelle FROM uds_beleg WHERE did = ?1"
+    };
+    let mut st = con.prepare(sql)?;
+    let v = st
+        .query_map(params![did], |r| {
+            Ok(UdsBeleg {
+                signal: r.get(0)?,
+                vcds_kennung: r.get(1)?,
+                did: r.get(2)?,
+                kontext: r.get(3)?,
+                nutzdaten: r.get(4)?,
+                wert: r.get(5)?,
+                einheit: r.get(6)?,
+                faktor: r.get(7)?,
+                quelle: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+/// Gruppiert Belege nach `kontext`, in der Reihenfolge ihres ersten Auftretens.
+/// Mehrere Belege mit **gleichem** `kontext` bleiben als eigene Einträge
+/// innerhalb derselben Gruppe erhalten — diese Funktion fasst nie zwei Belege
+/// zu einem zusammen, sie ordnet sie nur der richtigen Gruppe zu (dieselbe
+/// Regel wie die bestehende `web_beleg_eintrag`-Anzeige: nie kollabieren).
+pub fn gruppiert_nach_kontext(belege: Vec<UdsBeleg>) -> Vec<(String, Vec<UdsBeleg>)> {
+    let mut gruppen: Vec<(String, Vec<UdsBeleg>)> = Vec::new();
+    for b in belege {
+        match gruppen.iter_mut().find(|(k, _)| *k == b.kontext) {
+            Some((_, v)) => v.push(b),
+            None => gruppen.push((b.kontext.clone(), vec![b])),
+        }
+    }
+    gruppen
 }
 
 /// ASAM-Kandidaten aus dem externen Katalog für einen `basisname` (`.rod`-
@@ -649,6 +795,150 @@ pub(crate) mod tests {
         assert_eq!(d.zeilen, 1);
         assert_eq!(d.status, vec![("FFMUX".to_string(), "Klartext vorhanden".to_string())]);
         assert_eq!(d.aliase, vec!["FFMUX.rod".to_string()]);
+        // kein original_txt in diesem Katalog: keine Tabelle, kein Absturz
+        assert_eq!(d.original_txt_datei, None);
+    }
+
+    // ---------------------------------- Rohtext/Referenzdokumente (Addendum)
+
+    /// `gzip.compress(b"Zeile 1\nZeile 2\n", mtime=0)` (Python) — derselbe
+    /// minimale 10-Byte-Header ohne Zusatzfelder (`FLG = 0`), wie ihn alle
+    /// 20.433 `original_txt`-Zeilen der echten Katalogdatei real tragen.
+    const GZIP_BEISPIEL: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 139, 74, 205, 204, 73, 85, 48, 228, 138, 2, 211, 70, 92, 0, 194, 146, 25, 100, 16, 0, 0, 0];
+
+    #[test]
+    fn gzip_entpacken_liest_minimalen_header_ohne_zusatzfelder() {
+        assert_eq!(gzip_entpacken(GZIP_BEISPIEL).unwrap(), b"Zeile 1\nZeile 2\n");
+    }
+
+    #[test]
+    fn gzip_entpacken_lehnt_keinen_gzip_strom_ab() {
+        assert!(gzip_entpacken(b"kein gzip").is_err());
+    }
+
+    #[test]
+    fn gzip_entpacken_lehnt_zusatzfelder_ab() {
+        let mut mit_flag = GZIP_BEISPIEL.to_vec();
+        mit_flag[3] = 0x08; // FNAME gesetzt — im echten Katalog nie der Fall
+        assert!(gzip_entpacken(&mit_flag).is_err());
+    }
+
+    #[test]
+    fn original_txt_lesen_entpackt_den_rohtext_einer_datei() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        rusqlite::Connection::open(&pfad)
+            .unwrap()
+            .execute_batch("CREATE TABLE original_txt (datei TEXT PRIMARY KEY, export_id INTEGER, gzip_bytes BLOB NOT NULL);")
+            .unwrap();
+        rusqlite::Connection::open(&pfad).unwrap().execute("INSERT INTO original_txt (datei, export_id, gzip_bytes) VALUES ('a.txt', 1, ?1)", params![GZIP_BEISPIEL]).unwrap();
+        assert_eq!(original_txt_lesen(&pfad, "a.txt").unwrap(), "Zeile 1\nZeile 2\n");
+        assert!(original_txt_lesen(&pfad, "fehlt.txt").is_err());
+    }
+
+    /// `export_details` nennt die `original_txt.datei`, wenn für diesen
+    /// Export ein Original-Rohtext vorliegt — Grundlage für den „Quelltext
+    /// anzeigen"-Knopf in der GUI.
+    #[test]
+    fn export_details_nennt_original_txt_datei_wenn_vorhanden() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        con.execute_batch(
+            "INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES (1, 'A.csv', '.', 'A', 'ROD-Stapelexport', '1');
+             CREATE TABLE original_txt (datei TEXT PRIMARY KEY, export_id INTEGER, gzip_bytes BLOB NOT NULL);",
+        )
+        .unwrap();
+        con.execute("INSERT INTO original_txt (datei, export_id, gzip_bytes) VALUES ('A.txt', 1, ?1)", params![GZIP_BEISPIEL]).unwrap();
+        let d = export_details(&pfad, 1).unwrap();
+        assert_eq!(d.original_txt_datei, Some("A.txt".to_string()));
+    }
+
+    #[test]
+    fn quellendokumente_und_quellendokument_lesen_ohne_entpacken() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        con.execute_batch("CREATE TABLE quellendokument (name TEXT PRIMARY KEY, format TEXT NOT NULL, inhalt BLOB NOT NULL);").unwrap();
+        con.execute("INSERT INTO quellendokument (name, format, inhalt) VALUES ('testdaten-zusammenhaenge.md', 'MD', ?1)", params![b"Hallo Welt".as_slice()]).unwrap();
+        assert_eq!(quellendokumente(&pfad).unwrap(), vec![("testdaten-zusammenhaenge.md".to_string(), "MD".to_string())]);
+        assert_eq!(quellendokument_lesen(&pfad, "testdaten-zusammenhaenge.md").unwrap(), "Hallo Welt");
+    }
+
+    #[test]
+    fn quellendokumente_ohne_tabelle_liefert_leere_liste_statt_fehler() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        assert_eq!(quellendokumente(&pfad).unwrap(), Vec::new());
+    }
+
+    // ---------------------------------------------------- uds_beleg (Addendum)
+
+    fn uds_beleg_tabelle(con: &rusqlite::Connection) {
+        con.execute_batch(
+            "CREATE TABLE uds_beleg (signal TEXT NOT NULL, vcds_kennung TEXT NOT NULL, did TEXT NOT NULL, kontext TEXT NOT NULL, nutzdaten TEXT NOT NULL, wert TEXT NOT NULL, einheit TEXT NOT NULL, faktor TEXT NOT NULL, quelle TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+
+    /// Reales Beispiel aus der Design-Abnahme: zwei Zeilen zu DID `0286` mit
+    /// unterschiedlichem `kontext`/`faktor` — beide müssen gefunden UND als
+    /// getrennte Einträge gruppiert werden, nie zu einem Wert zusammengefasst.
+    #[test]
+    fn uds_belege_fuer_did_findet_beide_0286_zeilen_getrennt_nach_kontext() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        uds_beleg_tabelle(&con);
+        con.execute_batch(
+            "INSERT INTO uds_beleg VALUES
+                ('Spannung Klemme 30','','0286','Lesebefehl für VW e-up, Batteriemanagement 8C','','','','','q1'),
+                ('Spannung Klemme 30','','0286','ODIS-Fehlerumgebungsdaten, 1 Byte','8E','14.2','V','0.1','q2');",
+        )
+        .unwrap();
+        let belege = uds_belege_fuer_did(&pfad, "0286").unwrap();
+        assert_eq!(belege.len(), 2);
+        let gruppiert = gruppiert_nach_kontext(belege);
+        assert_eq!(gruppiert.len(), 2, "zwei unterschiedliche Kontexte dürfen nicht zusammengefasst werden");
+        assert_eq!(gruppiert[0].0, "Lesebefehl für VW e-up, Batteriemanagement 8C");
+        assert_eq!(gruppiert[1].0, "ODIS-Fehlerumgebungsdaten, 1 Byte");
+        assert_eq!(gruppiert[1].1[0].faktor, "0.1");
+    }
+
+    /// Führende Nullen egal, wie bei der Kennung-Suche (Item 3) — `"286"`
+    /// findet auch eine gespeicherte `"0286"`.
+    #[test]
+    fn uds_belege_fuer_did_vergleicht_numerisch_fuehrende_nullen_egal() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        uds_beleg_tabelle(&con);
+        con.execute("INSERT INTO uds_beleg VALUES ('S','','0286','K','','','','','q')", []).unwrap();
+        assert_eq!(uds_belege_fuer_did(&pfad, "286").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn uds_belege_fuer_did_ohne_tabelle_liefert_leere_liste() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        assert_eq!(uds_belege_fuer_did(&pfad, "0286").unwrap(), Vec::new());
+    }
+
+    /// Zwei Belege mit **gleichem** Kontext bleiben als eigene Einträge INNERHALB
+    /// derselben Gruppe erhalten — ein naives Dedup, das pro Kontext nur den
+    /// ersten Treffer behält, wäre hier ein Regressionsfehler.
+    #[test]
+    fn gruppiert_nach_kontext_fasst_gleichen_kontext_nie_zu_einem_eintrag_zusammen() {
+        let belege = vec![
+            UdsBeleg { kontext: "K1".into(), wert: "1".into(), ..Default::default() },
+            UdsBeleg { kontext: "K2".into(), wert: "2".into(), ..Default::default() },
+            UdsBeleg { kontext: "K1".into(), wert: "3".into(), ..Default::default() },
+        ];
+        let g = gruppiert_nach_kontext(belege);
+        assert_eq!(g.len(), 2);
+        let k1 = &g.iter().find(|(k, _)| k == "K1").unwrap().1;
+        assert_eq!(k1.len(), 2, "beide K1-Belege müssen in der Gruppe erhalten bleiben");
+        assert_eq!(k1.iter().map(|b| b.wert.as_str()).collect::<Vec<_>>(), vec!["1", "3"]);
     }
 
     /// Kopfzeile der ROD-Stapelexporte in der echten Katalogdatei (`rohspalte` = 9:

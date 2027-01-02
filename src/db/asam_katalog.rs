@@ -1273,4 +1273,43 @@ mod tests {
 
         Ok(())
     }
+
+    /// Addendum (2027-01-02): die drei im Design freigegebenen, aber zunächst
+    /// nicht umgesetzten Punkte, real gegen die echte Katalogdatei geprüft.
+    #[test]
+    fn echte_katalogdatei_quelltext_uds_beleg_und_numerische_kennung() -> anyhow::Result<()> {
+        braucht_testdaten!(ordner);
+        let pfad = ordner.join("testdaten-diagnosekatalog.sqlite3");
+
+        use crate::db::katalog_extern::{gruppiert_nach_kontext, original_txt_lesen, quellendokument_lesen, quellendokumente, uds_belege_fuer_did};
+
+        // Item 1: Referenzdokumente (`quellendokument`) — real geprüft: Klartext,
+        // kein gzip, siehe Moduldoku von `quellendokument_lesen`.
+        let dokumente = quellendokumente(&pfad)?;
+        assert!(dokumente.iter().any(|(name, _)| name == "testdaten-zusammenhaenge.md"), "{dokumente:?}");
+        let text = quellendokument_lesen(&pfad, "testdaten-zusammenhaenge.md")?;
+        assert!(text.contains("98291"), "{text}");
+
+        // Item 1: Originaltext (`original_txt.gzip_bytes`) — real geprüft: echtes
+        // gzip, über die 10 Header-Bytes hinweg entpackt.
+        let roh = original_txt_lesen(&pfad, "---08.txt")?;
+        assert_eq!(roh, "REDIRECT,FAULTY-MODULE.CLB,----???-???-???        \r\nV,16A0\r\n");
+
+        // Item 2: `uds_beleg` zu DID 0286 — 6 Zeilen, davon zwei mit demselben
+        // Kontext „ODIS-Fehlerumgebungsdaten, 1 Byte" (unterschiedliche Nutzdaten/
+        // Werte) — müssen als zwei eigene Einträge INNERHALB derselben Gruppe
+        // erhalten bleiben, nicht zu einem zusammengefasst.
+        let belege = uds_belege_fuer_did(&pfad, "0286")?;
+        assert_eq!(belege.len(), 6, "{belege:?}");
+        let gruppiert = gruppiert_nach_kontext(belege);
+        assert_eq!(gruppiert.len(), 5, "{gruppiert:?}");
+        let odis_1_byte = &gruppiert.iter().find(|(k, _)| k == "ODIS-Fehlerumgebungsdaten, 1 Byte").expect("Kontext fehlt").1;
+        assert_eq!(odis_1_byte.len(), 2, "beide Belege mit diesem Kontext müssen erhalten bleiben: {odis_1_byte:?}");
+        assert_eq!(odis_1_byte.iter().map(|b| b.nutzdaten.as_str()).collect::<Vec<_>>(), vec!["8E", "91"]);
+
+        // Item 2 zusätzlich: numerischer DID-Abgleich (führende Null egal) liefert dieselben Zeilen.
+        assert_eq!(uds_belege_fuer_did(&pfad, "286")?.len(), 6);
+
+        Ok(())
+    }
 }
