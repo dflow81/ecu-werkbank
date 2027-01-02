@@ -439,4 +439,64 @@ mod tests {
         assert!(hole("/api/v1/hersteller").starts_with("HTTP/1.1 404"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // --------------------------------------- Task 9: Abnahme gegen die echte Katalogdatei
+    //
+    // Läuft nur mit `VAG_WERKBANK_TESTDATEN=<Ordner>` gesetzt; sonst Skip statt
+    // Fehlschlag.
+    fn testdaten_ordner() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(std::env::var("VAG_WERKBANK_TESTDATEN").ok()?);
+        p.exists().then_some(p)
+    }
+    // Nimmt den Bindungsnamen als Makroparameter entgegen (statt ihn fest
+    // „ordner“ zu nennen): ein in der Vorlage selbst gebundener Bezeichner
+    // wäre wegen Makro-Hygiene im Aufrufer nicht sichtbar.
+    macro_rules! braucht_testdaten {
+        ($ordner:ident) => {
+            let Some($ordner) = testdaten_ordner() else {
+                eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Ordner fehlt — Test übersprungen.");
+                return Ok(());
+            };
+        };
+    }
+
+    /// Regressionstest (Task 9, Step 4): ein über [`Db::katalog_registrieren`]
+    /// (Task 2) registrierter **echter** externer Diagnosekatalog ist immer
+    /// `local_only` — er darf deshalb in keiner der beiden Ausschlussabfragen
+    /// auftauchen, die diese Schnittstelle für die Weitergabe verwendet:
+    /// `LOKALE_QUELLEN` muss ihn als lokal erkennen (sonst griffe kein
+    /// Ausschluss), und die tatsächlich für die Antwort verwendeten,
+    /// `teilbar`/`TEILBAR`-gefilterten Abfragen dürfen ihn (bzw. eine ihm
+    /// gehörende Zeile) nicht zurückgeben.
+    #[test]
+    fn echter_externer_katalog_bleibt_aus_lokale_quellen_und_teilbar_ausgeschlossen() -> anyhow::Result<()> {
+        braucht_testdaten!(ordner);
+        let pfad = ordner.join("testdaten-diagnosekatalog.sqlite3");
+
+        let db = Db::im_speicher()?;
+        let katalog_id = db.katalog_registrieren(&pfad, "Testdaten-Diagnosekatalog")?;
+
+        let q = db.quellen()?.into_iter().find(|q| q.id == katalog_id).expect("registrierter Katalog nicht in quellen()");
+        assert!(!q.ist_teilbar(), "ein registrierter externer Katalog ist nie teilbar");
+
+        // LOKALE_QUELLEN (api.rs:78): der Katalog MUSS hier auftauchen — sonst
+        // würde ihn keine der darauf aufbauenden Abfragen ausschließen.
+        let lokale: Vec<i64> = db.con.prepare(LOKALE_QUELLEN)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        assert!(lokale.contains(&katalog_id), "lokaler Katalog fehlt in LOKALE_QUELLEN — Ausschluss würde nicht greifen");
+
+        // die tatsächlich in status() für "data_source" verwendete, über
+        // `teilbar("id")` gefilterte Abfrage: der Katalog darf NICHT auftauchen.
+        let sichtbare_quellen: Vec<i64> = db.con.prepare(&format!("SELECT id FROM data_source WHERE {}", teilbar("id")))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        assert!(!sichtbare_quellen.contains(&katalog_id), "lokaler Katalog erscheint in der über die Schnittstelle sichtbaren Quellenliste — Regression!");
+
+        // TEILBAR (api.rs:86, Spalte `source_id` ohne Alias): eine synthetische
+        // Zeile, die dem Katalog "gehört" (der Katalog selbst legt nie eigene
+        // Zeilen in anderen Tabellen an — das hier nur zum Abgleich der
+        // Ausschlussbedingung).
+        db.con.execute("INSERT INTO ecu (id, ecu_name, source_id) VALUES (900000, 'Test-Katalog-Geraet', ?1)", rusqlite::params![katalog_id])?;
+        let sichtbare_ecus: Vec<i64> = db.con.prepare(&format!("SELECT id FROM ecu WHERE {TEILBAR}"))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        assert!(!sichtbare_ecus.contains(&900000), "eine dem externen Katalog zugeordnete Zeile erscheint trotz TEILBAR-Filter — Regression!");
+
+        Ok(())
+    }
 }

@@ -1556,4 +1556,70 @@ mod tests {
         assert_eq!(r, None, "andere Sicherung offen — nichts aus der alten Restliste übernehmen");
         assert!(rest.is_empty(), "Restliste einer anderen Sicherung wird verworfen");
     }
+
+    // --------------------------------------- Task 9: Abnahme gegen die echte Sicherung
+    //
+    // `aktuelle_version_vorauswahl` gehört zur GUI-Binary (dieses Modul wird
+    // über `mod fahrzeuge;` in `src/bin/gui.rs` eingebunden, nicht über die
+    // Bibliothek `ecu_werkbank`) — `cargo test --lib` deckt diesen Test NICHT
+    // ab; nötig ist `cargo test --bin ecu-werkbank-gui` oder `cargo test` ohne
+    // `--lib` (siehe Task-9-Report). Eigener Skip-Helfer, da dieses Modul den
+    // in `ecu_werkbank::db::*` liegenden nicht mitbenutzen kann.
+    fn testdaten_ordner() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(std::env::var("VAG_WERKBANK_TESTDATEN").ok()?);
+        p.exists().then_some(p)
+    }
+
+    /// Task 9, Step 3 (Vorauswahl-Teil): die echte Sicherung enthält
+    /// „ECUWerkbank Komplettdaten VAG“ in Version 4 UND Version 3 — aber mit
+    /// echtem Befund: Version 3 trägt wegen der Namens-Disambiguierung beim
+    /// ursprünglichen Import einen abweichenden Namen
+    /// („… [ecuwerkbank-komplett]“), Version 4 den unveränderten. Gegen die
+    /// rohe, echte Quellenliste gruppiert `aktuelle_version_vorauswahl` beide
+    /// deshalb getrennt und schlägt (je für sich allein in ihrer Gruppe) BEIDE
+    /// vor — das wird hier zuerst als echter Befund festgehalten. Der vom Task
+    /// eigentlich gemeinte Vergleichsfall — zwei Versionen UNTER DEMSELBEN
+    /// Namen — wird danach mit denselben echten Versionsangaben ("3"/"4")
+    /// nachgebildet: dort darf Version 3 nicht vor Version 4 gewählt werden.
+    #[test]
+    fn echte_sicherung_waehlt_hoehere_version_vor_niedrigerer_bei_gleichem_namen() -> anyhow::Result<()> {
+        let Some(ordner) = testdaten_ordner() else {
+            eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Ordner fehlt — Test übersprungen.");
+            return Ok(());
+        };
+        let zip = ordner.join("ecu-werkbank-sicherung-diagnosequellen.zip");
+
+        let tmp = std::env::temp_dir().join(format!("ecuwb-task9-vorauswahl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        ecu_werkbank::zip::unzip_to(&zip, &tmp, true)?;
+        let kopie = tmp.join("ecu-werkbank-datenbank").join("fahrzeugdaten.sqlite");
+
+        drop(ecu_werkbank::db::Db::oeffnen(&kopie)?); // auf aktuelles Schema bringen
+        let backup = ecu_werkbank::db::Db::nur_lesen(&kopie)?;
+        let leer = ecu_werkbank::db::Db::im_speicher()?;
+        let quellen = leer.fremde_quellen(&backup)?;
+        drop(backup);
+
+        let v4 = quellen.iter().find(|f| f.quelle.name == "ECUWerkbank Komplettdaten VAG" && f.quelle.version == "4").expect("Version 4 nicht gefunden").clone();
+        let v3_original = quellen.iter().find(|f| f.quelle.version == "3" && f.quelle.name.contains("ECUWerkbank Komplettdaten VAG")).expect("Version 3 nicht gefunden").clone();
+
+        // echter Befund: unterschiedliche Namen — beide werden (je einzeln in
+        // ihrer eigenen Gruppe) vorgeschlagen.
+        let roh = aktuelle_version_vorauswahl(&quellen);
+        assert!(roh.iter().any(|f| f.quelle.id == v4.quelle.id), "{roh:?}");
+        assert!(roh.iter().any(|f| f.quelle.id == v3_original.quelle.id), "{roh:?}");
+
+        // der eigentlich gemeinte Fall: dieselben echten Versionsangaben unter
+        // demselben (dem echten, unverkürzten) Namen.
+        let mut v3_gleicher_name = v3_original.clone();
+        v3_gleicher_name.quelle.name = v4.quelle.name.clone();
+        let gleicher_name = vec![v4.clone(), v3_gleicher_name];
+        let gewaehlt = aktuelle_version_vorauswahl(&gleicher_name);
+        assert_eq!(gewaehlt.len(), 1, "{gewaehlt:?}");
+        assert_eq!(gewaehlt[0].quelle.version, "4", "Version 3 darf nicht vor Version 4 gewählt werden");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }

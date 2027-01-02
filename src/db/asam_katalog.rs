@@ -1134,4 +1134,112 @@ mod tests {
             other => panic!("erwartet weiterhin Mehrdeutig für die Getriebe-Datei, war {other:?}"),
         }
     }
+
+    // --------------------------------------- Task 9: Abnahme gegen die echte Katalogdatei
+    //
+    // Läuft nur mit `VAG_WERKBANK_TESTDATEN=<Ordner>` (Ordner mit den beiden
+    // echten, nicht im Repo enthaltenen Dateien) gesetzt; sonst Skip statt
+    // Fehlschlag — siehe `braucht_testdaten!()` unten.
+
+    /// Ordner mit den echten, nicht versionierten Testdateien
+    /// (`testdaten-diagnosekatalog.sqlite3`, `ecu-werkbank-sicherung-diagnosequellen.zip`),
+    /// oder `None`, wenn die Variable fehlt oder der Ordner nicht existiert.
+    fn testdaten_ordner() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(std::env::var("VAG_WERKBANK_TESTDATEN").ok()?);
+        p.exists().then_some(p)
+    }
+    // Nimmt den Bindungsnamen als Makroparameter entgegen (statt ihn fest
+    // „ordner“ zu nennen): ein in der Vorlage selbst gebundener Bezeichner
+    // wäre wegen Makro-Hygiene im Aufrufer nicht sichtbar.
+    macro_rules! braucht_testdaten {
+        ($ordner:ident) => {
+            let Some($ordner) = testdaten_ordner() else {
+                eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Ordner fehlt — Test übersprungen.");
+                return Ok(());
+            };
+        };
+    }
+
+    /// Abnahme-Beispiel aus `testdaten-zusammenhaenge.md` (im Katalog selbst als
+    /// `quellendokument` abgelegt) gegen die echte, 1,3 GB große Katalogdatei:
+    ///
+    /// - der `export`-Datensatz „RF“ hat in `zeile` eine Zeile `abschnitt =
+    ///   'FFMUX'`, `nummer = '5'`; ihr Feld 12 referenziert laut `katalogregel`
+    ///   den Export „TTText-DRV“ (Kennung 98291 → „Spannung Klemme 30“), Feld 8
+    ///   den Export „Unit-DRV“ (Kennung 9 → „V“) — bestätigt über die im Katalog
+    ///   schon vorhandene `katalogbezug`-VIEW, NICHT über die eigene,
+    ///   vereinfachte [`katalogbezug`]-Funktion: die echte Datei legt
+    ///   `zeile.felder` als `kopfzeile`/`rohspalte`-ausgerichtetes JSON-**Array**
+    ///   ab (z. B. `["FFMUX","Umgebungsdaten / Freeze Frame","5","000003",…]`),
+    ///   nicht als das vereinfachte Objekt-Schema (Feldnummer → Feldwert), das
+    ///   [`katalogbezug`] voraussetzt — dort also immer eine leere Liste, wie
+    ///   der Doc-Kommentar dort als offene Frage für diese Task vermerkt hatte.
+    ///   (siehe Task-9-Report für den vollen Befund)
+    /// - der Export „TTText2-DRV“ zeigt seinen `TXT`-Abschnitt laut
+    ///   `rod_status` als „Inhalt offen“ (im Gegensatz zu „TTText-DRV“, dessen
+    ///   `TXT` „Klartext vorhanden“ ist)
+    /// - beide Exporte teilen dieselbe `"ASAM-Kennung":"TTText"` in ihrem
+    ///   jeweiligen `rod_status.belege`-JSON; der ASAM-Resolver aus Task 8
+    ///   liefert für beide (einzeln angefragt) `Mehrdeutig` — nicht `Eindeutig`,
+    ///   da der einzelne externe Kandidat ohne passende `version` nie
+    ///   automatisch als bestätigt gilt (siehe
+    ///   `leere_version_bei_einzelnem_kandidaten_erfordert_auswahl` oben).
+    #[test]
+    fn echte_katalogdatei_rf_ffmux_5_und_ttext_beispiele() -> anyhow::Result<()> {
+        braucht_testdaten!(ordner);
+        let pfad = ordner.join("testdaten-diagnosekatalog.sqlite3");
+
+        use crate::db::katalog_extern::{export_details, katalogbezug, suche, KatalogFilter};
+
+        // RF/FFMUX/5 über `suche()` (Datei- und Abschnittsfilter) finden, dann über
+        // `export_details()` den Export bestätigen.
+        let filter = KatalogFilter { datei: "RF.csv".into(), abschnitt: "FFMUX".into(), ..Default::default() };
+        let treffer = suche(&pfad, &filter, 0, 10)?;
+        let zeile_5 = treffer.iter().find(|z| z.nummer == "5").expect("RF/FFMUX/5 nicht in der echten Katalogdatei gefunden");
+        let export = export_details(&pfad, zeile_5.export_id)?;
+        assert_eq!(export.export.3, "RF", "export.name");
+
+        // Eigene, vereinfachte Abfrage (Task 5) — gegen die echte Datei immer leer
+        // (Objekt-Schema vs. echtes Array-Schema, siehe Doc-Kommentar oben).
+        let eigene_abfrage = katalogbezug(&pfad, zeile_5.export_id, "FFMUX", "5")?;
+        assert!(eigene_abfrage.is_empty(), "katalog_extern::katalogbezug() setzt ein Objekt-Schema voraus, das die echte Datei nicht verwendet — siehe Task-9-Report");
+
+        // Tatsächliche Auflösung: über die im Katalog schon vorhandene View (nicht
+        // über die eigene Funktion oben), um den Beispielwert zu bestätigen.
+        let con = rusqlite::Connection::open_with_flags(&pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let (ziel12, text12): (String, String) = con.query_row(
+            "SELECT ziel, katalogtext FROM katalogbezug WHERE quelle = 'RF' AND abschnitt = 'FFMUX' AND nummer = '5' AND feld = 12",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!((ziel12.as_str(), text12.as_str()), ("TTText-DRV", "Spannung Klemme 30"));
+        let (ziel8, text8): (String, String) = con.query_row(
+            "SELECT ziel, katalogtext FROM katalogbezug WHERE quelle = 'RF' AND abschnitt = 'FFMUX' AND nummer = '5' AND feld = 8",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!((ziel8.as_str(), text8.as_str()), ("Unit-DRV", "V"));
+        drop(con);
+
+        // TTText2-DRV: TXT-Abschnitt "Inhalt offen"
+        let ttext2 = suche(&pfad, &KatalogFilter { datei: "TTText2-DRV.csv".into(), ..Default::default() }, 0, 1)?;
+        let ttext2_export_id = ttext2.first().expect("TTText2-DRV.csv nicht gefunden").export_id;
+        let d2 = export_details(&pfad, ttext2_export_id)?;
+        assert!(d2.status.contains(&("TXT".to_string(), "Inhalt offen".to_string())), "{:?}", d2.status);
+
+        // ASAM-Resolver: TTText-DRV und TTText2-DRV bleiben beide Mehrdeutig
+        // (gleiche ASAM-Kennung "TTText", kein lokaler Textkatalog-Eintrag, keine
+        // passende `version` — ein einzelner Kandidat gilt dann nie als Eindeutig).
+        let db = crate::db::Db::im_speicher()?;
+        db.katalog_registrieren(&pfad, "Testdaten-Diagnosekatalog")?;
+        for rod in ["TTText-DRV.rod", "TTText2-DRV.rod"] {
+            let z = crate::db::diagnosedaten::AsamZuordnung { name: "TTText".into(), version: String::new(), rod: rod.into() };
+            match db.asam_katalog_kandidaten(&z)? {
+                AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 1, "{rod}: einziger externer Kandidat ohne bestätigten Datenstand"),
+                other => panic!("erwartet Mehrdeutig für {rod}, war {other:?}"),
+            }
+        }
+
+        Ok(())
+    }
 }

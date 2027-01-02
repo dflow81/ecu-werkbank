@@ -387,4 +387,101 @@ mod tests {
         drop(hier);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    // --------------------------------------- Task 9: Abnahme gegen die echte Sicherung
+    //
+    // Läuft nur mit `VAG_WERKBANK_TESTDATEN=<Ordner>` gesetzt; sonst Skip statt
+    // Fehlschlag.
+    fn testdaten_ordner() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(std::env::var("VAG_WERKBANK_TESTDATEN").ok()?);
+        p.exists().then_some(p)
+    }
+    // Nimmt den Bindungsnamen als Makroparameter entgegen (statt ihn fest
+    // „ordner“ zu nennen): ein in der Vorlage selbst gebundener Bezeichner
+    // wäre wegen Makro-Hygiene im Aufrufer nicht sichtbar.
+    macro_rules! braucht_testdaten {
+        ($ordner:ident) => {
+            let Some($ordner) = testdaten_ordner() else {
+                eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Ordner fehlt — Test übersprungen.");
+                return Ok(());
+            };
+        };
+    }
+
+    /// Task 9, Step 3 (Datenbank-Teil): die echte, 1,3 GB große Sicherungs-ZIP
+    /// enthält laut `Importprotokoll.csv` im ZIP u. a. „ECUWerkbank
+    /// Komplettdaten VAG“ Version 4 (137 Steuergeräte) und „Converter –
+    /// Testdaten-Belege und Nachträge“ (ein lokaler Textkatalog mit den
+    /// `Katalogbezug/…`-Belegen aus dem RF/FFMUX-Beispiel oben). Beide werden
+    /// hier — ohne GUI, direkt über [`Db::fremde_quellen`]/
+    /// [`Db::quelle_uebernehmen_aus`] — in eine frische
+    /// [`Db::im_speicher`]-Testdatenbank übernommen; danach müssen ein Gerät aus
+    /// Version 4 und der zum RF/FFMUX/12-Beispiel passende Beleg aus dem
+    /// Converter-Textkatalog sichtbar sein.
+    ///
+    /// Echter Befund (siehe Task-9-Report): dieselbe Sicherung enthält auch
+    /// Version 3 desselben Pakets — aber unter einem beim ursprünglichen Import
+    /// automatisch disambiguierten, ABWEICHENDEN Namen („… [ecuwerkbank-komplett]“),
+    /// weil Version 4 zuerst unter dem unveränderten Namen importiert wurde.
+    /// Version 3 lässt sich trotzdem unabhängig, in eine eigene zweite
+    /// Testdatenbank, übernehmen (zweiter Teil dieses Tests). Der eigentlich
+    /// von Task 7s `aktuelle_version_vorauswahl` gemeinte Vergleichsfall (zwei
+    /// Versionen UNTER DEMSELBEN Namen) wird — weil diese Funktion zur
+    /// GUI-Binary gehört und damit für `cargo test --lib` nicht erreichbar ist —
+    /// separat in `src/bin/gui/fahrzeuge.rs` mit denselben echten
+    /// Versionsangaben ("3"/"4") nachgebildet.
+    #[test]
+    fn echte_sicherung_v4_und_converter_liefern_sichtbares_geraet_und_beleg() -> anyhow::Result<()> {
+        braucht_testdaten!(ordner);
+        let zip = ordner.join("ecu-werkbank-sicherung-diagnosequellen.zip");
+
+        let tmp = std::env::temp_dir().join(format!("ecuwb-task9-sicherung-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        crate::zip::unzip_to(&zip, &tmp, true)?;
+        let kopie = tmp.join("ecu-werkbank-datenbank").join("fahrzeugdaten.sqlite");
+        assert!(kopie.is_file(), "Sicherung enthält keine Datenbank-Kopie");
+
+        // ältere Sicherung (echter Befund: Schema-Version 13) auf den aktuellen
+        // Stand bringen — wie `datensicherung::quelle_zurueckspielen` es vor dem
+        // Übernehmen tut.
+        drop(Db::oeffnen(&kopie)?);
+
+        let backup = Db::nur_lesen(&kopie)?;
+        let ziel = Db::im_speicher()?;
+        let quellen = ziel.fremde_quellen(&backup)?;
+
+        let v4 = quellen.iter().find(|f| f.quelle.name == "ECUWerkbank Komplettdaten VAG" && f.quelle.version == "4").expect("Version 4 nicht in der echten Sicherung gefunden").clone();
+        let converter = quellen.iter().find(|f| f.quelle.name.starts_with("Converter")).expect("Converter-Quelle nicht in der echten Sicherung gefunden").clone();
+        let v3 = quellen.iter().find(|f| f.quelle.version == "3" && f.quelle.name.contains("ECUWerkbank Komplettdaten VAG")).expect("Version 3 nicht in der echten Sicherung gefunden").clone();
+        assert_ne!(v3.quelle.name, v4.quelle.name, "echter Befund: abweichender Name durch Disambiguierung beim ursprünglichen Import (siehe Doc-Kommentar oben)");
+
+        drop(backup); // eigene Verbindung vor dem ATTACH in quelle_uebernehmen_aus schließen
+
+        let u_v4 = ziel.quelle_uebernehmen_aus(&kopie, v4.quelle.id, false)?;
+        let u_conv = ziel.quelle_uebernehmen_aus(&kopie, converter.quelle.id, false)?;
+
+        // ein Gerät aus Version 4 (echte Softwarenummer aus der Sicherung)
+        let geraete: i64 = ziel.con.query_row("SELECT COUNT(*) FROM ecu WHERE software_number = '04E906027HF' AND source_id = ?1", params![u_v4.id], |r| r.get(0))?;
+        assert_eq!(geraete, 1, "Motorsteuergerät 04E906027HF aus Version 4 fehlt nach der Übernahme");
+
+        // ein Beleg aus dem Converter-Textkatalog — derselbe Katalogbezug wie im
+        // RF/FFMUX/5-Beispiel (siehe asam_katalog::tests::echte_katalogdatei_rf_ffmux_5_und_ttext_beispiele)
+        let (treffer, _) = ziel.katalog_suchen("Katalogbezug/RF/FFMUX/12", crate::db::textkatalog::Suchfeld::Kennung, 5)?;
+        assert_eq!(treffer.len(), 1, "{treffer:?}");
+        assert!(treffer[0].text.contains("TTText-DRV") && treffer[0].text.contains("20813 von 20813"), "{}", treffer[0].text);
+        assert_eq!(treffer[0].quelle, converter.quelle.name);
+        let _ = u_conv;
+
+        // Version 3 separat, unabhängig von Version 4, in eine frische zweite
+        // Testdatenbank übernehmen.
+        let ziel2 = Db::im_speicher()?;
+        let u_v3 = ziel2.quelle_uebernehmen_aus(&kopie, v3.quelle.id, false)?;
+        assert_eq!(u_v3.name, v3.quelle.name);
+        let v3_version: String = ziel2.con.query_row("SELECT version FROM data_source WHERE id = ?1", params![u_v3.id], |r| r.get(0))?;
+        assert_eq!(v3_version, "3");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }
