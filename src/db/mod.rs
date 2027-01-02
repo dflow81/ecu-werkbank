@@ -75,6 +75,8 @@ pub enum Importart {
     Textkatalog,
     /// gesammelte Auto-Scan-Protokolle (wird ergänzt, nie ersetzt)
     Protokoll,
+    /// registrierter externer Diagnosekatalog (nur angehängt, nie kopiert)
+    Katalog,
 }
 
 impl Importart {
@@ -84,6 +86,7 @@ impl Importart {
             Importart::Paket => "PAKET",
             Importart::Textkatalog => "TEXTKATALOG",
             Importart::Protokoll => "PROTOKOLL",
+            Importart::Katalog => "KATALOG",
         }
     }
 
@@ -92,6 +95,7 @@ impl Importart {
             "PAKET" => Importart::Paket,
             "TEXTKATALOG" => Importart::Textkatalog,
             "PROTOKOLL" => Importart::Protokoll,
+            "KATALOG" => Importart::Katalog,
             _ => Importart::Sonstige,
         }
     }
@@ -1183,5 +1187,13 @@ mod tests {
         for a in ["COMMUNITY", "ODX", "PDX", "DBC", "USER", "MANUAL"] {
             assert_eq!(QuellArt::aus_text(a).unwrap().text(), a);
         }
+    }
+
+    #[test]
+    fn importart_katalog_rundreise_und_ersetzt_nur_gleiche_art() {
+        assert_eq!(Importart::aus_sql(Importart::Katalog.sql()), Importart::Katalog);
+        assert!(Importart::Katalog.ersetzt(Importart::Katalog));
+        assert!(!Importart::Katalog.ersetzt(Importart::Sonstige));
+        assert!(!Importart::Sonstige.ersetzt(Importart::Katalog));
     }
 }
