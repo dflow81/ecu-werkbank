@@ -102,6 +102,11 @@ pub(super) struct DatenbankSeite {
     inhalt: Option<Inhalt>,
     /// weitere ZIP-Sicherungen aus „Datei importieren…“, nacheinander nach dem Schließen der Ansicht
     pub(super) zip_warteschlange: Vec<PathBuf>,
+    /// Ergebnisse der geöffneten Sicherung(en): (gelungen?, Text) je Übernahme oder Lesefehler —
+    /// bleiben stehen, bis eine andere Sicherung gewählt oder die Liste ausgeblendet wird
+    pub(super) zip_meldungen: Vec<(bool, String)>,
+    /// zur gerade gewählten Sicherung rollen (die Seite ist lang)
+    zip_hinrollen: bool,
     filter: String,
     bearbeitung: Option<Bearbeitung>,
     teil_suche: String,
@@ -173,6 +178,8 @@ impl Default for DatenbankSeite {
             quelle: None,
             inhalt: None,
             zip_warteschlange: Vec::new(),
+            zip_meldungen: Vec::new(),
+            zip_hinrollen: false,
             filter: String::new(),
             bearbeitung: None,
             teil_suche: String::new(),
@@ -315,6 +322,8 @@ impl App {
                 }
                 let erstes = zips.remove(0);
                 self.dbs.zip_warteschlange = zips;
+                self.dbs.zip_meldungen.clear();
+                self.dbs.zip_hinrollen = true;
                 self.sicherung_ansehen(erstes);
                 return;
             }
@@ -424,6 +433,14 @@ impl App {
         }
     }
 
+    /// Über „Datei importieren…“ gewählte Sicherungs-ZIP: Lesestand, Quellenliste, Ergebnisse.
+    fn ui_db_sicherung(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.dbs.zip_hinrollen) {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
+        self.ui_sicherung_ansicht(ui);
+    }
+
     /// Arbeitsstand eines laufenden Auftrags (auf der Datenbank-Seite).
     fn ui_db_auftrag(&self, ui: &mut egui::Ui) {
         let Some(a) = &self.dbs.auftrag else { return };
@@ -450,6 +467,7 @@ impl App {
         }
         if self.dbs.vorschau.is_some() {
             self.ui_db_vorschau(ui);
+            self.ui_db_sicherung(ui);
             return;
         }
         ui.label(tr!("Hier liegt dein ganzes Fahrzeugwissen: eigene Labels und Texte, übernommene Datenpakete, CAN-Datenbanken. Jede Quelle mit Herkunft und Lizenz — und lässt sich als Ganzes wieder entfernen."));
@@ -640,6 +658,7 @@ impl App {
                 self.reload_labels();
             }
         });
+        self.ui_db_sicherung(ui);
         // --- Nachschlagen nach Teilenummer (so findet das Programm die Namen am Auto)
         ui.horizontal_wrapped(|ui| {
             ui.label(tr!("🔎 Teilenummer:"));
@@ -2315,6 +2334,115 @@ mod tests {
         let mut t = String::new();
         aus.shapes.iter().for_each(|s| sammeln(&s.shape, &mut t));
         t
+    }
+
+    /// Eigener Datenordner mit einer Datensicherung (ZIP), deren zwei Quellen es hier nicht mehr gibt.
+    fn sicherung_mit_zwei_quellen(wurzel: &std::path::Path) -> PathBuf {
+        use ecu_werkbank::db::paket::Datenpaket;
+        let _ = std::fs::remove_dir_all(wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        std::env::set_var("XDG_CONFIG_HOME", wurzel.join("config"));
+        for (name, teil) in [("Syn-Paket A", "9Z9906021A"), ("Syn-Paket B", "9Z9906021B")] {
+            let p = Datenpaket::aus_text(
+                &format!("[quelle]\nname = \"{name}\"\nversion = \"1\"\n[[hersteller]]\nname = \"Volkswagen\"\n[[hersteller.steuergeraet]]\nadresse = 1\nname = \"Motor\"\nteilenummer = \"{teil}\"\n"),
+                false,
+            )
+            .unwrap();
+            mit_db(|d| d.paket_importieren(&p, db::QuellArt::Community).map(|_| ())).unwrap();
+        }
+        std::fs::create_dir_all(wurzel.join("stick")).unwrap();
+        let (zip, _) = ecu_werkbank::datensicherung::sichern(&wurzel.join("stick"), 3).unwrap();
+        mit_db(|d| {
+            for q in d.quellen()?.iter().filter(|q| q.name.starts_with("Syn-Paket")) {
+                d.quelle_entfernen(q.id)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        zip
+    }
+
+    /// Je Bild wie in `update`, bis keine Sicherung mehr gelesen und keine Quelle mehr übernommen wird.
+    fn sicherung_abwarten(app: &mut App, ctx: &egui::Context) {
+        let start = Instant::now();
+        // ein Auftrag stößt im selben Tick den nächsten an — frei heißt also fertig
+        while app.ds_inhalt_job.is_some() || app.ds_quelle_job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(60), "nicht fertig: {}", app.status);
+            app.datensicherung_tick(ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// „Datei importieren…“ mit einer Sicherungs-ZIP: die Quellenliste samt
+    /// Sammel-Übernahme erscheint im Datenbank-Reiter selbst, vorher der Lesestand.
+    #[test]
+    fn zip_import_zeigt_quellenliste_im_datenbank_reiter() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-zipliste-{}", std::process::id()));
+        let zip = sicherung_mit_zwei_quellen(&wurzel);
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.db_dateien_importieren(vec![zip]);
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Sicherung wird gelesen"), "{t}");
+        sicherung_abwarten(&mut app, &ctx);
+        gezeichnet(&mut app, &ctx); // aufklappbare Bereiche messen sich im ersten Bild
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Syn-Paket A") && t.contains("Syn-Paket B"), "{t}");
+        assert!(t.contains("↩ übernehmen") && t.contains("⇓ Ausgewählte übernehmen (2)"), "{t}");
+        assert!(t.contains("✖ schließen"), "{t}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Scheitert eine Quelle mitten in der Sammel-Übernahme, läuft der Rest
+    /// weiter und der Fehler steht danach noch da — nicht nur kurz in der Statuszeile.
+    #[test]
+    fn fehler_in_der_sammel_uebernahme_bleibt_sichtbar() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-sammelfehler-{}", std::process::id()));
+        let zip = sicherung_mit_zwei_quellen(&wurzel);
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.db_dateien_importieren(vec![zip.clone()]);
+        sicherung_abwarten(&mut app, &ctx);
+        let id = |app: &App, n: &str| app.ds_inhalt.as_ref().unwrap().1.quellen.as_ref().unwrap().iter().find(|f| f.quelle.name == n).unwrap().quelle.id;
+        // Stapel wie vom Knopf: erst eine Quelle, die es in der Sicherung nicht (mehr) gibt, dann B
+        app.ds_auswahl_rest = vec![id(&app, "Syn-Paket B")];
+        app.sicherung_quelle_uebernehmen(zip, 9999, false);
+        sicherung_abwarten(&mut app, &ctx);
+        assert!(mit_db(|d| d.quellen()).unwrap().iter().any(|q| q.name == "Syn-Paket B"), "Rest des Stapels läuft weiter: {}", app.status);
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("Quelle 9999 ist nicht in der Sicherung"), "{t}");
+        assert!(t.contains("Quelle „Syn-Paket B“ übernommen"), "{t}");
+        assert!(t.contains("1 erledigt, 1 fehlgeschlagen"), "{t}");
+        // auch nach dem Schließen der Ansicht
+        app.ds_inhalt = None;
+        assert!(gezeichnet(&mut app, &ctx).contains("Quelle 9999 ist nicht in der Sicherung"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// Eine unlesbare ZIP in der Mehrfachauswahl hält die übrigen nicht auf.
+    #[test]
+    fn unlesbare_zip_blockiert_die_warteschlange_nicht() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-zipkaputt-{}", std::process::id()));
+        let zip = sicherung_mit_zwei_quellen(&wurzel);
+        let kaputt: Vec<PathBuf> = ["kaputt1.zip", "kaputt2.zip", "kaputt3.zip"].iter().map(|n| wurzel.join(n)).collect();
+        for k in &kaputt {
+            std::fs::write(k, b"kein zip").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.db_dateien_importieren(vec![kaputt[0].clone(), kaputt[1].clone(), zip.clone(), kaputt[2].clone()]);
+        sicherung_abwarten(&mut app, &ctx);
+        assert_eq!(app.ds_inhalt.as_ref().map(|(z, _)| z), Some(&zip), "{}", app.status);
+        assert_eq!(app.dbs.zip_warteschlange, [kaputt[2].clone()], "nach einer lesbaren wartet der Rest auf „schließen“");
+        let t = gezeichnet(&mut app, &ctx);
+        assert!(t.contains("kaputt1.zip") && t.contains("kaputt2.zip"), "{t}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
     }
 
     /// Kleiner externer Katalog: Export 1 „GROSS“ mit `zeilen` Zeilen (jede mit

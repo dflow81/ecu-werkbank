@@ -424,12 +424,9 @@ mod tests {
     /// automatisch disambiguierten, ABWEICHENDEN Namen („… [ecuwerkbank-komplett]“),
     /// weil Version 4 zuerst unter dem unveränderten Namen importiert wurde.
     /// Version 3 lässt sich trotzdem unabhängig, in eine eigene zweite
-    /// Testdatenbank, übernehmen (zweiter Teil dieses Tests). Der eigentlich
-    /// von Task 7s `aktuelle_version_vorauswahl` gemeinte Vergleichsfall (zwei
-    /// Versionen UNTER DEMSELBEN Namen) wird — weil diese Funktion zur
-    /// GUI-Binary gehört und damit für `cargo test --lib` nicht erreichbar ist —
-    /// separat in `src/bin/gui/fahrzeuge.rs` mit denselben echten
-    /// Versionsangaben ("3"/"4") nachgebildet.
+    /// Testdatenbank, übernehmen (zweiter Teil dieses Tests). Dass die Vorauswahl
+    /// im Sicherungsbrowser trotz des Namenszusatzes nur Version 4 vorschlägt,
+    /// prüft `src/bin/gui/fahrzeuge.rs` (GUI-Binary) gegen dieselbe Sicherung.
     #[test]
     fn echte_sicherung_v4_und_converter_liefern_sichtbares_geraet_und_beleg() -> anyhow::Result<()> {
         braucht_testdaten!(ordner);

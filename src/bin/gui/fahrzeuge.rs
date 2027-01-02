@@ -303,30 +303,34 @@ impl App {
                             // Nutzerin/des Nutzers stillschweigend zurücksetzen. Die Restliste einer
                             // laufenden Sammel-Übernahme gehört dann auch nicht mehr zu dieser Sicherung.
                             if self.ds_auswahl_zip.as_deref() != Some(x.0.as_path()) {
+                                self.ds_rest_verwerfen();
                                 self.ds_auswahl = x.1.quellen.as_ref().map(|qs| aktuelle_version_vorauswahl(qs).iter().map(|f| f.quelle.id).collect()).unwrap_or_default();
-                                self.ds_auswahl_rest.clear();
                                 self.ds_auswahl_zip = Some(x.0.clone());
                             }
                             self.ds_inhalt = Some(x);
                         }
-                        Err(e) => self.status = tr!("Sicherung kann nicht gelesen werden: {e}", e = e),
+                        Err(e) => self.sicherung_unlesbar(e),
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
-                Err(mpsc::TryRecvError::Disconnected) => self.ds_inhalt_job = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ds_inhalt_job = None;
+                    self.sicherung_unlesbar(tr!("Auftrag ohne Ergebnis beendet."));
+                }
             }
         }
         if let Some(rx) = &self.ds_quelle_job {
             match rx.try_recv() {
                 Ok(r) => {
                     self.ds_quelle_job = None;
-                    self.status = match r {
+                    let (gut, text) = match r {
                         Ok(u) => match &u.ersetzt {
-                            Some((_, vorher)) => tr!("Quelle „{a}“ ersetzt: {b} Einträge (vorher {c})", a = &u.name, b = u.eintraege, c = vorher),
-                            None => tr!("Quelle „{a}“ übernommen: {b} Einträge", a = &u.name, b = u.eintraege),
+                            Some((_, vorher)) => (true, tr!("Quelle „{a}“ ersetzt: {b} Einträge (vorher {c})", a = &u.name, b = u.eintraege, c = vorher)),
+                            None => (true, tr!("Quelle „{a}“ übernommen: {b} Einträge", a = &u.name, b = u.eintraege)),
                         },
-                        Err(e) => e,
+                        Err(e) => (false, e),
                     };
+                    self.sicherung_melden(gut, text);
                     self.reload_labels();
                     self.dbs_zaehler_neu();
                     // Ansicht auffrischen, damit „neu“/„gleich“ stimmt
@@ -335,11 +339,79 @@ impl App {
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
-                Err(mpsc::TryRecvError::Disconnected) => self.ds_quelle_job = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ds_quelle_job = None;
+                    self.sicherung_melden(false, tr!("Übernahme einer Quelle ohne Ergebnis beendet."));
+                }
             }
         }
         // Sammel-Übernahme: sobald der letzte Auftrag frei wurde, die nächste ausgewählte Quelle anstoßen
         self.ds_auswahl_weiter();
+    }
+
+    /// Ergebnis einer Übernahme oder eines Lesefehlers festhalten. Die Statuszeile
+    /// allein reicht nicht: der nächste Schritt („Sicherung wird gelesen …“)
+    /// überschreibt sie sofort.
+    fn sicherung_melden(&mut self, gut: bool, text: String) {
+        self.status = text.clone();
+        self.dbs.zip_meldungen.push((gut, text));
+    }
+
+    /// Eine Sicherung ließ sich nicht lesen: melden und mit der nächsten aus der
+    /// Warteschlange weitermachen (ohne Ansicht gibt es kein „schließen“, das sie weiterschaltet).
+    fn sicherung_unlesbar(&mut self, fehler: String) {
+        self.ds_rest_verwerfen();
+        self.sicherung_melden(false, tr!("Sicherung kann nicht gelesen werden: {e}", e = fehler));
+        self.zip_warteschlange_weiter();
+    }
+
+    /// Nächste ZIP aus „Datei importieren…“ anzeigen, falls noch eine wartet.
+    fn zip_warteschlange_weiter(&mut self) {
+        if !self.dbs.zip_warteschlange.is_empty() {
+            let naechste = self.dbs.zip_warteschlange.remove(0);
+            self.sicherung_ansehen(naechste);
+        }
+    }
+
+    /// Restliste einer abgebrochenen Sammel-Übernahme leeren — nicht ohne Hinweis.
+    fn ds_rest_verwerfen(&mut self) {
+        let offen = self.ds_auswahl_rest.len();
+        if offen > 0 {
+            self.ds_auswahl_rest.clear();
+            self.sicherung_melden(false, tr!("Sammel-Übernahme abgebrochen: {a} ausgewählte Quelle(n) nicht übernommen.", a = offen));
+        }
+    }
+
+    /// Lesestand, Meldungen und Inhalt der geöffneten Sicherung — für jeden Reiter, der sie zeigt.
+    pub(super) fn ui_sicherung_ansicht(&mut self, ui: &mut egui::Ui) {
+        if self.ds_inhalt_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!("Sicherung wird gelesen …"));
+            });
+        }
+        if self.ds_quelle_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!("Quelle wird übernommen …"));
+            });
+        }
+        if !self.dbs.zip_meldungen.is_empty() {
+            let gut = self.dbs.zip_meldungen.iter().filter(|(g, _)| *g).count();
+            let mut ausblenden = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(tr!("Ergebnis: {a} erledigt, {b} fehlgeschlagen", a = gut, b = self.dbs.zip_meldungen.len() - gut));
+                ausblenden = ui.small_button(tr!("Meldungen ausblenden")).clicked();
+            });
+            for (gut, text) in &self.dbs.zip_meldungen {
+                let (zeichen, stufe) = if *gut { ("✓", Stufe::Gut) } else { ("✗", Stufe::Warnung) };
+                ui.colored_label(stufe_color(stufe), format!("{zeichen} {text}"));
+            }
+            if ausblenden {
+                self.dbs.zip_meldungen.clear();
+            }
+        }
+        self.ui_sicherung_inhalt(ui);
     }
 
     /// Nächste noch offene Quelle aus `ds_auswahl_rest` anstoßen, sobald `ds_quelle_job` frei ist
@@ -366,9 +438,11 @@ impl App {
         if self.ds_quelle_job.is_some() {
             return;
         }
+        let name = self.ds_inhalt.as_ref().and_then(|(_, inh)| inh.quellen.as_ref()?.iter().find(|f| f.quelle.id == id)).map(|f| f.quelle.name.clone()).unwrap_or_else(|| id.to_string());
         let (tx, rx) = mpsc::channel();
         crate::hintergrund::faden(move || {
-            let _ = tx.send(ecu_werkbank::datensicherung::quelle_zurueckspielen(&zip, id, ersetzen).map_err(|e| format!("{e:#}")));
+            let r = ecu_werkbank::datensicherung::quelle_zurueckspielen(&zip, id, ersetzen);
+            let _ = tx.send(r.map_err(|e| tr!("Quelle „{a}“ nicht übernommen: {e}", a = name, e = format!("{e:#}"))));
         });
         self.ds_quelle_job = Some(rx);
         self.status = tr!("Quelle wird übernommen …");
@@ -381,7 +455,8 @@ impl App {
         }
         let (tx, rx) = mpsc::channel();
         crate::hintergrund::faden(move || {
-            let r = ecu_werkbank::datensicherung::inhalt(&zip).map(|i| (zip, i)).map_err(|e| format!("{e:#}"));
+            let name = zip.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let r = ecu_werkbank::datensicherung::inhalt(&zip).map(|i| (zip, i)).map_err(|e| format!("{name}: {e:#}"));
             let _ = tx.send(r);
         });
         self.ds_inhalt_job = Some(rx);
@@ -390,7 +465,7 @@ impl App {
     }
 
     /// Gelesenen Sicherungsinhalt anzeigen, mit Knöpfen je Fahrzeug.
-    pub(super) fn ui_sicherung_inhalt(&mut self, ui: &mut egui::Ui) {
+    fn ui_sicherung_inhalt(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::datensicherung as ds;
         let Some((zip, inh)) = &self.ds_inhalt else { return };
         let zip = zip.clone();
@@ -540,13 +615,10 @@ impl App {
             self.sicherung_quelle_uebernehmen(zip.clone(), id, ersetzen);
         }
         if schliessen {
+            self.ds_rest_verwerfen();
+            self.ds_inhalt = None;
             // ZIP-Warteschlange aus „Datei importieren…“: nächste Sicherung gleich anzeigen
-            if self.dbs.zip_warteschlange.is_empty() {
-                self.ds_inhalt = None;
-            } else {
-                let naechste = self.dbs.zip_warteschlange.remove(0);
-                self.sicherung_ansehen(naechste);
-            }
+            self.zip_warteschlange_weiter();
         }
     }
 
@@ -565,7 +637,7 @@ impl App {
     /// Einstellungen und Knöpfe der Datensicherung.
     pub(super) fn ui_datensicherung(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::datensicherung as ds;
-        egui::CollapsingHeader::new(tr!("💾 Datensicherung (alle Fahrzeuge)")).id_source("datensicherung").default_open(self.ds_inhalt_job.is_some() || self.ds_inhalt.is_some()).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr!("💾 Datensicherung (alle Fahrzeuge)")).id_source("datensicherung").default_open(self.ds_inhalt_job.is_some() || self.ds_inhalt.is_some() || !self.dbs.zip_meldungen.is_empty()).show(ui, |ui| {
             ui.label(tr!("Sichert den ganzen Datenordner (Fahrzeuge, Scans, Sicherungen, eigene Texte) und deine eigenen Labels als ZIP in einen Ordner deiner Wahl — am besten USB-Stick oder Cloud-Ordner. Beim Start sichert ecu-werkbank von selbst, wenn es wieder Zeit ist und der Ordner erreichbar ist."));
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Ordner:"));
@@ -614,6 +686,7 @@ impl App {
                         dlg = dlg.set_directory(&ziel);
                     }
                     if let Some(z) = dlg.pick_file() {
+                        self.dbs.zip_meldungen.clear();
                         self.sicherung_ansehen(z);
                     }
                 }
@@ -650,7 +723,7 @@ impl App {
             if g.ziel_fehlt() {
                 ui.colored_label(stufe_color(Stufe::Hinweis), tr!("Ordner gerade nicht erreichbar — USB-Stick eingesteckt?"));
             }
-            self.ui_sicherung_inhalt(ui);
+            self.ui_sicherung_ansicht(ui);
         });
     }
 
@@ -1379,20 +1452,32 @@ fn cmp_versionen(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// Je Namensgruppe die Quelle mit der höchsten Version unter den `Neu`-Einträgen
+/// Quellenname ohne den Unterscheidungszusatz am Ende: kommt eine Quelle unter
+/// schon vergebenem Namen in den Bestand, heißt sie „Name [Dateikennung]“
+/// (z. B. „ECUWerkbank Komplettdaten VAG [ecuwerkbank-komplett]“).
+fn name_ohne_zusatz(name: &str) -> &str {
+    match name.strip_suffix(']').and_then(|n| n.rfind(" [")) {
+        Some(i) if i > 0 => name[..i].trim_end(),
+        _ => name,
+    }
+}
+
+/// Je Namensgruppe (siehe [`name_ohne_zusatz`]) die Quelle mit der höchsten Version unter den `Neu`-Einträgen
 /// vorschlagen — `Konflikt`/`Gleich` zählen nie mit (werden nie automatisch
 /// vorausgewählt). Kann eine Gruppe nicht geordnet werden (nicht deutbare
 /// Versionen), bekommt sie keine Vorauswahl, statt willkürlich eine zu wählen.
+/// Ist hier schon eine gleich neue oder neuere Fassung vorhanden (`Gleich`), rückt
+/// auch keine ältere nach.
 fn aktuelle_version_vorauswahl(quellen: &[ecu_werkbank::db::umzug::FremdeQuelle]) -> Vec<&ecu_werkbank::db::umzug::FremdeQuelle> {
     use ecu_werkbank::db::umzug::QuellStand;
     let mut gruppen: std::collections::BTreeMap<&str, Vec<&ecu_werkbank::db::umzug::FremdeQuelle>> = Default::default();
     for f in quellen {
         if matches!(f.stand, QuellStand::Neu) {
-            gruppen.entry(f.quelle.name.as_str()).or_default().push(f);
+            gruppen.entry(name_ohne_zusatz(&f.quelle.name)).or_default().push(f);
         }
     }
     let mut erg = Vec::new();
-    for (_, gruppe) in gruppen {
+    for (name, gruppe) in gruppen {
         let mut beste: Option<&ecu_werkbank::db::umzug::FremdeQuelle> = None;
         let mut geordnet = true;
         for f in gruppe {
@@ -1409,9 +1494,13 @@ fn aktuelle_version_vorauswahl(quellen: &[ecu_werkbank::db::umzug::FremdeQuelle]
             };
         }
         if geordnet {
-            if let Some(b) = beste {
-                erg.push(b);
-            }
+            let ueberholt = |b: &ecu_werkbank::db::umzug::FremdeQuelle| {
+                quellen
+                    .iter()
+                    .filter(|f| matches!(f.stand, QuellStand::Gleich(_)) && name_ohne_zusatz(&f.quelle.name) == name)
+                    .any(|f| cmp_versionen(&b.quelle.version, &f.quelle.version) != Some(std::cmp::Ordering::Greater))
+            };
+            erg.extend(beste.filter(|b| !ueberholt(b)));
         }
     }
     erg
@@ -1479,6 +1568,22 @@ mod tests {
         ];
         let v = aktuelle_version_vorauswahl(&quellen);
         assert_eq!(v.iter().map(|f| f.quelle.id).collect::<Vec<_>>(), vec![2], "{v:?}");
+    }
+
+    /// Der echte Fall: Version 3 wurde beim ursprünglichen Import wegen des schon
+    /// vergebenen Namens um die Dateikennung ergänzt — dieselbe Quelle bleibt sie.
+    #[test]
+    fn unterscheidungszusatz_im_namen_trennt_die_gruppe_nicht() {
+        let (v4, v3) = ("ECUWerkbank Komplettdaten VAG", "ECUWerkbank Komplettdaten VAG [ecuwerkbank-komplett]");
+        let ids = |q: &[FremdeQuelle]| aktuelle_version_vorauswahl(q).iter().map(|f| f.quelle.id).collect::<Vec<_>>();
+        assert_eq!(ids(&[quelle(1, v4, "4", QuellStand::Neu), quelle(2, v3, "3", QuellStand::Neu)]), [1]);
+        assert_eq!(ids(&[quelle(2, v3, "3", QuellStand::Neu), quelle(1, v4, "4", QuellStand::Neu)]), [1]);
+        // Version 4 ist schon übernommen: Version 3 rückt nicht nach
+        assert!(ids(&[quelle(1, v4, "4", QuellStand::Gleich(7)), quelle(2, v3, "3", QuellStand::Neu)]).is_empty());
+        // umgekehrt wird eine neuere weiter vorgeschlagen
+        assert_eq!(ids(&[quelle(1, v4, "4", QuellStand::Neu), quelle(2, v3, "3", QuellStand::Gleich(7))]), [1]);
+        // Klammern, die zum Namen gehören, sind kein Zusatz
+        assert_eq!(ids(&[quelle(1, "[a]", "1", QuellStand::Neu), quelle(2, "[b]", "2", QuellStand::Neu)]).len(), 2);
     }
 
     #[test]
@@ -1570,19 +1675,11 @@ mod tests {
         p.exists().then_some(p)
     }
 
-    /// Task 9, Step 3 (Vorauswahl-Teil): die echte Sicherung enthält
-    /// „ECUWerkbank Komplettdaten VAG“ in Version 4 UND Version 3 — aber mit
-    /// echtem Befund: Version 3 trägt wegen der Namens-Disambiguierung beim
-    /// ursprünglichen Import einen abweichenden Namen
-    /// („… [ecuwerkbank-komplett]“), Version 4 den unveränderten. Gegen die
-    /// rohe, echte Quellenliste gruppiert `aktuelle_version_vorauswahl` beide
-    /// deshalb getrennt und schlägt (je für sich allein in ihrer Gruppe) BEIDE
-    /// vor — das wird hier zuerst als echter Befund festgehalten. Der vom Task
-    /// eigentlich gemeinte Vergleichsfall — zwei Versionen UNTER DEMSELBEN
-    /// Namen — wird danach mit denselben echten Versionsangaben ("3"/"4")
-    /// nachgebildet: dort darf Version 3 nicht vor Version 4 gewählt werden.
+    /// Die echte Sicherung enthält „ECUWerkbank Komplettdaten VAG“ in Version 4
+    /// und Version 3, letztere mit Unterscheidungszusatz im Namen
+    /// („… [ecuwerkbank-komplett]“): vorausgewählt wird nur Version 4.
     #[test]
-    fn echte_sicherung_waehlt_hoehere_version_vor_niedrigerer_bei_gleichem_namen() -> anyhow::Result<()> {
+    fn echte_sicherung_waehlt_version_4_und_nicht_version_3() -> anyhow::Result<()> {
         let Some(ordner) = testdaten_ordner() else {
             eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Ordner fehlt — Test übersprungen.");
             return Ok(());
@@ -1602,22 +1699,13 @@ mod tests {
         drop(backup);
 
         let v4 = quellen.iter().find(|f| f.quelle.name == "ECUWerkbank Komplettdaten VAG" && f.quelle.version == "4").expect("Version 4 nicht gefunden").clone();
-        let v3_original = quellen.iter().find(|f| f.quelle.version == "3" && f.quelle.name.contains("ECUWerkbank Komplettdaten VAG")).expect("Version 3 nicht gefunden").clone();
+        let v3 = quellen.iter().find(|f| f.quelle.version == "3" && f.quelle.name.contains("ECUWerkbank Komplettdaten VAG")).expect("Version 3 nicht gefunden").clone();
+        assert_ne!(v3.quelle.name, v4.quelle.name, "Version 3 trägt den Unterscheidungszusatz");
 
-        // echter Befund: unterschiedliche Namen — beide werden (je einzeln in
-        // ihrer eigenen Gruppe) vorgeschlagen.
-        let roh = aktuelle_version_vorauswahl(&quellen);
-        assert!(roh.iter().any(|f| f.quelle.id == v4.quelle.id), "{roh:?}");
-        assert!(roh.iter().any(|f| f.quelle.id == v3_original.quelle.id), "{roh:?}");
-
-        // der eigentlich gemeinte Fall: dieselben echten Versionsangaben unter
-        // demselben (dem echten, unverkürzten) Namen.
-        let mut v3_gleicher_name = v3_original.clone();
-        v3_gleicher_name.quelle.name = v4.quelle.name.clone();
-        let gleicher_name = vec![v4.clone(), v3_gleicher_name];
-        let gewaehlt = aktuelle_version_vorauswahl(&gleicher_name);
-        assert_eq!(gewaehlt.len(), 1, "{gewaehlt:?}");
-        assert_eq!(gewaehlt[0].quelle.version, "4", "Version 3 darf nicht vor Version 4 gewählt werden");
+        let gewaehlt = aktuelle_version_vorauswahl(&quellen);
+        eprintln!("Vorauswahl: {:#?}", gewaehlt.iter().map(|f| f.text()).collect::<Vec<_>>());
+        assert!(gewaehlt.iter().any(|f| f.quelle.id == v4.quelle.id), "{gewaehlt:?}");
+        assert!(!gewaehlt.iter().any(|f| f.quelle.id == v3.quelle.id), "Version 3 darf nicht neben Version 4 vorausgewählt werden: {gewaehlt:?}");
 
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
