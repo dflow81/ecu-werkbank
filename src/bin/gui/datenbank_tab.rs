@@ -1476,6 +1476,9 @@ impl App {
     }
 
     /// Treffer, Detailansicht und laufende Aufträge verwerfen (neue Suche, anderer Katalog).
+    /// Auch der Addendum-Stand (Review-Fund N2): ohne ihn zeigt die Oberfläche
+    /// nach einem Katalogwechsel (gleichnamiges Dokument oder dieselbe
+    /// DID-Eingabe) noch die Werte des vorherigen Katalogs, bis neu geklickt wird.
     fn katalog_ext_leeren(&mut self) {
         self.dbs.katalog_ext_ergebnis = None;
         self.dbs.katalog_such_job = None;
@@ -1483,6 +1486,9 @@ impl App {
         self.dbs.katalog_ansicht_job = None;
         self.dbs.katalog_original_txt = None;
         self.dbs.katalog_original_txt_job = None;
+        self.dbs.katalog_doc_text = None;
+        self.dbs.katalog_doc_job = None;
+        self.dbs.katalog_uds_ergebnis = None;
     }
 
     /// Addendum: Referenzdokumente des Katalogs (`quellendokument`, 30 Zeilen
@@ -2749,6 +2755,42 @@ mod tests {
         app.katalog_uds_suchen(&pfad);
         let Some(Ok(gruppen2)) = &app.dbs.katalog_uds_ergebnis else { panic!("{}", app.status) };
         assert_eq!(gruppen2.len(), 2);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// N2 (Review): `katalog_ext_leeren` (neue Suche, Katalogwechsel) muss auch
+    /// den Addendum-Stand zurücksetzen (Referenzdokument-Text/-Auftrag,
+    /// UDS-Ergebnis) — sonst zeigt die Oberfläche nach einem Wechsel noch die
+    /// Werte des vorherigen Katalogs, bis neu geklickt wird.
+    #[test]
+    fn katalog_ext_leeren_setzt_auch_doc_text_und_uds_ergebnis_zurueck() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-katalogleeren-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let pfad = wurzel.join("katalog.sqlite3");
+        katalog_datei(&pfad, 5);
+        katalog_datei_addendum(&pfad);
+        mit_db(|d| d.katalog_registrieren(&pfad, "Syn-Katalog")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        bild(&mut app, &ctx);
+
+        app.katalog_doc_anzeigen(pfad.clone(), "hinweise.md".into());
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_doc_job.is_none());
+        assert!(app.dbs.katalog_doc_text.is_some(), "Vorbedingung: Dokument geladen");
+
+        app.dbs.katalog_uds_did = "0286".into();
+        app.katalog_uds_suchen(&pfad);
+        assert!(app.dbs.katalog_uds_ergebnis.is_some(), "Vorbedingung: UDS-Ergebnis vorhanden");
+
+        app.katalog_ext_leeren();
+        assert!(app.dbs.katalog_doc_text.is_none(), "Referenzdokument-Text muss nach katalog_ext_leeren verschwinden");
+        assert!(app.dbs.katalog_doc_job.is_none());
+        assert!(app.dbs.katalog_uds_ergebnis.is_none(), "UDS-Ergebnis muss nach katalog_ext_leeren verschwinden");
 
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
