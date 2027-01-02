@@ -1463,8 +1463,9 @@ fn name_ohne_zusatz(name: &str) -> &str {
 }
 
 /// Je Namensgruppe (siehe [`name_ohne_zusatz`]) die Quelle mit der höchsten Version unter den `Neu`-Einträgen
-/// vorschlagen — `Konflikt`/`Gleich` zählen nie mit (werden nie automatisch
-/// vorausgewählt). Kann eine Gruppe nicht geordnet werden (nicht deutbare
+/// vorschlagen — `Konflikt`/`Gleich` werden nie automatisch vorausgewählt. Ein
+/// `Konflikt` sperrt die ganze Gruppe: erst entscheidet der Nutzer selbst, was mit
+/// der vorhandenen Quelle geschieht. Kann eine Gruppe nicht geordnet werden (nicht deutbare
 /// Versionen), bekommt sie keine Vorauswahl, statt willkürlich eine zu wählen.
 /// Ist hier schon eine gleich neue oder neuere Fassung vorhanden (`Gleich`), rückt
 /// auch keine ältere nach.
@@ -1478,6 +1479,9 @@ fn aktuelle_version_vorauswahl(quellen: &[ecu_werkbank::db::umzug::FremdeQuelle]
     }
     let mut erg = Vec::new();
     for (name, gruppe) in gruppen {
+        if quellen.iter().any(|f| matches!(f.stand, QuellStand::Konflikt(_)) && name_ohne_zusatz(&f.quelle.name) == name) {
+            continue;
+        }
         let mut beste: Option<&ecu_werkbank::db::umzug::FremdeQuelle> = None;
         let mut geordnet = true;
         for f in gruppe {
@@ -1592,29 +1596,20 @@ mod tests {
         assert!(aktuelle_version_vorauswahl(&quellen).is_empty());
     }
 
+    /// Ein Konflikt braucht die ausdrückliche Entscheidung des Nutzers: bis dahin
+    /// wird aus der ganzen Namensgruppe nichts vorgeschlagen, auch keine neue Variante.
     #[test]
-    fn konflikt_und_gleich_werden_nie_betrachtet() {
-        let hoehere_aber_konflikt = Quelle {
-            id: 99,
-            art: QuellArt::Community,
-            name: "Y".into(),
-            version: "9.0.0".into(),
-            lizenz: String::new(),
-            herkunft: String::new(),
-            importiert: String::new(),
-            zeilen: 0,
-            nur_lokal: false,
-            import: Importart::default(),
-        };
-        let quellen = vec![
-            quelle(1, "Y", "1.0.0", QuellStand::Neu),
-            quelle(2, "Y", "9.0.0", QuellStand::Konflikt(hoehere_aber_konflikt)),
-            quelle(3, "Z", "2.0.0", QuellStand::Gleich(5)),
-        ];
-        let v = aktuelle_version_vorauswahl(&quellen);
-        // Y: nur der Neu-Eintrag zählt, obwohl der Konflikt-Eintrag eine höhere Version trägt.
-        // Z: nur Gleich vorhanden — keine Vorauswahl für diese Gruppe.
-        assert_eq!(v.iter().map(|f| f.quelle.id).collect::<Vec<_>>(), vec![1], "{v:?}");
+    fn konflikt_sperrt_die_vorauswahl_der_ganzen_namensgruppe() {
+        let (v4, v3) = ("ECUWerkbank Komplettdaten VAG", "ECUWerkbank Komplettdaten VAG [ecuwerkbank-komplett]");
+        let konflikt = |name: &str| QuellStand::Konflikt(quelle(99, name, "4", QuellStand::Neu).quelle);
+        let ids = |q: &[FremdeQuelle]| aktuelle_version_vorauswahl(q).iter().map(|f| f.quelle.id).collect::<Vec<_>>();
+        // der echte Fall: Version 4 liegt hier mit anderem Stand, Version 3 wäre neu
+        assert!(ids(&[quelle(1, v4, "4", konflikt(v4)), quelle(2, v3, "3", QuellStand::Neu)]).is_empty());
+        // auch eine höhere neue Version wartet, und der Zusatz darf am Konflikt stehen
+        assert!(ids(&[quelle(1, v3, "3", konflikt(v3)), quelle(2, v4, "4", QuellStand::Neu)]).is_empty());
+        // andere Gruppen bleiben unberührt; nur „Gleich“ heißt: nichts vorzuschlagen
+        let q = [quelle(1, v4, "4", konflikt(v4)), quelle(2, v3, "3", QuellStand::Neu), quelle(3, "Anderer", "1", QuellStand::Neu), quelle(4, "Z", "2.0.0", QuellStand::Gleich(5))];
+        assert_eq!(ids(&q), [3]);
     }
 
     #[test]
