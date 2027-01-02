@@ -135,6 +135,23 @@ pub(super) struct DatenbankSeite {
     /// per Dateiauswahl gewählter externer Katalog, noch nicht bestätigt (Name editierbar)
     katalog_pfad_vorschlag: Option<PathBuf>,
     katalog_name_vorschlag: String,
+    /// Suche im externen Diagnosekatalog (Task 5): gewählte Quelle (eigene
+    /// Auswahl, nicht `quelle` oben — die ist für die allgemeine
+    /// Inhaltsansicht) und die vier Filterfelder plus Freitext.
+    katalog_ext_quelle: Option<i64>,
+    katalog_ext_freitext: String,
+    katalog_ext_datei: String,
+    katalog_ext_kennung: String,
+    katalog_ext_abschnitt: String,
+    /// "" = alle
+    katalog_ext_status: String,
+    /// Ergebnisliste der letzten Suche/Seite (Keyset-Paginierung, siehe „weiter")
+    katalog_ext_ergebnis: Vec<db::katalog_extern::KatalogZeile>,
+    /// Detailansicht der angeklickten Zeile: ihre `export_id` und (einmal
+    /// berechnet, nicht bei jedem Bild — sonst öffnet jede Mausbewegung die
+    /// womöglich riesige externe Datei erneut) Export-Details samt
+    /// Katalogbezug-Hinweisen je Zeile.
+    katalog_ext_details: Option<(i64, Result<KatalogExportAnsicht, String>)>,
 }
 
 impl Default for DatenbankSeite {
@@ -170,8 +187,26 @@ impl Default for DatenbankSeite {
             uebersicht: None,
             katalog_pfad_vorschlag: None,
             katalog_name_vorschlag: String::new(),
+            katalog_ext_quelle: None,
+            katalog_ext_freitext: String::new(),
+            katalog_ext_datei: String::new(),
+            katalog_ext_kennung: String::new(),
+            katalog_ext_abschnitt: String::new(),
+            katalog_ext_status: String::new(),
+            katalog_ext_ergebnis: Vec::new(),
+            katalog_ext_details: None,
         }
     }
+}
+
+/// Aufbereitete Detailansicht eines Katalog-Exports für die GUI: seine
+/// `export_details` (Zeilen, Status, Aliase) mitsamt den über `katalogbezug`
+/// aufgelösten Hinweisen je Zeile (an ihrer `id`). Wird einmal beim Anklicken
+/// einer Zeile berechnet, siehe `DatenbankSeite::katalog_ext_details`.
+struct KatalogExportAnsicht {
+    details: db::katalog_extern::KatalogExportDetails,
+    /// je Zeile (`KatalogZeile::id`) ihre aufgelösten Katalogbezüge, falls welche da sind
+    bezuege: HashMap<i64, Vec<db::katalog_extern::KatalogBezugTreffer>>,
 }
 
 impl App {
@@ -562,6 +597,7 @@ impl App {
                 }
             });
         }
+        self.ui_db_katalog_extern(ui, &quellen);
         if !self.dbs.fehler_ergebnis.is_empty() {
             egui::ScrollArea::vertical().id_source("fehlerreferenz").max_height(160.0).show(ui, |ui| {
                 for zeile in &self.dbs.fehler_ergebnis {
@@ -838,6 +874,41 @@ fn katalog_feld_text(f: Suchfeld) -> String {
         Suchfeld::Datei => tr!("Dateiname"),
         Suchfeld::Text => tr!("Text"),
     }
+}
+
+/// Die vier Filterfelder plus Freitext aus den `katalog_ext_*`-Feldern der
+/// Seite als `KatalogFilter`. Eigene Funktion statt einer Closure in
+/// `ui_db_katalog_extern`, damit die Suche `self.dbs` nicht über mehrere
+/// Anweisungen hinweg geliehen hält (sonst Konflikt mit dem anschließenden
+/// Schreiben von `katalog_ext_ergebnis`).
+fn katalog_ext_filter(d: &DatenbankSeite) -> db::katalog_extern::KatalogFilter {
+    db::katalog_extern::KatalogFilter {
+        freitext: d.katalog_ext_freitext.clone(),
+        datei: d.katalog_ext_datei.clone(),
+        kennung: d.katalog_ext_kennung.clone(),
+        abschnitt: d.katalog_ext_abschnitt.clone(),
+        status: d.katalog_ext_status.clone(),
+    }
+}
+
+/// Details eines Exports mitsamt den über `katalogbezug` aufgelösten
+/// Hinweisen je Zeile — einmal beim Anklicken einer Ergebniszeile berechnet
+/// (siehe `DatenbankSeite::katalog_ext_details`), nicht bei jedem Bild, sonst
+/// öffnet jede Mausbewegung die womöglich riesige externe Datei erneut.
+/// Scheitert eine einzelne `katalogbezug`-Abfrage (z. B. weil die Zeile kein
+/// auswertbares `felder`-JSON hat), wird das stillschweigend übersprungen —
+/// das ist nur ein Hinweis, kein Fehler für die ganze Ansicht.
+fn katalog_ext_ansicht(pfad: &std::path::Path, export_id: i64) -> Result<KatalogExportAnsicht, String> {
+    let details = db::katalog_extern::export_details(pfad, export_id).map_err(|e| format!("{e:#}"))?;
+    let mut bezuege = HashMap::new();
+    for z in &details.zeilen {
+        if let Ok(treffer) = db::katalog_extern::katalogbezug(pfad, export_id, &z.abschnitt, &z.nummer) {
+            if !treffer.is_empty() {
+                bezuege.insert(z.id, treffer);
+            }
+        }
+    }
+    Ok(KatalogExportAnsicht { details, bezuege })
 }
 
 /// Überschrift und Hinweis zu einem Bereich der eigenen Texte.
@@ -1161,6 +1232,129 @@ impl App {
                 self.status = tr!("Nichts übernommen.");
             }
         });
+    }
+
+    /// Den externen Diagnosekatalog durchsuchen (nur sichtbar, wenn
+    /// mindestens eine `Importart::Katalog`-Quelle registriert ist). Layout
+    /// nach Vorbild des Textkatalog-Blocks oben: Freitext + vier Filterfelder,
+    /// „Suchen", Ergebnisliste (max. 300 Zeilen wie dort), „weiter" per
+    /// Keyset (`nach_id` = letzte angezeigte `id`). Klick auf eine Zeile lädt
+    /// einmalig (nicht bei jedem Bild — siehe `katalog_ext_ansicht`) die
+    /// Export-Details darunter: Status je Abschnitt, Aliase, und — über
+    /// `katalogbezug` — aufgelöste Klartexte je Zeile, **immer nur als
+    /// Hinweis mit Trefferquote, nie als sicherer Wert**.
+    fn ui_db_katalog_extern(&mut self, ui: &mut egui::Ui, quellen: &[db::Quelle]) {
+        let kataloge: Vec<&db::Quelle> = quellen.iter().filter(|q| q.import == db::Importart::Katalog).collect();
+        if kataloge.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.strong(tr!("🗂 Externen Diagnosekatalog durchsuchen"));
+        if !kataloge.iter().any(|q| Some(q.id) == self.dbs.katalog_ext_quelle) {
+            self.dbs.katalog_ext_quelle = kataloge.first().map(|q| q.id);
+        }
+        let Some(qid) = self.dbs.katalog_ext_quelle else { return };
+        let Some(pfad) = kataloge.iter().find(|q| q.id == qid).map(|q| PathBuf::from(&q.herkunft)) else { return };
+        let mut suchen = false;
+        ui.horizontal_wrapped(|ui| {
+            if kataloge.len() > 1 {
+                ui.label(tr!("Katalog:"));
+                let aktuell = self.dbs.katalog_ext_quelle.and_then(|id| kataloge.iter().find(|q| q.id == id)).map(|q| q.name.clone()).unwrap_or_default();
+                egui::ComboBox::from_id_source("katalog_ext_quelle").selected_text(aktuell).width(180.0).show_ui(ui, |ui| {
+                    for q in &kataloge {
+                        if ui.selectable_label(self.dbs.katalog_ext_quelle == Some(q.id), &q.name).clicked() {
+                            self.dbs.katalog_ext_quelle = Some(q.id);
+                            self.dbs.katalog_ext_ergebnis.clear();
+                            self.dbs.katalog_ext_details = None;
+                        }
+                    }
+                });
+            }
+            ui.label(tr!("Freitext:"));
+            ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_ext_freitext).desired_width(130.0));
+            ui.label(tr!("Datei:"));
+            ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_ext_datei).desired_width(90.0));
+            ui.label(tr!("Kennung:"));
+            ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_ext_kennung).desired_width(80.0));
+            ui.label(tr!("Abschnitt:"));
+            ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_ext_abschnitt).desired_width(80.0));
+            ui.label(tr!("Status:"));
+            let status_text = if self.dbs.katalog_ext_status.is_empty() { tr!("alle") } else { self.dbs.katalog_ext_status.clone() };
+            egui::ComboBox::from_id_source("katalog_ext_status").width(170.0).selected_text(status_text).show_ui(ui, |ui| {
+                for s in ["", "Klartext vorhanden", "Klartext im Export vorhanden", "Inhalt offen"] {
+                    let text = if s.is_empty() { tr!("alle") } else { s.to_string() };
+                    ui.selectable_value(&mut self.dbs.katalog_ext_status, s.to_string(), text);
+                }
+            });
+            if ui.button(tr!("Suchen")).clicked() {
+                suchen = true;
+            }
+        });
+        if suchen {
+            self.dbs.katalog_ext_ergebnis = match db::katalog_extern::suche(&pfad, &katalog_ext_filter(&self.dbs), 0, 300) {
+                Ok(z) => z,
+                Err(e) => {
+                    self.status = format!("{e:#}");
+                    Vec::new()
+                }
+            };
+            self.dbs.katalog_ext_details = None;
+        }
+        if self.dbs.katalog_ext_ergebnis.is_empty() {
+            return;
+        }
+        let ausgewaehlt = self.dbs.katalog_ext_details.as_ref().map(|(id, _)| *id);
+        let mut klick = None;
+        egui::ScrollArea::vertical().id_source("katalog_ext_ergebnis").max_height(250.0).show(ui, |ui| {
+            for z in &self.dbs.katalog_ext_ergebnis {
+                let text = format!("{}  {}  {}  {}", z.abschnitt, z.nummer, z.kennung, z.rohtext);
+                if ui.selectable_label(ausgewaehlt == Some(z.export_id), text).clicked() {
+                    klick = Some(z.export_id);
+                }
+            }
+        });
+        if self.dbs.katalog_ext_ergebnis.len() >= 300 && ui.button(tr!("weiter")).clicked() {
+            if let Some(letzte) = self.dbs.katalog_ext_ergebnis.last().map(|z| z.id) {
+                self.dbs.katalog_ext_ergebnis = match db::katalog_extern::suche(&pfad, &katalog_ext_filter(&self.dbs), letzte, 300) {
+                    Ok(z) => z,
+                    Err(e) => {
+                        self.status = format!("{e:#}");
+                        Vec::new()
+                    }
+                };
+            }
+        }
+        if let Some(export_id) = klick {
+            self.dbs.katalog_ext_details = Some((export_id, katalog_ext_ansicht(&pfad, export_id)));
+        }
+        let Some((_, ergebnis)) = &self.dbs.katalog_ext_details else { return };
+        ui.add_space(4.0);
+        match ergebnis {
+            Err(e) => {
+                ui.colored_label(stufe_color(Stufe::Warnung), e);
+            }
+            Ok(ansicht) => {
+                let (_, datei, bereich, name, format, datensatz_id) = &ansicht.details.export;
+                ui.strong(tr!("{a} ({b})", a = name, b = datei));
+                ui.weak(tr!("Bereich {a} · Format {b} · Datensatz-ID {c}", a = bereich, b = format, c = datensatz_id));
+                if !ansicht.details.status.is_empty() {
+                    ui.label(tr!("Status je Abschnitt: {a}", a = ansicht.details.status.iter().map(|(a, s)| format!("{a}: {s}")).collect::<Vec<_>>().join(" · ")));
+                }
+                if !ansicht.details.aliase.is_empty() {
+                    ui.weak(tr!("Aliase: {a}", a = ansicht.details.aliase.join(", ")));
+                }
+                egui::ScrollArea::vertical().id_source("katalog_ext_detail_zeilen").max_height(250.0).show(ui, |ui| {
+                    for z in &ansicht.details.zeilen {
+                        ui.monospace(format!("{}  {}  {}  {}", z.abschnitt, z.nummer, z.kennung, z.rohtext));
+                        if let Some(treffer) = ansicht.bezuege.get(&z.id) {
+                            for t in treffer {
+                                ui.weak(format!("    ↳ {}", tr!("Feld {a}: „{b}“ — nur Hinweis, {c} von {d} Treffern", a = t.feld, b = t.klartext, c = t.trefferquote.0, d = t.trefferquote.1)));
+                            }
+                        }
+                    }
+                });
+            }
+        }
     }
 
     /// Inhalt einer Quelle ansehen und bearbeiten.
