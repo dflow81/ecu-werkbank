@@ -161,14 +161,14 @@ pub(super) struct DatenbankSeite {
     /// Detailansicht wird im Hintergrund geladen
     katalog_ansicht_job: Option<mpsc::Receiver<Result<KatalogAnsicht, String>>>,
     /// Addendum: Originaltext eines Exports (`original_txt`), erst nach Klick auf
-    /// „Quelltext anzeigen" geladen (kann mehrere MB groß sein) — (Dateiname, Text).
-    katalog_original_txt: Option<Result<(String, String), String>>,
-    katalog_original_txt_job: Option<mpsc::Receiver<Result<(String, String), String>>>,
+    /// „Quelltext anzeigen" geladen (kann mehrere MB groß sein).
+    katalog_original_txt: Option<Result<KatalogGrosstext, String>>,
+    katalog_original_txt_job: Option<mpsc::Receiver<Result<KatalogGrosstext, String>>>,
     /// Addendum: Referenzdokumente (`quellendokument`) — gewähltes Dokument und sein
-    /// Inhalt (Name, Text), ebenfalls erst nach Klick geladen.
+    /// Inhalt, ebenfalls erst nach Klick geladen.
     katalog_doc_gewaehlt: String,
-    katalog_doc_text: Option<Result<(String, String), String>>,
-    katalog_doc_job: Option<mpsc::Receiver<Result<(String, String), String>>>,
+    katalog_doc_text: Option<Result<KatalogGrosstext, String>>,
+    katalog_doc_job: Option<mpsc::Receiver<Result<KatalogGrosstext, String>>>,
     /// Addendum: UDS-Belege (`uds_beleg`) nach DID, gruppiert nach Kontext —
     /// `uds_beleg` ist eine kleine Tabelle (9 Zeilen real geprüft), daher synchron.
     katalog_uds_did: String,
@@ -292,6 +292,60 @@ struct KatalogAnsicht {
     /// Seitennummer ab 0
     seite: u64,
     zeilen: Vec<db::katalog_extern::KatalogSeitenzeile>,
+}
+
+/// Großer Text (Originaltext eines Exports oder Referenzdokument), der
+/// mehrere MB groß sein kann (siehe `original_txt_lesen`/`quellendokument_lesen`) —
+/// mit den Zeilen-Grenzen (Byte-Bereiche, `\r` am Zeilenende ausgenommen),
+/// einmalig beim Laden berechnet statt bei jedem Bild neu (Review-Fund N1).
+/// Damit kann `katalog_text_zeilen` mit `ScrollArea::show_rows` nur die
+/// sichtbaren Zeilen zeichnen, statt den ganzen Text in ein einziges
+/// `TextEdit` zu geben (kostete bei ~13 MB entpacktem Text mehrere Sekunden
+/// fürs erste Bild und mehrere Hundert MB RAM für die Text-Form).
+struct KatalogGrosstext {
+    /// Dateiname (`original_txt.datei`) bzw. Dokumentname (`quellendokument.name`)
+    name: String,
+    text: String,
+    zeilen: Vec<std::ops::Range<usize>>,
+}
+
+impl KatalogGrosstext {
+    /// Zeilen-Grenzen wie `str::lines()` (ein `\r` direkt vor `\n` gehört nicht
+    /// zur Zeile, eine letzte leere Zeile nach einem abschließenden `\n`
+    /// entfällt) — nur eben als Byte-Bereiche in `text`, ohne zu kopieren.
+    fn neu(name: String, text: String) -> Self {
+        let bytes = text.as_bytes();
+        let mut zeilen = Vec::new();
+        let mut start = 0usize;
+        for i in 0..bytes.len() {
+            if bytes[i] == b'\n' {
+                let ende = if i > start && bytes[i - 1] == b'\r' { i - 1 } else { i };
+                zeilen.push(start..ende);
+                start = i + 1;
+            }
+        }
+        if start < bytes.len() {
+            zeilen.push(start..bytes.len());
+        }
+        Self { name, text, zeilen }
+    }
+
+    fn zeile(&self, i: usize) -> &str {
+        &self.text[self.zeilen[i].clone()]
+    }
+}
+
+/// Einen `KatalogGrosstext` zeilenweise zeichnen, aber nur die gerade
+/// sichtbaren Zeilen (Review-Fund N1) — Render- und Speicherkosten bleiben
+/// damit proportional zum sichtbaren Ausschnitt, nicht zur Gesamtgröße.
+/// `id_source` muss je Aufrufstelle eindeutig sein (wie bei `ScrollArea` sonst auch).
+fn katalog_text_zeilen(ui: &mut egui::Ui, id_source: impl std::hash::Hash, text: &KatalogGrosstext) {
+    let zeilenhoehe = ui.text_style_height(&egui::TextStyle::Monospace);
+    egui::ScrollArea::vertical().id_source(id_source).max_height(180.0).show_rows(ui, zeilenhoehe, text.zeilen.len(), |ui, bereich| {
+        for i in bereich {
+            ui.add(egui::Label::new(egui::RichText::new(text.zeile(i)).monospace()).selectable(true));
+        }
+    });
 }
 
 /// Ergebnis der Prüfung einer Dateiauswahl auf ECUWerkbank-Sicherungs-ZIPs.
@@ -1432,7 +1486,9 @@ impl App {
         let fuer_ergebnis = datei.clone();
         self.dbs.katalog_original_txt_job = Some(katalog_ext_faden(move || {
             let text = db::katalog_extern::original_txt_lesen(&pfad, &datei)?;
-            Ok((fuer_ergebnis, text))
+            // Zeilen-Grenzen gleich hier im Hintergrund-Faden berechnen (Review-Fund
+            // N1), nicht erst beim Zeichnen — siehe `KatalogGrosstext`.
+            Ok(KatalogGrosstext::neu(fuer_ergebnis, text))
         }));
     }
 
@@ -1444,7 +1500,7 @@ impl App {
         let fuer_ergebnis = name.clone();
         self.dbs.katalog_doc_job = Some(katalog_ext_faden(move || {
             let text = db::katalog_extern::quellendokument_lesen(&pfad, &name)?;
-            Ok((fuer_ergebnis, text))
+            Ok(KatalogGrosstext::neu(fuer_ergebnis, text))
         }));
     }
 
@@ -1524,11 +1580,9 @@ impl App {
             if anzeigen {
                 self.katalog_doc_anzeigen(pfad.to_path_buf(), self.dbs.katalog_doc_gewaehlt.clone());
             }
-            match &mut self.dbs.katalog_doc_text {
-                Some(Ok((name, text))) if *name == self.dbs.katalog_doc_gewaehlt => {
-                    egui::ScrollArea::vertical().id_source("katalog_doc_text").max_height(180.0).show(ui, |ui| {
-                        ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).interactive(false));
-                    });
+            match &self.dbs.katalog_doc_text {
+                Some(Ok(text)) if text.name == self.dbs.katalog_doc_gewaehlt => {
+                    katalog_text_zeilen(ui, "katalog_doc_text", text);
                 }
                 Some(Err(e)) => {
                     let e = e.clone();
@@ -1756,11 +1810,9 @@ impl App {
                     ui.weak(tr!("Quelltext wird geladen …"));
                 }
             });
-            match &mut self.dbs.katalog_original_txt {
-                Some(Ok((d, text))) if d == datei_name => {
-                    egui::ScrollArea::vertical().id_source(("katalog_original_txt", ansicht.export_id)).max_height(180.0).show(ui, |ui| {
-                        ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).interactive(false));
-                    });
+            match &self.dbs.katalog_original_txt {
+                Some(Ok(text)) if text.name == *datei_name => {
+                    katalog_text_zeilen(ui, ("katalog_original_txt", ansicht.export_id), text);
                 }
                 Some(Err(e)) => {
                     let e = e.clone();
@@ -2881,6 +2933,84 @@ mod tests {
             let t = gezeichnet(&mut app, &ctx);
             assert!(t.contains(&format!("Seite {nr} von 1326 (265193 Zeilen)")), "{t}");
         }
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// N1 (Review): der entpackte Originaltext des größten Exports (RM, real
+    /// gemessen ~12,9 MB entpackt) darf das erste Bild nicht mehr wie bisher
+    /// (~1,9 s, ganzer Text in einem einzigen `TextEdit`) blockieren — Zeilen
+    /// werden nur noch sichtbar gezeichnet (`ScrollArea::show_rows`).
+    #[test]
+    fn echter_originaltext_blockiert_nicht() {
+        let Some(pfad) = std::env::var("VAG_WERKBANK_TESTDATEN").ok().map(|o| PathBuf::from(o).join("testdaten-diagnosekatalog.sqlite3")).filter(|p| p.exists()) else {
+            eprintln!("VAG_WERKBANK_TESTDATEN nicht gesetzt oder Datei fehlt — Test übersprungen.");
+            return;
+        };
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-katalogoriginaltext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        mit_db(|d| d.katalog_registrieren(&pfad, "Testdaten")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        bild(&mut app, &ctx);
+        let erste = db::katalog_extern::suche(&pfad, &db::katalog_extern::KatalogFilter { datei: "RM.csv".into(), ..Default::default() }, 0, 1).unwrap().remove(0);
+        let details = db::katalog_extern::export_details(&pfad, erste.export_id).unwrap();
+        let original_txt_datei = details.original_txt_datei.clone().expect("RM hat einen Originaltext");
+        // Erst suchen (sonst bleibt `katalog_ext_ergebnis` None und
+        // `ui_db_katalog_extern` zeichnet `ui_db_katalog_ansicht` gar nicht erst,
+        // siehe `katalogansicht_laedt_im_hintergrund_und_nur_eine_seite`), dann
+        // die Detailansicht öffnen.
+        app.katalog_ext_suchen(pfad.clone(), db::katalog_extern::KatalogFilter { datei: "RM.csv".into(), ..Default::default() }, 0);
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_such_job.is_none());
+        app.katalog_ext_oeffnen(pfad.clone(), erste.export_id, KatalogEinstieg::Seite(0));
+        bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_ansicht_job.is_none());
+        app.katalog_original_txt_anzeigen(pfad.clone(), original_txt_datei);
+        let (n, max, ges) = bilder_bis(&mut app, &ctx, |a| a.dbs.katalog_original_txt_job.is_none());
+        eprintln!("RM-Originaltext: {ges:?}, {n} Bilder, längstes {max:?}");
+        assert!(max < Duration::from_secs(1), "{max:?}");
+        let Some(Ok(t)) = &app.dbs.katalog_original_txt else { panic!("{}", app.status) };
+        assert!(t.text.len() > 1_000_000, "RM.txt sollte mehrere MB groß sein: {} Bytes", t.text.len());
+        assert!(t.zeilen.len() > 100_000, "RM.txt sollte mehrere hunderttausend Zeilen haben: {}", t.zeilen.len());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&wurzel);
+    }
+
+    /// N1 (Review), synthetisch (ohne Echtdatei): von einem mehrere-MB-großen,
+    /// bereits geladenen Text wird nur ein kleiner Ausschnitt der Zeilen
+    /// tatsächlich gezeichnet — nicht der ganze Text in einem Stück.
+    #[test]
+    fn riesiger_quelltext_zeichnet_nur_sichtbare_zeilen() {
+        let _g = testumgebung();
+        let wurzel = std::env::temp_dir().join(format!("vag-gui-katalogriesentext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wurzel);
+        std::fs::create_dir_all(&wurzel).unwrap();
+        std::env::set_var("VAG_DATA_DIR", wurzel.join("daten"));
+        let pfad = wurzel.join("katalog.sqlite3");
+        katalog_datei(&pfad, 5);
+        katalog_datei_addendum(&pfad);
+        mit_db(|d| d.katalog_registrieren(&pfad, "Syn-Katalog")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        bild(&mut app, &ctx);
+        assert_eq!(app.dbs.katalog_doc_gewaehlt, "hinweise.md", "einziges Referenzdokument der Fixture");
+
+        // 200 000 kurze, eindeutig nummerierte Zeilen (~2 MB) — direkt als
+        // „bereits geladen" eingesetzt, ohne den echten Hintergrund-Auftrag:
+        // dieser Test prüft nur das Zeichnen, nicht das Laden (das prüft
+        // `echter_originaltext_blockiert_nicht` gegen die echte Datei).
+        let gesamt = 200_000usize;
+        let riesig: String = (0..gesamt).map(|i| format!("ZEILE{i:06}\n")).collect();
+        app.dbs.katalog_doc_text = Some(Ok(KatalogGrosstext::neu("hinweise.md".to_string(), riesig)));
+
+        let d = bild(&mut app, &ctx);
+        assert!(d < Duration::from_millis(500), "erstes Bild mit großem Text zu langsam: {d:?}");
+        let t = gezeichnet(&mut app, &ctx);
+        let gezeichnete = t.matches("ZEILE").count();
+        assert!(gezeichnete > 0 && gezeichnete < gesamt / 10, "sollte nur einen Bruchteil der {gesamt} Zeilen zeichnen, waren es {gezeichnete}");
+        assert!(!t.contains("ZEILE199999"), "letzte Zeile darf ohne Scrollen nicht gezeichnet sein: {t}");
+
         drop(app);
         let _ = std::fs::remove_dir_all(&wurzel);
     }
