@@ -125,8 +125,13 @@ pub(super) struct DatenbankSeite {
     eigene_anzahl: Option<Vec<usize>>,
     /// laufende Prüfung/Übernahme von Dateien
     pub(super) auftrag: Option<DbAuftrag>,
-    /// Zählungen und Quellen für die Übersicht (nicht je Bild neu zählen)
-    uebersicht: Option<(std::time::Instant, Vec<(&'static str, u64)>, Vec<db::Quelle>, Option<(String, String)>)>,
+    /// Zählungen und Quellen für die Übersicht (nicht je Bild neu zählen).
+    /// Die letzte Komponente ist die live gezählte Zeilenzahl externer
+    /// Kataloge (Quelle-Id → Zahl oder Fehlertext) — ebenfalls nur bei jedem
+    /// Neuzählen neu ermittelt, nicht bei jedem Bild, sonst öffnet jede
+    /// Mausbewegung über dem Fenster erneut die (womöglich riesige) externe
+    /// Datei und zählt sie komplett neu.
+    uebersicht: Option<(std::time::Instant, Vec<(&'static str, u64)>, Vec<db::Quelle>, Option<(String, String)>, HashMap<i64, Result<u64, String>>)>,
     /// per Dateiauswahl gewählter externer Katalog, noch nicht bestätigt (Name editierbar)
     katalog_pfad_vorschlag: Option<PathBuf>,
     katalog_name_vorschlag: String,
@@ -310,14 +315,21 @@ impl App {
             return;
         }
         ui.label(tr!("Hier liegt dein ganzes Fahrzeugwissen: eigene Labels und Texte, übernommene Datenpakete, CAN-Datenbanken. Jede Quelle mit Herkunft und Lizenz — und lässt sich als Ganzes wieder entfernen."));
-        // höchstens alle 2 s neu zählen (bei Änderungen sofort, siehe dbs_zaehler_neu)
+        // höchstens alle 2 s neu zählen (bei Änderungen sofort, siehe dbs_zaehler_neu);
+        // das gilt auch für die Zeilenzahl externer Kataloge (s. u.) — die Datei wird
+        // sonst bei jedem Bild (z. B. jeder Mausbewegung) neu geöffnet und gezählt
         if self.dbs.uebersicht.as_ref().is_none_or(|(t, ..)| t.elapsed() > std::time::Duration::from_secs(2)) {
             let s = mit_db(|d| d.statistik()).unwrap_or_default();
             let q = mit_db(|d| d.quellen()).unwrap_or_default();
             let b = mit_db(|d| d.bevorzugte_quelle()).unwrap_or_default();
-            self.dbs.uebersicht = Some((std::time::Instant::now(), s, q, b));
+            let k = q
+                .iter()
+                .filter(|q| q.import == db::Importart::Katalog)
+                .map(|q| (q.id, db::katalog_extern::zeilenzahl(std::path::Path::new(&q.herkunft)).map_err(|e| format!("{e:#}"))))
+                .collect();
+            self.dbs.uebersicht = Some((std::time::Instant::now(), s, q, b, k));
         }
-        let (_, statistik, quellen, bevorzugt) = self.dbs.uebersicht.clone().expect("gerade gesetzt");
+        let (_, statistik, quellen, bevorzugt, katalog_zeilen) = self.dbs.uebersicht.clone().expect("gerade gesetzt");
         let zahl = |n: &str| statistik.iter().find(|(t, _)| *t == n).map(|(_, v)| *v).unwrap_or(0);
         ui.weak(tr!(
             "{a} Steuergeräte · {b} Fehlertexte · {c} Messwerte · {d} Codier-Einträge · {e} Anpassungen · {f} CAN-Botschaften · {g} CAN-Signale",
@@ -353,9 +365,9 @@ impl App {
                     ui.weak(tr!("bleibt lokal")).on_hover_text(tr!("Ohne Lizenz oder selbst gekaufte Herstellerdaten: wird nie exportiert oder über die Schnittstelle ausgegeben."));
                 }
                 if q.import == db::Importart::Katalog {
-                    match db::katalog_extern::zeilenzahl(std::path::Path::new(&q.herkunft)) {
-                        Ok(n) => ui.label(n.to_string()),
-                        Err(_) => ui.weak(tr!("nicht erreichbar")),
+                    match katalog_zeilen.get(&q.id) {
+                        Some(Ok(n)) => ui.label(n.to_string()),
+                        _ => ui.weak(tr!("nicht erreichbar")),
                     };
                 } else {
                     ui.label(q.zeilen.to_string());
