@@ -259,9 +259,13 @@ impl Db {
         // auch, wenn `basisname` gar keinen lokalen Textkatalog-Eintrag hat
         // (leere `kandidaten`-Liste bis hierhin) — der Leer-Check greift erst
         // danach.
+        //
+        // Der Katalog ist eine fremde Datei (verschoben, abgeschnitten, unvoll-
+        // ständig): jeder Fehler dort heißt „keine externen Kandidaten“, nie
+        // „keine Auflösung“. Den Grund zeigt die Quellen-Liste (`zeilenzahl`).
         if let Some(katalog) = self.quellen()?.into_iter().find(|q| q.import == Importart::Katalog) {
-            let extern_kandidaten = katalog_extern::externe_asam_kandidaten(Path::new(&katalog.herkunft), katalog.id, &katalog.name, &katalog.version, basisname)?;
-            kandidaten.extend(extern_kandidaten);
+            let extern_kandidaten = katalog_extern::externe_asam_kandidaten(Path::new(&katalog.herkunft), katalog.id, &katalog.name, &katalog.version, basisname);
+            kandidaten.extend(extern_kandidaten.unwrap_or_default());
         }
 
         if kandidaten.is_empty() {
@@ -1108,6 +1112,33 @@ mod tests {
         }
     }
 
+    /// Eine beschädigte, abgeschnittene oder unvollständige Katalogdatei fällt erst
+    /// bei der ersten Abfrage auf (SQLite öffnet verzögert) — auch dann zählt
+    /// weiter der lokale Bestand, ohne Fehler.
+    #[test]
+    fn defekter_externer_katalog_laesst_lokale_aufloesung_unberuehrt() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Lokaler Katalog", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+        let dir = crate::db::katalog_extern::tests::testverzeichnis("asam-katalog-extern-defekt");
+        let pfad = crate::db::katalog_extern::tests::fixture_katalogkandidaten(&dir);
+        db.katalog_registrieren(&pfad, "Externer Katalog").unwrap();
+        let ganz = std::fs::read(&pfad).unwrap();
+        let ohne_alias = {
+            let p = dir.join("ohne-alias.sqlite3");
+            std::fs::write(&p, &ganz).unwrap();
+            rusqlite::Connection::open(&p).unwrap().execute_batch("DROP TABLE rod_alias;").unwrap();
+            std::fs::read(&p).unwrap()
+        };
+        let z = zuordnung("DEMO_Motor", "30.0.0", "DEMO_Motor.rod");
+        for (was, inhalt) in [("keine Datenbank", vec![b'x'; 8192]), ("abgeschnitten", ganz[..ganz.len() / 3].to_vec()), ("ohne rod_alias", ohne_alias)] {
+            std::fs::write(&pfad, inhalt).unwrap();
+            match db.asam_katalog_kandidaten(&z) {
+                Ok(AsamErgebnis::Eindeutig(k)) => assert_eq!(k.quelle, "Lokaler Katalog", "{was}"),
+                other => panic!("{was}: erwartet Eindeutig aus dem lokalen Bestand, war {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn verschiedene_dateinamen_desselben_geraets_unabhaengig_bestaetigt() {
         let db = Db::im_speicher().unwrap();
@@ -1166,15 +1197,8 @@ mod tests {
     /// - der `export`-Datensatz „RF“ hat in `zeile` eine Zeile `abschnitt =
     ///   'FFMUX'`, `nummer = '5'`; ihr Feld 12 referenziert laut `katalogregel`
     ///   den Export „TTText-DRV“ (Kennung 98291 → „Spannung Klemme 30“), Feld 8
-    ///   den Export „Unit-DRV“ (Kennung 9 → „V“) — bestätigt über die im Katalog
-    ///   schon vorhandene `katalogbezug`-VIEW, NICHT über die eigene,
-    ///   vereinfachte [`katalogbezug`]-Funktion: die echte Datei legt
-    ///   `zeile.felder` als `kopfzeile`/`rohspalte`-ausgerichtetes JSON-**Array**
-    ///   ab (z. B. `["FFMUX","Umgebungsdaten / Freeze Frame","5","000003",…]`),
-    ///   nicht als das vereinfachte Objekt-Schema (Feldnummer → Feldwert), das
-    ///   [`katalogbezug`] voraussetzt — dort also immer eine leere Liste, wie
-    ///   der Doc-Kommentar dort als offene Frage für diese Task vermerkt hatte.
-    ///   (siehe Task-9-Report für den vollen Befund)
+    ///   den Export „Unit-DRV“ (Kennung 9 → „V“) — aufgelöst über
+    ///   [`katalogbezug`](crate::db::katalog_extern::katalogbezug)
     /// - der Export „TTText2-DRV“ zeigt seinen `TXT`-Abschnitt laut
     ///   `rod_status` als „Inhalt offen“ (im Gegensatz zu „TTText-DRV“, dessen
     ///   `TXT` „Klartext vorhanden“ ist)
@@ -1189,7 +1213,7 @@ mod tests {
         braucht_testdaten!(ordner);
         let pfad = ordner.join("testdaten-diagnosekatalog.sqlite3");
 
-        use crate::db::katalog_extern::{export_details, katalogbezug, suche, KatalogFilter};
+        use crate::db::katalog_extern::{export_details, export_seite, katalogbezug, offene_abschnitte, seite_der_zeile, suche, KatalogFilter};
 
         // RF/FFMUX/5 über `suche()` (Datei- und Abschnittsfilter) finden, dann über
         // `export_details()` den Export bestätigen.
@@ -1199,27 +1223,34 @@ mod tests {
         let export = export_details(&pfad, zeile_5.export_id)?;
         assert_eq!(export.export.3, "RF", "export.name");
 
-        // Eigene, vereinfachte Abfrage (Task 5) — gegen die echte Datei immer leer
-        // (Objekt-Schema vs. echtes Array-Schema, siehe Doc-Kommentar oben).
-        let eigene_abfrage = katalogbezug(&pfad, zeile_5.export_id, "FFMUX", "5")?;
-        assert!(eigene_abfrage.is_empty(), "katalog_extern::katalogbezug() setzt ein Objekt-Schema voraus, das die echte Datei nicht verwendet — siehe Task-9-Report");
+        // Auflösung über die Funktion, die auch die Detailansicht verwendet.
+        let bezug = katalogbezug(&pfad, zeile_5.export_id, "FFMUX", "5")?;
+        let feld = |n: i64| bezug.iter().find(|t| t.feld == n).map(|t| (t.ziel.as_str(), t.klartext.as_str(), t.trefferquote));
+        assert_eq!(feld(12), Some(("TTText-DRV", "Spannung Klemme 30", (20813, 20813))), "{bezug:?}");
+        assert_eq!(feld(8).map(|f| (f.0, f.1)), Some(("Unit-DRV", "V")), "{bezug:?}");
+        assert_eq!(bezug.len(), 2, "{bezug:?}");
 
-        // Tatsächliche Auflösung: über die im Katalog schon vorhandene View (nicht
-        // über die eigene Funktion oben), um den Beispielwert zu bestätigen.
-        let con = rusqlite::Connection::open_with_flags(&pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        let (ziel12, text12): (String, String) = con.query_row(
-            "SELECT ziel, katalogtext FROM katalogbezug WHERE quelle = 'RF' AND abschnitt = 'FFMUX' AND nummer = '5' AND feld = 12",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        assert_eq!((ziel12.as_str(), text12.as_str()), ("TTText-DRV", "Spannung Klemme 30"));
-        let (ziel8, text8): (String, String) = con.query_row(
-            "SELECT ziel, katalogtext FROM katalogbezug WHERE quelle = 'RF' AND abschnitt = 'FFMUX' AND nummer = '5' AND feld = 8",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        assert_eq!((ziel8.as_str(), text8.as_str()), ("Unit-DRV", "V"));
-        drop(con);
+        // gleicher Bezug in der Detailansicht, auf der Seite der Zeile
+        let nr = seite_der_zeile(&pfad, zeile_5.export_id, zeile_5.id, 200)?;
+        let seite = export_seite(&pfad, zeile_5.export_id, nr, 200)?;
+        assert_eq!(seite.iter().find(|z| z.zeile.id == zeile_5.id).map(|z| &z.bezuege), Some(&bezug));
+
+        // dieselben Klartexte wie die View des Katalogs, für alle FFMUX-Zeilen dieser Seite
+        let con = rusqlite::Connection::open_with_flags(&pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut st = con.prepare("SELECT feld, ziel, katalogtext FROM katalogbezug WHERE quelle = 'RF' AND abschnitt = 'FFMUX' AND nummer = ?1 ORDER BY feld")?;
+        for z in seite.iter().filter(|z| z.zeile.abschnitt == "FFMUX").take(20) {
+            let view: Vec<(i64, String, String)> = st.query_map([&z.zeile.nummer], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+            let eigene: Vec<(i64, String, String)> = z.bezuege.iter().map(|b| (b.feld, b.ziel.clone(), b.klartext.clone())).collect();
+            assert_eq!(eigene, view, "FFMUX/{}", z.zeile.nummer);
+        }
+
+        // Status „Inhalt offen“ nennt die betroffenen Exporte
+        let offen = offene_abschnitte(&pfad, &KatalogFilter { datei: "TTText2-DRV.csv".into(), ..Default::default() }, 0, 10)?;
+        assert!(offen.iter().any(|o| o.name == "TTText2-DRV" && o.abschnitt == "TXT"), "{offen:?}");
+
+        // Teilenummer mit Bindestrichen: wörtlich gesucht, mit Treffern
+        let teil = suche(&pfad, &KatalogFilter { freitext: "04E-906".into(), ..Default::default() }, 0, 5)?;
+        assert!(!teil.is_empty() && teil.iter().all(|z| z.rohtext.contains("04E")), "{teil:?}");
 
         // TTText2-DRV: TXT-Abschnitt "Inhalt offen"
         let ttext2 = suche(&pfad, &KatalogFilter { datei: "TTText2-DRV.csv".into(), ..Default::default() }, 0, 1)?;

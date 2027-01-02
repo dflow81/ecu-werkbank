@@ -9,24 +9,41 @@
 use super::asam_katalog::AsamKandidat;
 use super::{Db, Importart, QuellArt};
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use std::path::Path;
+
+/// Tabellen, die jeder Katalog haben muss. Die Klartext-Hinweise
+/// (`katalogregel`/`katalogtreffer`) sind dagegen freiwillig, siehe [`export_seite`].
+const TABELLEN: &[&str] = &["zeile", "export", "rod_status", "rod_alias", "suche"];
+
+/// Eigene, schreibgeschützte Verbindung zur Katalogdatei.
+fn oeffnen(pfad: &Path) -> Result<Connection> {
+    Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))
+}
+
+fn tabelle_vorhanden(con: &Connection, tabelle: &str) -> Result<bool> {
+    Ok(con.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [tabelle], |r| r.get::<_, i64>(0))? > 0)
+}
+
+fn tabellen_pruefen(con: &Connection, pfad: &Path) -> Result<()> {
+    for tabelle in TABELLEN {
+        if !tabelle_vorhanden(con, tabelle)? {
+            bail!(crate::tr!("{a} ist kein ECUWerkbank-Diagnosekatalog (Tabelle „{b}“ fehlt).", a = pfad.display(), b = tabelle));
+        }
+    }
+    Ok(())
+}
 
 impl Db {
     /// Externen Diagnosekatalog (eigene SQLite-Datei) als Quelle registrieren,
     /// ohne seine Zeilen zu kopieren. Prüft nur, ob die Datei eine gültige
-    /// SQLite-Datei mit den vier erwarteten Tabellen ist. Eine erneute
+    /// SQLite-Datei mit den erwarteten Tabellen ist ([`TABELLEN`]). Eine erneute
     /// Registrierung unter gleichem Namen ersetzt den vorhandenen Eintrag
     /// (z. B. nach Umbenennen/Verschieben der Datei), statt ihn zu verdoppeln.
     pub fn katalog_registrieren(&self, pfad: &Path, name: &str) -> Result<i64> {
-        let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-            .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
-        for tabelle in ["zeile", "export", "rod_status", "suche"] {
-            let vorhanden: i64 = con.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [tabelle], |r| r.get(0))?;
-            if vorhanden == 0 {
-                bail!(crate::tr!("{a} ist kein ECUWerkbank-Diagnosekatalog (Tabelle „{b}“ fehlt).", a = pfad.display(), b = tabelle));
-            }
-        }
+        let con = oeffnen(pfad)?;
+        tabellen_pruefen(&con, pfad)?;
         let id = self.quelle_fuer_import(QuellArt::Manual, Importart::Katalog, name, "", &crate::tr!("nur lokal, nicht weitergeben"), &pfad.display().to_string())?;
         self.con.execute("UPDATE data_source SET local_only = 1 WHERE id = ?1", params![id])?;
         Ok(id)
@@ -35,10 +52,12 @@ impl Db {
 
 /// Live-Zeilenzahl eines externen Katalogs (keine gespeicherte Zahl — die
 /// Datei bleibt die einzige Wahrheit). Für die Anzeige in der Quellen-Liste
-/// und für die Suche (Task 4/5).
+/// und für die Suche (Task 4/5). Prüft dabei auch die Tabellen: eine nach dem
+/// Registrieren beschädigte Datei trägt zur ASAM-Auflösung still nichts mehr
+/// bei — der Grund soll wenigstens in der Quellen-Liste stehen.
 pub fn zeilenzahl(pfad: &Path) -> Result<u64> {
-    let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
+    let con = oeffnen(pfad)?;
+    tabellen_pruefen(&con, pfad)?;
     Ok(con.query_row("SELECT COUNT(*) FROM zeile", [], |r| r.get::<_, i64>(0))? as u64)
 }
 
@@ -46,7 +65,8 @@ pub fn zeilenzahl(pfad: &Path) -> Result<u64> {
 /// alle gesetzten Felder werden UND-verknüpft.
 #[derive(Debug, Clone, Default)]
 pub struct KatalogFilter {
-    /// Volltextsuche über den Rohtext (FTS5-`MATCH`).
+    /// Volltextsuche über den Rohtext: alle Wörter müssen vorkommen. Eingaben
+    /// sind immer Text, nie FTS5-Abfragesprache (siehe [`fts_woertlich`]).
     pub freitext: String,
     /// Exakter Dateiname des Exports (`export.datei`).
     pub datei: String,
@@ -69,21 +89,27 @@ pub struct KatalogZeile {
     pub rohtext: String,
 }
 
+/// Freitext als FTS5-Abfrage, die jedes Wort wörtlich nimmt: in
+/// Anführungszeichen, enthaltene verdoppelt. Sonst wären `-`, `:`, `*` oder `(`
+/// Abfragesprache und „04E-906“ ein SQL-Fehler.
+fn fts_woertlich(freitext: &str) -> String {
+    freitext.split_whitespace().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" ")
+}
+
 /// Durchsucht den externen Katalog seitenweise per Keyset-Paginierung: es
 /// werden nur Zeilen mit `id > nach_id` geliefert, aufsteigend sortiert, bis
 /// zu `grenze` Stück. Die letzte `id` einer Seite ist der Startpunkt der
 /// nächsten. Kein `OFFSET`, damit auch große Kataloge konstant schnell bleiben.
 /// Alle Filterwerte werden als Parameter gebunden, nie in den SQL-Text kopiert.
 pub fn suche(pfad: &Path, filter: &KatalogFilter, nach_id: i64, grenze: u32) -> Result<Vec<KatalogZeile>> {
-    let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
+    let con = oeffnen(pfad)?;
     let mut sql = String::from("SELECT z.id, z.export_id, z.abschnitt, z.nummer, z.kennung, z.rohtext FROM zeile z");
     let mut bedingungen = vec!["z.id > ?1".to_string()];
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(nach_id)];
-    if !filter.freitext.is_empty() {
+    if !filter.freitext.trim().is_empty() {
         sql.push_str(" JOIN suche s ON s.rowid = z.id");
         bedingungen.push(format!("s.rohtext MATCH ?{}", args.len() + 1));
-        args.push(Box::new(filter.freitext.clone()));
+        args.push(Box::new(fts_woertlich(&filter.freitext)));
     }
     if !filter.datei.is_empty() {
         sql.push_str(" JOIN export e ON e.id = z.export_id");
@@ -125,37 +151,62 @@ pub fn suche(pfad: &Path, filter: &KatalogFilter, nach_id: i64, grenze: u32) -> 
     Ok(zeilen)
 }
 
-/// Details zu genau einer ROD-Fassung (einem `export`-Datensatz): ihre
-/// Zeilen, ihr Status je Abschnitt (`rod_status`) und die Dateiname-Aliase,
-/// die auf sie verweisen (`rod_alias`). Keine Paginierung nötig — ein
-/// einzelner Export hat laut Recherche nie mehr als ein paar hundert
-/// `zeile`-Einträge, nicht Millionen (das betrifft nur die globale
-/// Katalogsuche, `suche()` oben).
+/// Status eines Abschnitts, dessen Inhalt (noch) nicht im Klartext vorliegt.
+pub const STATUS_OFFEN: &str = "Inhalt offen";
+
+/// Ein Abschnitt mit Status [`STATUS_OFFEN`]. Er hat keine Zeilen in `zeile`,
+/// [`suche`] kann ihn deshalb nie finden — siehe [`offene_abschnitte`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffenerAbschnitt {
+    /// Startpunkt der nächsten Seite (Keyset)
+    pub id: i64,
+    pub export_id: i64,
+    pub datei: String,
+    pub name: String,
+    pub abschnitt: String,
+}
+
+/// Exporte und Abschnitte mit offenem Inhalt, seitenweise wie [`suche`]. Es
+/// gelten nur die Filter `datei` und `abschnitt`: Freitext und Kennung
+/// beziehen sich auf Zeilen, die es hier nicht gibt.
+pub fn offene_abschnitte(pfad: &Path, filter: &KatalogFilter, nach_id: i64, grenze: u32) -> Result<Vec<OffenerAbschnitt>> {
+    let con = oeffnen(pfad)?;
+    let mut st = con.prepare(
+        "SELECT r.rowid, r.export_id, e.datei, e.name, r.abschnitt FROM rod_status r JOIN export e ON e.id = r.export_id
+         WHERE r.rowid > ?1 AND r.status = ?2 AND (?3 = '' OR e.datei = ?3) AND (?4 = '' OR r.abschnitt = ?4)
+         ORDER BY r.rowid LIMIT ?5",
+    )?;
+    let v = st
+        .query_map(params![nach_id, STATUS_OFFEN, filter.datei, filter.abschnitt, grenze], |r| {
+            Ok(OffenerAbschnitt { id: r.get(0)?, export_id: r.get(1)?, datei: r.get(2)?, name: r.get(3)?, abschnitt: r.get(4)? })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+/// Kopfdaten zu genau einer ROD-Fassung (einem `export`-Datensatz): ihr Umfang,
+/// ihr Status je Abschnitt (`rod_status`) und die Dateiname-Aliase, die auf sie
+/// verweisen (`rod_alias`). Die Zeilen selbst kommen seitenweise über
+/// [`export_seite`] — einzelne Exporte haben über 200 000 davon.
 #[derive(Debug, Clone)]
 pub struct KatalogExportDetails {
     /// (id, datei, bereich, name, format, datensatz_id)
     pub export: (i64, String, String, String, String, String),
-    pub zeilen: Vec<KatalogZeile>,
+    /// Anzahl der Zeilen des Exports
+    pub zeilen: u64,
     /// (abschnitt, status)
     pub status: Vec<(String, String)>,
     /// `rod_alias.alias`-Werte, die auf diesen Export zeigen.
     pub aliase: Vec<String>,
 }
 
-/// Details einer geöffneten ROD-Fassung für die Katalog-Ansicht in der GUI:
-/// drei einfache `SELECT`s nach `export_id`, keine Paginierung (siehe oben).
+/// Kopfdaten einer geöffneten ROD-Fassung für die Katalog-Ansicht in der GUI.
 pub fn export_details(pfad: &Path, export_id: i64) -> Result<KatalogExportDetails> {
-    let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
+    let con = oeffnen(pfad)?;
     let export = con.query_row("SELECT id, datei, bereich, name, format, datensatz_id FROM export WHERE id = ?1", params![export_id], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
     })?;
-    let mut st = con.prepare("SELECT id, export_id, abschnitt, nummer, kennung, rohtext FROM zeile WHERE export_id = ?1 ORDER BY id")?;
-    let zeilen = st
-        .query_map(params![export_id], |r| {
-            Ok(KatalogZeile { id: r.get(0)?, export_id: r.get(1)?, abschnitt: r.get(2)?, nummer: r.get(3)?, kennung: r.get(4)?, rohtext: r.get(5)? })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let zeilen = con.query_row("SELECT COUNT(*) FROM zeile WHERE export_id = ?1", params![export_id], |r| r.get::<_, i64>(0))? as u64;
     let mut st = con.prepare("SELECT abschnitt, status FROM rod_status WHERE export_id = ?1 ORDER BY abschnitt")?;
     let status = st.query_map(params![export_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut st = con.prepare("SELECT alias FROM rod_alias WHERE ziel_export_id = ?1 ORDER BY alias")?;
@@ -163,58 +214,98 @@ pub fn export_details(pfad: &Path, export_id: i64) -> Result<KatalogExportDetail
     Ok(KatalogExportDetails { export, zeilen, status, aliase })
 }
 
+/// Eine Zeile der Detailansicht mit ihren aufgelösten Feldbezügen.
+#[derive(Debug, Clone)]
+pub struct KatalogSeitenzeile {
+    pub zeile: KatalogZeile,
+    pub bezuege: Vec<KatalogBezugTreffer>,
+}
+
+/// Seite `seite` (ab 0, je `groesse` Zeilen) eines Exports, Feldbezüge nur für
+/// diese Zeilen aufgelöst, alles über eine Verbindung. Seitennummern statt
+/// Keyset, damit die Ansicht vor- und zurückblättern und bei einer bestimmten
+/// Zeile einsteigen kann ([`seite_der_zeile`]); sortiert werden dabei nur die
+/// Nummern aus dem Index, das bleibt auch bei den größten Exporten schnell.
+/// Ohne `katalogregel`/`katalogtreffer` im Katalog gibt es keine Bezüge.
+pub fn export_seite(pfad: &Path, export_id: i64, seite: u64, groesse: u32) -> Result<Vec<KatalogSeitenzeile>> {
+    let con = oeffnen(pfad)?;
+    let mut st = con.prepare(
+        "SELECT id, export_id, abschnitt, nummer, kennung, rohtext FROM zeile
+         WHERE id IN (SELECT id FROM zeile WHERE export_id = ?1 ORDER BY id LIMIT ?2 OFFSET ?3) ORDER BY id",
+    )?;
+    let zeilen: Vec<KatalogZeile> = st
+        .query_map(params![export_id, groesse, (seite * u64::from(groesse)) as i64], |r| {
+            Ok(KatalogZeile { id: r.get(0)?, export_id: r.get(1)?, abschnitt: r.get(2)?, nummer: r.get(3)?, kennung: r.get(4)?, rohtext: r.get(5)? })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut bezug = if tabelle_vorhanden(&con, "katalogregel")? && tabelle_vorhanden(&con, "katalogtreffer")? { Some(con.prepare(BEZUG_SQL)?) } else { None };
+    zeilen
+        .into_iter()
+        .map(|zeile| {
+            let bezuege = match &mut bezug {
+                Some(st) => bezuege_der_zeile(st, zeile.id)?,
+                None => Vec::new(),
+            };
+            Ok(KatalogSeitenzeile { zeile, bezuege })
+        })
+        .collect()
+}
+
+/// Auf welcher Seite von [`export_seite`] die Zeile `zeile_id` steht.
+pub fn seite_der_zeile(pfad: &Path, export_id: i64, zeile_id: i64, groesse: u32) -> Result<u64> {
+    let davor: i64 = oeffnen(pfad)?.query_row("SELECT COUNT(*) FROM zeile WHERE export_id = ?1 AND id < ?2", params![export_id, zeile_id], |r| r.get(0))?;
+    Ok(davor as u64 / u64::from(groesse))
+}
+
 /// Ein über `katalogregel` aufgelöster Feldbezug: Feldnummer, aufgelöster
 /// Klartext bzw. Einheit, und die Trefferquote dieser Regel (wie oft sie in
 /// der Vergangenheit stimmte). **Nur ein Hinweis, nie ein sicherer Wert** —
-/// so auch in der GUI darzustellen (siehe `ui_db_katalog_extern` unten).
+/// so auch in der GUI darzustellen (siehe `ui_db_katalog_extern`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KatalogBezugTreffer {
     pub feld: i64,
+    /// Name des Ziel-Exports, aus dem der Klartext stammt (z. B. „TTText-DRV“)
+    pub ziel: String,
     pub klartext: String,
     /// (treffer, werte) — als Text „{treffer} von {werte}"
     pub trefferquote: (i64, i64),
 }
 
-/// Löst die Felder einer Zeile (`export_id`/`abschnitt`/`nummer`) über
-/// `katalogregel` auf: jede Regel für diesen Export+Abschnitt nennt ein
-/// Feld, einen Ziel-Export und eine Trefferquote; der Feldwert aus
-/// `zeile.felder` wird numerisch (führende Nullen egal) als `kennung` im
-/// Ziel-Export gesucht, ihr `rohtext` ist der aufgelöste Klartext.
-///
-/// Eigene, vereinfachte Abfrage statt der im echten Katalog schon
-/// vorhandenen `katalogbezug`-View — die setzt eine
-/// `kopfzeile`/`rohspalte`-JSON-Struktur in `export` voraus, die hier nicht
-/// nachgebildet ist (in Task 9 gegen die echte Datei zu prüfen, ob die View
-/// direkt wiederverwendet werden kann). `zeile.felder` wird hier als
-/// vereinfachtes, eigenes Schema gelesen: ein JSON-Objekt Feldnummer (als
-/// Text) → Feldwert (als Text oder Zahl); ist `felder` kein Objekt (z. B.
-/// das bisher übliche leere `[]`), gibt es nichts aufzulösen.
+/// Feldbezüge einer Zeile (`?1` = `zeile.id`), Klartext wie in der View
+/// `katalogbezug` des Katalogs: `zeile.felder` ist ein JSON-Array ohne die
+/// Rohtext-Spalte, `export.kopfzeile` nennt alle Spalten — ab `rohspalte` ist
+/// der Index deshalb um eins verschoben. Anders als die View sucht die Abfrage
+/// über den Index von `katalogtreffer` statt über Namen.
+const BEZUG_SQL: &str = "
+    SELECT k.feld, x.name,
+           (SELECT j.value FROM json_each(z.felder) j
+            JOIN json_each(x.kopfzeile) h ON j.key = h.key - (h.key > x.rohspalte)
+            WHERE h.value IN ('Feld 2', 'Beschreibung') ORDER BY h.value DESC LIMIT 1),
+           k.treffer, k.werte
+    FROM katalogtreffer t
+    JOIN katalogregel k ON k.id = t.regel_id
+    JOIN zeile z ON z.id = t.ziel_zeile_id
+    JOIN export x ON x.id = k.ziel_export_id
+    WHERE t.zeile_id = ?1 ORDER BY k.feld";
+
+/// [`BEZUG_SQL`] für eine Zeile auswerten; Treffer ohne Klartext entfallen.
+fn bezuege_der_zeile(st: &mut rusqlite::Statement, zeile_id: i64) -> Result<Vec<KatalogBezugTreffer>> {
+    let alle: Vec<(i64, String, Option<String>, (i64, i64))> =
+        st.query_map(params![zeile_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, (r.get(3)?, r.get(4)?))))?.collect::<rusqlite::Result<_>>()?;
+    Ok(alle
+        .into_iter()
+        .filter_map(|(feld, ziel, klartext, trefferquote)| Some(KatalogBezugTreffer { feld, ziel, klartext: klartext.filter(|t| !t.is_empty())?, trefferquote }))
+        .collect())
+}
+
+/// Feldbezüge der Zeile `export_id`/`abschnitt`/`nummer` — dieselbe Auflösung
+/// wie in [`export_seite`], für eine einzelne Zeile.
 pub fn katalogbezug(pfad: &Path, export_id: i64, abschnitt: &str, nummer: &str) -> Result<Vec<KatalogBezugTreffer>> {
-    let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
-    let felder_json: String = con.query_row(
-        "SELECT felder FROM zeile WHERE export_id = ?1 AND abschnitt = ?2 AND nummer = ?3",
-        params![export_id, abschnitt, nummer],
-        |r| r.get(0),
-    )?;
-    let felder_wert: serde_json::Value = serde_json::from_str(&felder_json).with_context(|| crate::tr!("Feldwerte ungültig: {a}", a = felder_json))?;
-    let Some(felder) = felder_wert.as_object() else { return Ok(Vec::new()) };
-    let mut st = con.prepare("SELECT feld, ziel_export_id, treffer, werte FROM katalogregel WHERE export_id = ?1 AND abschnitt = ?2")?;
-    let regeln: Vec<(i64, i64, i64, i64)> =
-        st.query_map(params![export_id, abschnitt], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
-    let mut ergebnis = Vec::new();
-    for (feld, ziel_export_id, treffer, werte) in regeln {
-        let Some(wert) = felder.get(&feld.to_string()).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string()))) else {
-            continue;
-        };
-        let klartext: Option<String> = con
-            .query_row("SELECT rohtext FROM zeile WHERE export_id = ?1 AND CAST(kennung AS INTEGER) = CAST(?2 AS INTEGER)", params![ziel_export_id, wert], |r| r.get(0))
-            .optional()?;
-        if let Some(klartext) = klartext {
-            ergebnis.push(KatalogBezugTreffer { feld, klartext, trefferquote: (treffer, werte) });
-        }
-    }
-    Ok(ergebnis)
+    let con = oeffnen(pfad)?;
+    let zeile_id: i64 =
+        con.query_row("SELECT id FROM zeile WHERE export_id = ?1 AND abschnitt = ?2 AND nummer = ?3", params![export_id, abschnitt, nummer], |r| r.get(0))?;
+    let mut st = con.prepare(BEZUG_SQL)?;
+    bezuege_der_zeile(&mut st, zeile_id)
 }
 
 /// ASAM-Kandidaten aus dem externen Katalog für einen `basisname` (`.rod`-
@@ -249,7 +340,9 @@ pub fn katalogbezug(pfad: &Path, export_id: i64, abschnitt: &str, nummer: &str) 
 /// Eine fehlende/nicht erreichbare Katalogdatei (verschoben, gelöscht) darf
 /// den ASAM-Resolver nicht scheitern lassen — dann trägt nur der externe
 /// Katalog nichts bei, die lokale Auflösung funktioniert unabhängig weiter.
-/// Deshalb `Ok(vec![])` statt `Err` bei einem Verbindungsfehler.
+/// Deshalb `Ok(vec![])` statt `Err` bei einem Verbindungsfehler. Schäden, die
+/// erst eine Abfrage zeigt (SQLite öffnet verzögert), kommen als `Err` zurück;
+/// der Aufrufer fängt sie ab.
 pub fn externe_asam_kandidaten(pfad: &Path, quelle_id: i64, quelle: &str, quelle_version: &str, basisname: &str) -> Result<Vec<AsamKandidat>> {
     let con = match Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) {
         Ok(con) => con,
@@ -283,7 +376,7 @@ pub fn externe_asam_kandidaten(pfad: &Path, quelle_id: i64, quelle: &str, quelle
         for (abschnitt, status, belege) in &status_zeilen {
             match status.as_str() {
                 "Klartext vorhanden" | "Klartext im Export vorhanden" => vorhanden.push(abschnitt.clone()),
-                "Inhalt offen" => offen.push(abschnitt.clone()),
+                STATUS_OFFEN => offen.push(abschnitt.clone()),
                 _ => {}
             }
             // Erste gefundene Kennung über alle Abschnitte gewinnt; fehlt das
@@ -337,8 +430,9 @@ pub(crate) mod tests {
         let con = rusqlite::Connection::open(&pfad).unwrap();
         con.execute_batch(
             "CREATE TABLE zeile (id INTEGER PRIMARY KEY, export_id INTEGER, abschnitt TEXT, nummer TEXT, kennung TEXT, rohtext TEXT, felder TEXT);
-             CREATE TABLE export (id INTEGER PRIMARY KEY, datei TEXT, bereich TEXT, name TEXT, format TEXT, datensatz_id TEXT);
+             CREATE TABLE export (id INTEGER PRIMARY KEY, datei TEXT, bereich TEXT, name TEXT, format TEXT, datensatz_id TEXT, kopfzeile TEXT, rohspalte INTEGER);
              CREATE TABLE rod_status (export_id INTEGER, abschnitt TEXT, status TEXT, belege TEXT);
+             CREATE TABLE rod_alias (alias TEXT, ziel_export_id INTEGER);
              CREATE VIRTUAL TABLE suche USING fts5(rohtext, content='zeile', content_rowid='id');",
         ).unwrap();
         pfad
@@ -499,41 +593,46 @@ pub(crate) mod tests {
         let pfad = fixture(&dir);
         let con = rusqlite::Connection::open(&pfad).unwrap();
         con.execute_batch(
-            "CREATE TABLE rod_alias (alias TEXT, ziel_export_id INTEGER);
-             INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES (1, 'FFMUX.csv', '.', 'FFMUX', 'ROD-Stapelexport', '5');
+            "INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES (1, 'FFMUX.csv', '.', 'FFMUX', 'ROD-Stapelexport', '5');
              INSERT INTO zeile (export_id, abschnitt, nummer, kennung, rohtext, felder) VALUES (1,'FFMUX','5','98291','Text','[]');
              INSERT INTO rod_status (export_id, abschnitt, status, belege) VALUES (1,'FFMUX','Klartext vorhanden','{}');
              INSERT INTO rod_alias (alias, ziel_export_id) VALUES ('FFMUX.rod', 1);"
         ).unwrap();
         let d = export_details(&pfad, 1).unwrap();
-        assert_eq!(d.zeilen.len(), 1);
+        assert_eq!(d.zeilen, 1);
         assert_eq!(d.status, vec![("FFMUX".to_string(), "Klartext vorhanden".to_string())]);
         assert_eq!(d.aliase, vec!["FFMUX.rod".to_string()]);
     }
 
-    /// Fixture für das „RF / FFMUX / 5"-Beispiel aus den Abnahmekriterien:
-    /// Export „RF" mit einer Zeile, deren `felder`-JSON (vereinfachtes, eigenes
-    /// Schema: Objekt Feldnummer→Feldwert als Text) Feld 12 auf Kennung 98291
-    /// und Feld 8 auf Kennung 9 setzt; zwei Zielexporte mit den aufzulösenden
-    /// Klartexten/Einheiten; zwei `katalogregel`-Einträge, die die Felder
-    /// darauf verweisen.
-    fn fixture_mit_katalogbezug(dir: &Path) -> PathBuf {
+    /// Kopfzeile der ROD-Stapelexporte in der echten Katalogdatei (`rohspalte` = 9:
+    /// die Spalte „Rohtext“ steht nicht in `zeile.felder`).
+    const KOPF: &str = r#"["Abschnitt","Beschreibung","Zeile","Feld 1","Feld 2","Feld 3","Feld 4","Feld 5","Weitere Felder","Rohtext"]"#;
+
+    /// Fixture für das „RF / FFMUX / 5"-Beispiel aus den Abnahmekriterien, Zeilen
+    /// und Spalten wie in der echten Katalogdatei: `felder` ist ein an
+    /// `export.kopfzeile`/`rohspalte` ausgerichtetes JSON-**Array**, die Auflösung
+    /// selbst steht fertig in `katalogtreffer` (Regel, Zeile → Zielzeile).
+    pub(crate) fn fixture_mit_katalogbezug(dir: &Path) -> PathBuf {
         let pfad = fixture(dir);
         let con = rusqlite::Connection::open(&pfad).unwrap();
         con.execute_batch(
-            r#"CREATE TABLE katalogregel (export_id INTEGER, abschnitt TEXT, feld INTEGER, ziel_export_id INTEGER, werte INTEGER, treffer INTEGER);
-               INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES
-                  (1, 'RF.csv', '.', 'RF', 'ROD-Stapelexport', '1'),
-                  (2, 'TTText-DRV.csv', '.', 'TTText-DRV', 'ROD-Stapelexport', '2'),
-                  (3, 'Unit-DRV.csv', '.', 'Unit-DRV', 'ROD-Stapelexport', '3');
-               INSERT INTO zeile (export_id, abschnitt, nummer, kennung, rohtext, felder) VALUES
-                  (1, 'FFMUX', '5', '', '', '{"12":"98291","8":"9"}'),
-                  (2, 'TTText', '1', '098291', 'Spannung Klemme 30', '[]'),
-                  (3, 'Unit', '1', '9', 'V', '[]');
-               INSERT INTO katalogregel (export_id, abschnitt, feld, ziel_export_id, werte, treffer) VALUES
-                  (1, 'FFMUX', 12, 2, 20813, 20813),
-                  (1, 'FFMUX', 8, 3, 1, 1);"#,
+            r#"CREATE TABLE katalogregel (id INTEGER PRIMARY KEY, export_id INTEGER, abschnitt TEXT, feld INTEGER, ziel_export_id INTEGER, ziel_abschnitt TEXT, werte INTEGER, treffer INTEGER);
+               CREATE TABLE katalogtreffer (regel_id INTEGER, zeile_id INTEGER, ziel_zeile_id INTEGER, PRIMARY KEY (regel_id, zeile_id));
+               INSERT INTO export (id, datei, bereich, name, format, datensatz_id, rohspalte) VALUES
+                  (1, 'RF.csv', '.', 'RF', 'ROD-Stapelexport', '547768', 9),
+                  (2, 'TTText-DRV.csv', '.', 'TTText-DRV', 'ROD-Stapelexport', '361645', 9),
+                  (3, 'Unit-DRV.csv', '.', 'Unit-DRV', 'ROD-Stapelexport', '', 9);
+               INSERT INTO zeile (id, export_id, abschnitt, nummer, kennung, rohtext, felder) VALUES
+                  (10, 1, 'FFMUX', '4', '000003', '000003,101', '["FFMUX","Umgebungsdaten / Freeze Frame","4","000003","101","","","",""]'),
+                  (11, 1, 'FFMUX', '5', '000003', '000003,101,1,0,0,0.1,1,9,0,0,8,98291', '["FFMUX","Umgebungsdaten / Freeze Frame","5","000003","101","1","0","0","0.1 | 1 | 9 | 0 | 0 | 8 | 98291"]'),
+                  (20, 2, 'TXT', '1', '098291', '098291,Spannung Klemme 30,2,00019', '["TXT","Texte","1","098291","Spannung Klemme 30","2","00019","",""]'),
+                  (30, 3, 'UNT', '1', '000009', '000009,V', '["UNT","Einheiten","1","000009","V","","","",""]');
+               INSERT INTO katalogregel (id, export_id, abschnitt, feld, ziel_export_id, ziel_abschnitt, werte, treffer) VALUES
+                  (1, 1, 'FFMUX', 12, 2, 'TXT', 20813, 20800),
+                  (2, 1, 'FFMUX', 8, 3, 'UNT', 9, 7);
+               INSERT INTO katalogtreffer VALUES (1, 11, 20), (2, 11, 30);"#,
         ).unwrap();
+        con.execute("UPDATE export SET kopfzeile = ?1", [KOPF]).unwrap();
         pfad
     }
 
@@ -544,9 +643,89 @@ pub(crate) mod tests {
         let treffer = katalogbezug(&pfad, 1, "FFMUX", "5").unwrap();
         let feld12 = treffer.iter().find(|t| t.feld == 12).unwrap();
         assert_eq!(feld12.klartext, "Spannung Klemme 30");
-        assert_eq!(feld12.trefferquote, (20813, 20813));
+        assert_eq!(feld12.trefferquote, (20800, 20813));
         let feld8 = treffer.iter().find(|t| t.feld == 8).unwrap();
         assert_eq!(feld8.klartext, "V");
+        assert_eq!(treffer.len(), 2);
+        // Zeile ohne Eintrag in `katalogtreffer`: nichts aufzulösen
+        assert!(katalogbezug(&pfad, 1, "FFMUX", "4").unwrap().is_empty());
+    }
+
+    /// Gewöhnliche Eingaben sind Text, keine FTS5-Abfragesprache.
+    #[test]
+    fn freitext_mit_sonderzeichen_wird_woertlich_gesucht() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_mit_zeilen(&dir, &[
+            (1, "A", "1", "K1", "04E-906-027-HF.LBL Motor"),
+            (1, "A", "2", "K2", "siehe TTText-DRV"),
+            (1, "A", "3", "K3", "Klemme \"30\" Spannung"),
+            (1, "A", "4", "K4", "Spannung (Klemme 15)"),
+        ]);
+        let such = |t: &str| {
+            let f = KatalogFilter { freitext: t.into(), ..Default::default() };
+            suche(&pfad, &f, 0, 10).unwrap_or_else(|e| panic!("„{t}“: {e:#}")).into_iter().map(|z| z.kennung).collect::<Vec<_>>()
+        };
+        assert_eq!(such("04E-906"), ["K1"]);
+        assert_eq!(such("TTText-DRV"), ["K2"]);
+        assert_eq!(such("\"30\""), ["K3"]);
+        assert_eq!(such("(Klemme 15)"), ["K4"]);
+        // mehrere Wörter: alle müssen vorkommen, Reihenfolge egal (wie bisher)
+        assert_eq!(such("Spannung Klemme"), ["K3", "K4"]);
+        assert_eq!(such("Motor - 906"), ["K1"]);
+        for t in ["\"", "*", "rohtext:Motor", "NEAR(", "^Motor", "04E-906*", "a + b", "-", "'"] {
+            such(t);
+        }
+        // Operatoren sind gewöhnliche Wörter
+        assert!(such("Motor OR Spannung").is_empty());
+        // nur Leerzeichen: kein Filter
+        assert_eq!(such("  ").len(), 4);
+    }
+
+    #[test]
+    fn lehnt_katalog_ohne_rod_alias_ab() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir);
+        rusqlite::Connection::open(&pfad).unwrap().execute_batch("DROP TABLE rod_alias;").unwrap();
+        let e = Db::im_speicher().unwrap().katalog_registrieren(&pfad, "x").unwrap_err();
+        assert!(format!("{e:#}").contains("rod_alias"), "{e:#}");
+        // schon registriert und später unvollständig: die Quellenliste zeigt den Grund
+        assert!(format!("{:#}", zeilenzahl(&pfad).unwrap_err()).contains("rod_alias"));
+    }
+
+    #[test]
+    fn export_seite_blaettert_und_loest_bezuege_nur_der_seite_auf() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_mit_katalogbezug(&dir);
+        let seite = |n| export_seite(&pfad, 1, n, 1).unwrap();
+        assert_eq!(seite(0).iter().map(|z| z.zeile.nummer.as_str()).collect::<Vec<_>>(), ["4"]);
+        assert!(seite(0)[0].bezuege.is_empty());
+        assert_eq!(seite(1)[0].zeile.nummer, "5");
+        assert_eq!(seite(1)[0].bezuege, katalogbezug(&pfad, 1, "FFMUX", "5").unwrap());
+        assert!(seite(2).is_empty());
+        assert_eq!(seite_der_zeile(&pfad, 1, 11, 1).unwrap(), 1);
+        assert_eq!(seite_der_zeile(&pfad, 1, 11, 200).unwrap(), 0);
+        // Katalog ohne Bezugstabellen: Zeilen trotzdem, nur ohne Hinweise
+        rusqlite::Connection::open(&pfad).unwrap().execute_batch("DROP TABLE katalogtreffer;").unwrap();
+        assert!(seite(1)[0].bezuege.is_empty());
+    }
+
+    /// „Inhalt offen“ hat keine Zeilen: `suche` findet nichts, die eigene Liste
+    /// nennt Export und Abschnitt.
+    #[test]
+    fn offene_abschnitte_nennt_export_und_abschnitt() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_katalogkandidaten(&dir);
+        rusqlite::Connection::open(&pfad).unwrap().execute_batch("INSERT INTO rod_status (export_id, abschnitt, status) VALUES (1, 'DTC', 'Inhalt offen');").unwrap();
+        let f = KatalogFilter { status: STATUS_OFFEN.into(), ..Default::default() };
+        assert!(suche(&pfad, &f, 0, 10).unwrap().is_empty());
+        let kurz = |v: Vec<OffenerAbschnitt>| v.into_iter().map(|o| format!("{} {}", o.name, o.abschnitt)).collect::<Vec<_>>();
+        let alle = offene_abschnitte(&pfad, &f, 0, 10).unwrap();
+        assert_eq!(kurz(offene_abschnitte(&pfad, &f, alle[0].id, 10).unwrap()), ["TTText-DRV DTC"]);
+        assert_eq!(kurz(alle), ["TTText2-DRV TXT", "TTText-DRV DTC"]);
+        let f = KatalogFilter { abschnitt: "DTC".into(), ..f };
+        assert_eq!(kurz(offene_abschnitte(&pfad, &f, 0, 10).unwrap()), ["TTText-DRV DTC"]);
+        let f = KatalogFilter { datei: "TTText2-DRV.csv".into(), ..f };
+        assert!(offene_abschnitte(&pfad, &f, 0, 10).unwrap().is_empty());
     }
 
     // --------------------------------------------------- ASAM-Resolver (Task 8)
@@ -565,8 +744,7 @@ pub(crate) mod tests {
         let pfad = fixture(dir);
         let con = rusqlite::Connection::open(&pfad).unwrap();
         con.execute_batch(
-            r#"CREATE TABLE rod_alias (alias TEXT, ziel_export_id INTEGER);
-               INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES
+            r#"INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES
                   (1, 'TTText-DRV.csv', '.', 'TTText-DRV', 'ROD-Stapelexport', '361645'),
                   (2, 'TTText2-DRV.csv', '.', 'TTText2-DRV', 'ROD-Stapelexport', '53922933');
                INSERT INTO rod_status (export_id, abschnitt, status, belege) VALUES
