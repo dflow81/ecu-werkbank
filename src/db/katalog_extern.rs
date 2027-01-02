@@ -695,6 +695,26 @@ pub(crate) mod tests {
         assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), vec!["AB12"]);
     }
 
+    /// N4 (Review): beweist den eigentlichen Zweck der `NOT GLOB
+    /// '*[^0-9]*'`-Schutzklausel — ohne sie würde SQLite `CAST('AB12' AS
+    /// INTEGER)` zu `0` und `CAST('12AB' AS INTEGER)` zu `12` auswerten
+    /// (Abschneiden am ersten Nicht-Ziffern-Zeichen), wodurch eine rein
+    /// numerische Eingabe versehentlich eine alphanumerische Kennung träfe.
+    #[test]
+    fn filter_kennung_numerisch_trifft_keine_alphanumerische_kennung_ueber_cast() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_mit_zeilen(&dir, &[
+            (1, "TXT", "1", "AB12", "alphanumerisch, CAST(...) ergäbe 0"),
+            (1, "TXT", "2", "12AB", "alphanumerisch, CAST(...) ergäbe 12 (abgeschnitten)"),
+        ]);
+        // "0" darf "AB12" nicht treffen (CAST('AB12' AS INTEGER) == 0 == CAST('0' AS INTEGER))
+        let filter = KatalogFilter { kennung: "0".into(), ..Default::default() };
+        assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), Vec::<&str>::new());
+        // "12" darf "12AB" nicht treffen (CAST('12AB' AS INTEGER) == 12 == CAST('12' AS INTEGER))
+        let filter = KatalogFilter { kennung: "12".into(), ..Default::default() };
+        assert_eq!(kennungen(&suche(&pfad, &filter, 0, 10).unwrap()), Vec::<&str>::new());
+    }
+
     #[test]
     fn filter_abschnitt_schraenkt_auf_abschnitt_ein() {
         let dir = testverzeichnis("katalog");
