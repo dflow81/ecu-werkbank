@@ -28,6 +28,7 @@ pub mod eigen;
 pub mod import;
 pub mod importvergleich;
 pub mod inhalt;
+pub mod katalog_extern;
 pub mod labels;
 pub mod labelauftrag;
 pub mod odx;
