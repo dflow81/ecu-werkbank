@@ -619,9 +619,12 @@ struct App {
     ds_quelle_job: Option<mpsc::Receiver<Result<ecu_werkbank::db::umzug::Uebernommen, String>>>,
     ds_inhalt: Option<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt)>,
     ds_geprueft: bool,
-    /// Sicherungsbrowser: angehakte Quellen (Quellen-`id`), je Ansicht mit der
-    /// aktuellen Version je Namensgruppe vorbelegt
+    /// Sicherungsbrowser: angehakte Quellen (Quellen-`id`), je NEU geöffneter Sicherung mit der
+    /// aktuellen Version je Namensgruppe vorbelegt (nicht bei jedem Auffrischen derselben Sicherung)
     ds_auswahl: std::collections::HashSet<i64>,
+    /// Sicherung (ZIP-Pfad), zu der `ds_auswahl`/`ds_auswahl_rest` gerade gehören — ändert sich das,
+    /// wird neu vorbelegt und die Restliste verworfen (keine `id`s einer anderen Sicherung übernehmen)
+    ds_auswahl_zip: Option<PathBuf>,
     /// „Ausgewählte übernehmen“: noch offene `id`s, nacheinander über `datensicherung_tick` abgearbeitet
     ds_auswahl_rest: Vec<i64>,
     /// Fehlertext-Gerüst: laufende Abfrage, Fortschritt, Ergebnis, Eingaben je Code

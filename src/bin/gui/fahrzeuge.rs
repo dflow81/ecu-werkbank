@@ -298,8 +298,15 @@ impl App {
                     match r {
                         Ok(x) => {
                             self.status = tr!("Sicherung gelesen: {a} Fahrzeug(e)", a = x.1.fahrzeuge.len());
-                            // neue Ansicht: Auswahl auf die aktuelle Version je Namensgruppe vorbelegen
-                            self.ds_auswahl = x.1.quellen.as_ref().map(|qs| aktuelle_version_vorauswahl(qs).iter().map(|f| f.quelle.id).collect()).unwrap_or_default();
+                            // Auswahl nur bei einer ANDEREN Sicherung neu vorbelegen — sonst würde
+                            // jedes Auffrischen nach einer Einzelübernahme die Checkboxen der
+                            // Nutzerin/des Nutzers stillschweigend zurücksetzen. Die Restliste einer
+                            // laufenden Sammel-Übernahme gehört dann auch nicht mehr zu dieser Sicherung.
+                            if self.ds_auswahl_zip.as_deref() != Some(x.0.as_path()) {
+                                self.ds_auswahl = x.1.quellen.as_ref().map(|qs| aktuelle_version_vorauswahl(qs).iter().map(|f| f.quelle.id).collect()).unwrap_or_default();
+                                self.ds_auswahl_rest.clear();
+                                self.ds_auswahl_zip = Some(x.0.clone());
+                            }
                             self.ds_inhalt = Some(x);
                         }
                         Err(e) => self.status = tr!("Sicherung kann nicht gelesen werden: {e}", e = e),
@@ -336,28 +343,22 @@ impl App {
     }
 
     /// Nächste noch offene Quelle aus `ds_auswahl_rest` anstoßen, sobald `ds_quelle_job` frei ist
-    /// (sonst würde „Ausgewählte übernehmen“ nach der ersten Quelle stehen bleiben). Eine Quelle,
-    /// die inzwischen nicht mehr `Neu`/`Konflikt` ist (oder deren Ansicht nicht mehr offen ist),
-    /// wird übersprungen.
+    /// (sonst würde „Ausgewählte übernehmen“ nach der ersten Quelle stehen bleiben). Prüft dabei
+    /// über `naechste_batch_quelle`, dass die Restliste noch zur aktuell offenen Sicherung gehört
+    /// (sonst könnte nach „schließen“ + nächster Sicherung aus der Warteschlange eine Quellen-`id`
+    /// der VORHERIGEN Sicherung zufällig auf eine andere Quelle der NEUEN Sicherung treffen).
     fn ds_auswahl_weiter(&mut self) {
         if self.ds_quelle_job.is_some() || self.ds_inhalt_job.is_some() {
             return;
         }
-        loop {
-            let Some(id) = self.ds_auswahl_rest.pop() else { return };
-            let ziel = self.ds_inhalt.as_ref().and_then(|(zip, inh)| {
-                let f = inh.quellen.as_ref()?.iter().find(|f| f.quelle.id == id)?;
-                use ecu_werkbank::db::umzug::QuellStand;
-                match f.stand {
-                    QuellStand::Neu => Some((zip.clone(), false)),
-                    QuellStand::Konflikt(_) => Some((zip.clone(), true)),
-                    QuellStand::Gleich(_) => None,
-                }
-            });
-            let Some((zip, ersetzen)) = ziel else { continue };
-            self.sicherung_quelle_uebernehmen(zip, id, ersetzen);
-            return;
-        }
+        let zip_pfad = self.ds_inhalt.as_ref().map(|(zip, _)| zip.clone());
+        let gefunden = {
+            let aktuelles_zip = self.ds_inhalt.as_ref().map(|(zip, _)| zip.as_path());
+            let quellen = self.ds_inhalt.as_ref().and_then(|(_, inh)| inh.quellen.as_deref());
+            naechste_batch_quelle(&mut self.ds_auswahl_rest, aktuelles_zip, self.ds_auswahl_zip.as_deref(), quellen)
+        };
+        let (Some((id, ersetzen)), Some(zip)) = (gefunden, zip_pfad) else { return };
+        self.sicherung_quelle_uebernehmen(zip, id, ersetzen);
     }
 
     /// Eine Diagnosequelle aus einer Sicherung im Hintergrund übernehmen.
@@ -1416,6 +1417,35 @@ fn aktuelle_version_vorauswahl(quellen: &[ecu_werkbank::db::umzug::FremdeQuelle]
     erg
 }
 
+/// Nächste von „Ausgewählte übernehmen“ abzuarbeitende Quelle bestimmen: nimmt `id`s von hinten
+/// aus `rest` (FIFO über `Vec::pop`, siehe Aufrufer), überspringt `id`s, die in `quellen` nicht mehr
+/// `Neu`/`Konflikt` sind (z. B. schon übernommen). Gehört `rest` nicht zur aktuell offenen Sicherung
+/// (`aktuelles_zip != auswahl_zip` — z. B. nach „schließen“ + nächster Sicherung aus der
+/// Warteschlange), wird `rest` geleert und nichts übernommen, statt zufällig eine gleichlautende
+/// `id` der NEUEN Sicherung zu treffen.
+fn naechste_batch_quelle(
+    rest: &mut Vec<i64>,
+    aktuelles_zip: Option<&std::path::Path>,
+    auswahl_zip: Option<&std::path::Path>,
+    quellen: Option<&[ecu_werkbank::db::umzug::FremdeQuelle]>,
+) -> Option<(i64, bool)> {
+    use ecu_werkbank::db::umzug::QuellStand;
+    if aktuelles_zip != auswahl_zip {
+        rest.clear();
+        return None;
+    }
+    while let Some(id) = rest.pop() {
+        let Some(qs) = quellen else { continue };
+        let Some(f) = qs.iter().find(|f| f.quelle.id == id) else { continue };
+        match f.stand {
+            QuellStand::Neu => return Some((id, false)),
+            QuellStand::Konflikt(_) => return Some((id, true)),
+            QuellStand::Gleich(_) => continue,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,5 +1510,50 @@ mod tests {
         // Y: nur der Neu-Eintrag zählt, obwohl der Konflikt-Eintrag eine höhere Version trägt.
         // Z: nur Gleich vorhanden — keine Vorauswahl für diese Gruppe.
         assert_eq!(v.iter().map(|f| f.quelle.id).collect::<Vec<_>>(), vec![1], "{v:?}");
+    }
+
+    #[test]
+    fn batch_uebernimmt_naechste_offene_quelle_und_ueberspringt_schon_erledigte() {
+        let hier_vorhanden = Quelle {
+            id: 30,
+            art: QuellArt::Community,
+            name: "C".into(),
+            version: "0.9.0".into(),
+            lizenz: String::new(),
+            herkunft: String::new(),
+            importiert: String::new(),
+            zeilen: 0,
+            nur_lokal: false,
+            import: Importart::default(),
+        };
+        let quellen = vec![
+            quelle(1, "A", "1.0.0", QuellStand::Gleich(1)), // schon erledigt — überspringen
+            quelle(2, "B", "1.0.0", QuellStand::Neu),
+            quelle(3, "C", "1.0.0", QuellStand::Konflikt(hier_vorhanden)),
+        ];
+        let zip = std::path::PathBuf::from("/sicherungen/a.zip");
+        // rest wird mit Vec::pop() abgearbeitet — „hinten“ ist also zuerst dran: [3, 2, 1] → 3, dann 2
+        let mut rest = vec![1, 2, 3];
+        let r = naechste_batch_quelle(&mut rest, Some(&zip), Some(&zip), Some(&quellen));
+        assert_eq!(r, Some((3, true)), "Konflikt → ersetzen = true");
+        let r = naechste_batch_quelle(&mut rest, Some(&zip), Some(&zip), Some(&quellen));
+        assert_eq!(r, Some((2, false)), "Neu → ersetzen = false");
+        // id 1 ist „Gleich“ (schon erledigt) — wird übersprungen, rest ist danach leer
+        let r = naechste_batch_quelle(&mut rest, Some(&zip), Some(&zip), Some(&quellen));
+        assert_eq!(r, None);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn batch_restliste_einer_anderen_sicherung_wird_verworfen_statt_falsch_zuzuordnen() {
+        // Quelle 3 ist in der SICHERUNG B eine andere als in der Sicherung, für die `rest` gebaut
+        // wurde (A) — ein Treffer über die bloße id wäre hier der falschen Sicherung zuzuschreiben.
+        let quellen_b = vec![quelle(3, "Fremde Quelle aus B", "1.0.0", QuellStand::Neu)];
+        let zip_a = std::path::PathBuf::from("/sicherungen/a.zip");
+        let zip_b = std::path::PathBuf::from("/sicherungen/b.zip");
+        let mut rest = vec![3]; // für Sicherung A vorgemerkt
+        let r = naechste_batch_quelle(&mut rest, Some(&zip_b), Some(&zip_a), Some(&quellen_b));
+        assert_eq!(r, None, "andere Sicherung offen — nichts aus der alten Restliste übernehmen");
+        assert!(rest.is_empty(), "Restliste einer anderen Sicherung wird verworfen");
     }
 }

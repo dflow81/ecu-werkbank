@@ -190,6 +190,7 @@ impl App {
             ds_inhalt: None,
             ds_geprueft: false,
             ds_auswahl: Default::default(),
+            ds_auswahl_zip: None,
             ds_auswahl_rest: Vec::new(),
             fg_job: None,
             fg_progress: String::new(),
