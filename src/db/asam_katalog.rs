@@ -27,10 +27,12 @@ pub struct AsamEintrag {
 }
 
 use super::diagnosedaten::AsamZuordnung;
+use super::katalog_extern;
 use super::teile::norm;
-use super::Db;
+use super::{Db, Importart};
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
+use std::path::Path;
 
 /// Bekannte Label/Wert-Felder im Rest eines ASAM-Katalogwerts (nach dem Kopf).
 /// Unbekannte Labels werden ignoriert (Vorwärtskompatibilität mit künftigen
@@ -248,6 +250,18 @@ impl Db {
                 vorhanden: eintrag.vorhanden,
                 offen: eintrag.offen,
             });
+        }
+
+        // Ergänzt um Kandidaten aus dem registrierten externen Katalog (Task 2),
+        // direkt nach der lokalen Schleife und VOR dem Leer-Check sowie dem
+        // Namens-/Versionsfilter — damit lokale und externe Kandidaten densel-
+        // ben, einzigen Filter-/Mehrdeutigkeits-Durchlauf durchlaufen. Das wirkt
+        // auch, wenn `basisname` gar keinen lokalen Textkatalog-Eintrag hat
+        // (leere `kandidaten`-Liste bis hierhin) — der Leer-Check greift erst
+        // danach.
+        if let Some(katalog) = self.quellen()?.into_iter().find(|q| q.import == Importart::Katalog) {
+            let extern_kandidaten = katalog_extern::externe_asam_kandidaten(Path::new(&katalog.herkunft), katalog.id, &katalog.name, &katalog.version, basisname)?;
+            kandidaten.extend(extern_kandidaten);
         }
 
         if kandidaten.is_empty() {
@@ -1009,6 +1023,88 @@ mod tests {
         match r.ergebnis {
             AsamErgebnis::Mehrdeutig(k) => assert_eq!(k.len(), 2),
             other => panic!("erwartet wieder das rohe Resolver-Ergebnis Mehrdeutig, war {other:?}"),
+        }
+    }
+
+    // ------------------------------------------ externer Katalog (Task 8)
+
+    /// Regressionstest: lokale und externe Kandidaten durchlaufen denselben,
+    /// einzigen Filter-/Mehrdeutigkeits-Durchlauf (kein separater Resolver).
+    ///
+    /// Aufrufweg aus Step 4: `asam_katalog_kandidaten` sucht externe
+    /// Kandidaten über den aus `z.rod` abgeleiteten `basisname` (z. B.
+    /// "TTText-DRV.rod"), NICHT über `z.name` ("TTText" ist die ASAM-Kennung,
+    /// kein Dateiname) — `z.rod` muss deshalb auf einen der beiden echten
+    /// Basisnamen aus der Fixture zeigen.
+    #[test]
+    fn asam_katalog_kandidaten_mischt_lokale_und_externe_treffer_und_bleibt_mehrdeutig_bei_gleicher_kennung() {
+        let db = Db::im_speicher().unwrap();
+
+        // Lokaler Textkatalog-Eintrag für "TTText-DRV.rod" mit derselben
+        // ASAM-Kennung "TTText" wie die externen Kandidaten, aber eigenem
+        // Datenstand (andere Sammlung/Datensatz-ID).
+        eintrag_anlegen(&db, "Lokaler Katalog", "1", "Lokale-Sammlung-X", "TTText-DRV.rod", "TTText", "999999");
+
+        // Externer Katalog registrieren: dieselbe Fixture wie Step 1
+        // (export_id 1 = "TTText-DRV" mit rod_alias, export_id 2 =
+        // "TTText2-DRV" nur über den Dateinamen-Fallback erreichbar; beide mit
+        // `"ASAM-Kennung":"TTText"` im jeweiligen `rod_status.belege`).
+        let dir = crate::db::katalog_extern::tests::testverzeichnis("asam-katalog-extern");
+        let pfad = crate::db::katalog_extern::tests::fixture_katalogkandidaten(&dir);
+        db.katalog_registrieren(&pfad, "Externer Katalog").unwrap();
+
+        // Fall 1: "TTText-DRV.rod" hat sowohl einen lokalen als auch (über den
+        // rod_alias) einen externen Kandidaten mit gleicher Kennung "TTText" —
+        // beide müssen in der zusammengeführten Liste landen und bleiben ohne
+        // bestätigten Datenstand (leere `z.version`) Mehrdeutig.
+        let z1 = zuordnung("TTText", "", "TTText-DRV.rod");
+        match db.asam_katalog_kandidaten(&z1).unwrap() {
+            AsamErgebnis::Mehrdeutig(k) => {
+                assert_eq!(k.len(), 2, "lokaler und externer Kandidat müssen beide in der Liste landen");
+                assert!(k.iter().all(|c| c.asam_kennung == "TTText"));
+                assert!(k.iter().any(|c| c.quelle == "Lokaler Katalog"), "lokaler Kandidat fehlt");
+                assert!(k.iter().any(|c| c.quelle == "Externer Katalog"), "externer Kandidat fehlt");
+            }
+            other => panic!("erwartet Mehrdeutig (lokal + extern), war {other:?}"),
+        }
+
+        // Fall 2: "TTText2-DRV.rod" hat GAR KEINEN lokalen Textkatalog-Eintrag
+        // (asam_eintraege_fuer liefert hier eine leere Liste) — der Resolver
+        // darf trotzdem nicht leer/"Keine" zurückfallen, weil der
+        // externe Kandidat (über den Dateinamen-Fallback ohne rod_alias)
+        // erst NACH der lokalen Schleife, aber VOR dem Leer-Check angehängt
+        // wird (siehe Step-4-Patch). Ohne bestätigten Datenstand bleibt er
+        // trotzdem Mehrdeutig (ein einzelner Kandidat ohne Versionsbestätigung
+        // gilt nie automatisch als Eindeutig, siehe
+        // `leere_version_bei_einzelnem_kandidaten_erfordert_auswahl`).
+        let z2 = zuordnung("TTText", "", "TTText2-DRV.rod");
+        match db.asam_katalog_kandidaten(&z2).unwrap() {
+            AsamErgebnis::Mehrdeutig(k) => {
+                assert_eq!(k.len(), 1, "kein lokaler Eintrag — nur der externe Kandidat, Datenstand aber unbestätigt");
+                assert_eq!(k[0].quelle, "Externer Katalog");
+                assert_eq!(k[0].asam_kennung, "TTText");
+                assert_eq!(k[0].offen, vec!["TXT".to_string()]);
+            }
+            other => panic!("erwartet Mehrdeutig (nur extern, kein lokaler Kandidat), war {other:?}"),
+        }
+    }
+
+    /// Eine verschobene/gelöschte externe Katalogdatei darf den Resolver nicht
+    /// scheitern lassen — nur die lokale Auflösung muss weiterhin funktionieren.
+    #[test]
+    fn nicht_erreichbarer_externer_katalog_laesst_lokale_aufloesung_unberuehrt() {
+        let db = Db::im_speicher().unwrap();
+        eintrag_anlegen(&db, "Lokaler Katalog", "1", "30.0.0", "DEMO_Motor.rod", "DEMO_Motor", "123456");
+
+        let dir = crate::db::katalog_extern::tests::testverzeichnis("asam-katalog-extern-fehlt");
+        let pfad = crate::db::katalog_extern::tests::fixture_katalogkandidaten(&dir);
+        db.katalog_registrieren(&pfad, "Externer Katalog").unwrap();
+        std::fs::remove_file(&pfad).unwrap();
+
+        let z = zuordnung("DEMO_Motor", "30.0.0", "DEMO_Motor.rod");
+        match db.asam_katalog_kandidaten(&z).unwrap() {
+            AsamErgebnis::Eindeutig(k) => assert_eq!(k.quelle, "Lokaler Katalog"),
+            other => panic!("erwartet Eindeutig trotz nicht erreichbarem externen Katalog, war {other:?}"),
         }
     }
 

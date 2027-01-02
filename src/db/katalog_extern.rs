@@ -6,6 +6,7 @@
 //! (Pfad, Name) als Zeiger darauf. `local_only` wird dabei immer erzwungen —
 //! ein solcher Katalog wird nie weitergegeben.
 
+use super::asam_katalog::AsamKandidat;
 use super::{Db, Importart, QuellArt};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -216,12 +217,112 @@ pub fn katalogbezug(pfad: &Path, export_id: i64, abschnitt: &str, nummer: &str) 
     Ok(ergebnis)
 }
 
+/// ASAM-Kandidaten aus dem externen Katalog für einen `basisname` (`.rod`-
+/// Dateiname), zur direkten Ergänzung der lokalen Textkatalog-Kandidaten in
+/// [`super::asam_katalog::Db::asam_katalog_kandidaten`] — liefert den
+/// bestehenden `AsamKandidat`-Typ, damit beide Quellen denselben Filter-/
+/// Mehrdeutigkeits-Durchlauf durchlaufen (kein eigener Resolver).
+///
+/// Namensauflösung: erst `rod_alias.alias = basisname` → `ziel_export_id`;
+/// kein Treffer → `export.name` gegen `basisname` ohne `.rod`-Endung (derselbe
+/// Ersatzbeleg-Gedanke wie im lokalen Resolver, siehe
+/// `asam_katalog::Db::asam_katalog_kandidaten`).
+///
+/// `asam_kennung` kommt NICHT aus `export.name` (nur der Dateiname), sondern
+/// aus dem JSON-Feld `"ASAM-Kennung"` in `rod_status.belege`; fehlt es (keine
+/// `rod_status`-Zeile oder JSON ohne dieses Feld), bleibt die Kennung leer —
+/// wie beim lokalen Resolver zählt eine leere Kennung nie als Treffer.
+///
+/// `sammlung` und `datensatz_id` bekommen beide `export.datensatz_id` —
+/// bewusst kein Äquivalent zur lokalen „Sammlung" (einer ASAM-
+/// Versionszeichenkette): der externe Katalog hat keine zweite, unabhängige
+/// Kennzahl dafür. Der bestehende Versions-Tie-Breaker (`k.sammlung ==
+/// z.version`) greift dadurch bei externen Kandidaten so gut wie nie — das
+/// ist beabsichtigt: zwei externe Kandidaten mit derselben `asam_kennung`
+/// (wie TTText-DRV/TTText2-DRV) bleiben dann `Mehrdeutig` und laufen über die
+/// bestehende manuelle Bestätigung, statt stillschweigend angenommen zu werden.
+///
+/// `vorhanden`/`offen` kommen aus allen `rod_status`-Zeilen desselben
+/// `export_id`: Status `Klartext vorhanden`/`Klartext im Export vorhanden` →
+/// `vorhanden`, Status `Inhalt offen` → `offen` (jeweils der Abschnittsname).
+///
+/// Eine fehlende/nicht erreichbare Katalogdatei (verschoben, gelöscht) darf
+/// den ASAM-Resolver nicht scheitern lassen — dann trägt nur der externe
+/// Katalog nichts bei, die lokale Auflösung funktioniert unabhängig weiter.
+/// Deshalb `Ok(vec![])` statt `Err` bei einem Verbindungsfehler.
+pub fn externe_asam_kandidaten(pfad: &Path, quelle_id: i64, quelle: &str, quelle_version: &str, basisname: &str) -> Result<Vec<AsamKandidat>> {
+    let con = match Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) {
+        Ok(con) => con,
+        Err(_) => return Ok(Vec::new()),
+    };
+
+    let mut st = con.prepare("SELECT ziel_export_id FROM rod_alias WHERE alias = ?1")?;
+    let gefunden: rusqlite::Result<Vec<i64>> = st.query_map(params![basisname], |r| r.get(0))?.collect();
+    let mut export_ids = gefunden?;
+    drop(st);
+    if export_ids.is_empty() {
+        // Ersatzbeleg ohne .rod-Endung (derselbe Gedanke wie im lokalen
+        // Resolver, siehe `asam_katalog::Db::asam_katalog_kandidaten`).
+        let name_ohne_suffix = basisname.strip_suffix(".rod").unwrap_or(basisname);
+        let mut st = con.prepare("SELECT id FROM export WHERE name = ?1")?;
+        let gefunden: rusqlite::Result<Vec<i64>> = st.query_map(params![name_ohne_suffix], |r| r.get(0))?.collect();
+        export_ids = gefunden?;
+    }
+
+    let mut kandidaten = Vec::new();
+    for export_id in export_ids {
+        let datensatz_id: String = con.query_row("SELECT datensatz_id FROM export WHERE id = ?1", params![export_id], |r| r.get(0))?;
+
+        let mut st = con.prepare("SELECT abschnitt, status, belege FROM rod_status WHERE export_id = ?1")?;
+        let status_zeilen: Vec<(String, String, Option<String>)> =
+            st.query_map(params![export_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+
+        let mut asam_kennung = String::new();
+        let mut vorhanden = Vec::new();
+        let mut offen = Vec::new();
+        for (abschnitt, status, belege) in &status_zeilen {
+            match status.as_str() {
+                "Klartext vorhanden" | "Klartext im Export vorhanden" => vorhanden.push(abschnitt.clone()),
+                "Inhalt offen" => offen.push(abschnitt.clone()),
+                _ => {}
+            }
+            // Erste gefundene Kennung über alle Abschnitte gewinnt; fehlt das
+            // Feld überall (oder ist `belege` kein gültiges JSON), bleibt die
+            // Kennung leer statt einen Absturz zu verursachen.
+            if asam_kennung.is_empty() {
+                if let Some(belege) = belege {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(belege) {
+                        if let Some(k) = json.get("ASAM-Kennung").and_then(|v| v.as_str()) {
+                            asam_kennung = k.to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        kandidaten.push(AsamKandidat {
+            quelle_id,
+            quelle: quelle.to_string(),
+            quelle_version: quelle_version.to_string(),
+            sammlung: datensatz_id.clone(),
+            asam_kennung,
+            datensatz_id,
+            vorhanden,
+            offen,
+        });
+    }
+
+    Ok(kandidaten)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn testverzeichnis(marke: &str) -> PathBuf {
+    /// (auch von anderen Modulen wie `asam_katalog::tests` verwendet, daher
+    /// `pub(crate)`, statt dieselbe Einmalverzeichnis-Logik zu duplizieren)
+    pub(crate) fn testverzeichnis(marke: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static ZAEHLER: AtomicU32 = AtomicU32::new(0);
         let n = ZAEHLER.fetch_add(1, Ordering::Relaxed);
@@ -231,7 +332,7 @@ mod tests {
         dir
     }
 
-    fn fixture(dir: &Path) -> PathBuf {
+    pub(crate) fn fixture(dir: &Path) -> PathBuf {
         let pfad = dir.join("katalog.sqlite3");
         let con = rusqlite::Connection::open(&pfad).unwrap();
         con.execute_batch(
@@ -446,5 +547,58 @@ mod tests {
         assert_eq!(feld12.trefferquote, (20813, 20813));
         let feld8 = treffer.iter().find(|t| t.feld == 8).unwrap();
         assert_eq!(feld8.klartext, "V");
+    }
+
+    // --------------------------------------------------- ASAM-Resolver (Task 8)
+
+    /// Fixture für das „TTText-DRV/TTText2-DRV"-Beispiel aus der echten
+    /// Katalogdatei (per Python/sqlite3 geprüft, siehe Task-8-Brief): zwei
+    /// `export`-Zeilen mit unterschiedlicher `datensatz_id`, aber gleicher
+    /// `"ASAM-Kennung":"TTText"` im jeweiligen `rod_status.belege`-JSON; nur
+    /// die erste hat einen `rod_alias`-Eintrag, die zweite muss über den
+    /// Ersatzbeleg `export.name` (ohne `.rod`-Endung) gefunden werden.
+    ///
+    /// `pub(crate)`, damit `asam_katalog::tests` (Task 8, Regressionstest über
+    /// lokale UND externe Kandidaten) dieselbe Fixture verwenden kann, statt
+    /// sie zu duplizieren.
+    pub(crate) fn fixture_katalogkandidaten(dir: &Path) -> PathBuf {
+        let pfad = fixture(dir);
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        con.execute_batch(
+            r#"CREATE TABLE rod_alias (alias TEXT, ziel_export_id INTEGER);
+               INSERT INTO export (id, datei, bereich, name, format, datensatz_id) VALUES
+                  (1, 'TTText-DRV.csv', '.', 'TTText-DRV', 'ROD-Stapelexport', '361645'),
+                  (2, 'TTText2-DRV.csv', '.', 'TTText2-DRV', 'ROD-Stapelexport', '53922933');
+               INSERT INTO rod_status (export_id, abschnitt, status, belege) VALUES
+                  (1, 'TXT', 'Klartext vorhanden', '{"ASAM-Kennung":"TTText"}'),
+                  (2, 'TXT', 'Inhalt offen', '{"ASAM-Kennung":"TTText"}');
+               INSERT INTO rod_alias (alias, ziel_export_id) VALUES ('TTText-DRV.rod', 1);"#,
+        )
+        .unwrap();
+        pfad
+    }
+
+    #[test]
+    fn liefert_kandidat_mit_asam_kennung_aus_rod_status_und_offenem_abschnitt() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture_katalogkandidaten(&dir);
+        let k1 = externe_asam_kandidaten(&pfad, 99, "Mein Katalog", "", "TTText-DRV.rod").unwrap();
+        assert_eq!(k1.len(), 1);
+        assert_eq!(k1[0].asam_kennung, "TTText");
+        assert_eq!(k1[0].sammlung, "361645");
+        assert_eq!(k1[0].datensatz_id, "361645");
+        assert_eq!(k1[0].vorhanden, vec!["TXT".to_string()]);
+
+        // kein rod_alias für "TTText2-DRV.rod" — Fallback über den Dateinamen ohne .rod-Endung == export.name
+        let k2 = externe_asam_kandidaten(&pfad, 99, "Mein Katalog", "", "TTText2-DRV.rod").unwrap();
+        assert_eq!(k2.len(), 1);
+        assert_eq!(k2[0].offen, vec!["TXT".to_string()]);
+    }
+
+    #[test]
+    fn liefert_leere_liste_statt_fehler_bei_nicht_erreichbarer_katalogdatei() {
+        let dir = testverzeichnis("katalog");
+        let pfad = dir.join("existiert-nicht.sqlite3");
+        assert_eq!(externe_asam_kandidaten(&pfad, 99, "Mein Katalog", "", "TTText-DRV.rod").unwrap(), Vec::new());
     }
 }
