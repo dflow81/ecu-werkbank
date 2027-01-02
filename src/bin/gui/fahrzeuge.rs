@@ -298,6 +298,8 @@ impl App {
                     match r {
                         Ok(x) => {
                             self.status = tr!("Sicherung gelesen: {a} Fahrzeug(e)", a = x.1.fahrzeuge.len());
+                            // neue Ansicht: Auswahl auf die aktuelle Version je Namensgruppe vorbelegen
+                            self.ds_auswahl = x.1.quellen.as_ref().map(|qs| aktuelle_version_vorauswahl(qs).iter().map(|f| f.quelle.id).collect()).unwrap_or_default();
                             self.ds_inhalt = Some(x);
                         }
                         Err(e) => self.status = tr!("Sicherung kann nicht gelesen werden: {e}", e = e),
@@ -328,6 +330,33 @@ impl App {
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
                 Err(mpsc::TryRecvError::Disconnected) => self.ds_quelle_job = None,
             }
+        }
+        // Sammel-Übernahme: sobald der letzte Auftrag frei wurde, die nächste ausgewählte Quelle anstoßen
+        self.ds_auswahl_weiter();
+    }
+
+    /// Nächste noch offene Quelle aus `ds_auswahl_rest` anstoßen, sobald `ds_quelle_job` frei ist
+    /// (sonst würde „Ausgewählte übernehmen“ nach der ersten Quelle stehen bleiben). Eine Quelle,
+    /// die inzwischen nicht mehr `Neu`/`Konflikt` ist (oder deren Ansicht nicht mehr offen ist),
+    /// wird übersprungen.
+    fn ds_auswahl_weiter(&mut self) {
+        if self.ds_quelle_job.is_some() || self.ds_inhalt_job.is_some() {
+            return;
+        }
+        loop {
+            let Some(id) = self.ds_auswahl_rest.pop() else { return };
+            let ziel = self.ds_inhalt.as_ref().and_then(|(zip, inh)| {
+                let f = inh.quellen.as_ref()?.iter().find(|f| f.quelle.id == id)?;
+                use ecu_werkbank::db::umzug::QuellStand;
+                match f.stand {
+                    QuellStand::Neu => Some((zip.clone(), false)),
+                    QuellStand::Konflikt(_) => Some((zip.clone(), true)),
+                    QuellStand::Gleich(_) => None,
+                }
+            });
+            let Some((zip, ersetzen)) = ziel else { continue };
+            self.sicherung_quelle_uebernehmen(zip, id, ersetzen);
+            return;
         }
     }
 
@@ -360,7 +389,7 @@ impl App {
     }
 
     /// Gelesenen Sicherungsinhalt anzeigen, mit Knöpfen je Fahrzeug.
-    fn ui_sicherung_inhalt(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn ui_sicherung_inhalt(&mut self, ui: &mut egui::Ui) {
         use ecu_werkbank::datensicherung as ds;
         let Some((zip, inh)) = &self.ds_inhalt else { return };
         let zip = zip.clone();
@@ -411,13 +440,28 @@ impl App {
             });
         }
         let mut quelle: Option<(i64, bool)> = None;
+        let mut sammel_uebernehmen = false;
         if let Some(qs) = inh.quellen.as_ref().filter(|q| !q.is_empty()) {
             use ecu_werkbank::db::umzug::QuellStand;
             let laeuft = self.ds_quelle_job.is_some();
-            egui::CollapsingHeader::new(tr!("Diagnosequellen ({a}) — einzeln übernehmen", a = qs.len())).id_source("ds_inhalt_quellen").default_open(true).show(ui, |ui| {
-                ui.weak(tr!("Für den Umzug auf einen neuen Rechner: nur die gewählte Quelle wird aus der Datenbank-Kopie übernommen, mit Herkunft, Lizenz und „nur lokal“. Fahrzeuge und andere Quellen bleiben unberührt; die Weitergaberegeln gelten weiter."));
+            let anzahl_ausgewaehlt =
+                qs.iter().filter(|f| self.ds_auswahl.contains(&f.quelle.id) && matches!(f.stand, QuellStand::Neu | QuellStand::Konflikt(_))).count();
+            egui::CollapsingHeader::new(tr!("Diagnosequellen ({a})", a = qs.len())).id_source("ds_inhalt_quellen").default_open(true).show(ui, |ui| {
+                ui.weak(tr!(
+                    "Für den Umzug auf einen neuen Rechner: nur die angehakten/gewählten Quellen werden aus der Datenbank-Kopie übernommen, mit Herkunft, Lizenz und „nur lokal“. Fahrzeuge und andere Quellen bleiben unberührt; die Weitergaberegeln gelten weiter."
+                ));
                 for f in qs {
                     ui.horizontal_wrapped(|ui| {
+                        if !matches!(f.stand, QuellStand::Gleich(_)) {
+                            let mut angehakt = self.ds_auswahl.contains(&f.quelle.id);
+                            if ui.checkbox(&mut angehakt, "").on_hover_text(tr!("Für „Ausgewählte übernehmen“ vormerken")).changed() {
+                                if angehakt {
+                                    self.ds_auswahl.insert(f.quelle.id);
+                                } else {
+                                    self.ds_auswahl.remove(&f.quelle.id);
+                                }
+                            }
+                        }
                         ui.label(f.text());
                         let farbe = match f.stand {
                             QuellStand::Konflikt(_) => stufe_color(Stufe::Hinweis),
@@ -443,7 +487,35 @@ impl App {
                         }
                     });
                 }
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled(!laeuft && anzahl_ausgewaehlt > 0, egui::Button::new(tr!("⇓ Ausgewählte übernehmen ({a})", a = anzahl_ausgewaehlt)))
+                    .on_hover_text(tr!("Übernimmt die angehakten Quellen nacheinander im Hintergrund."))
+                    .clicked()
+                {
+                    sammel_uebernehmen = true;
+                }
             });
+        }
+        if sammel_uebernehmen {
+            use ecu_werkbank::db::umzug::QuellStand;
+            if let Some(qs) = inh.quellen.as_ref() {
+                let mut ziel: Vec<(i64, bool)> = qs
+                    .iter()
+                    .filter(|f| self.ds_auswahl.contains(&f.quelle.id))
+                    .filter_map(|f| match f.stand {
+                        QuellStand::Neu => Some((f.quelle.id, false)),
+                        QuellStand::Konflikt(_) => Some((f.quelle.id, true)),
+                        QuellStand::Gleich(_) => None,
+                    })
+                    .collect();
+                if !ziel.is_empty() {
+                    // erste Quelle sofort anstoßen, den Rest in umgekehrter Reihenfolge merken (für `Vec::pop`)
+                    let (erste_id, erste_ersetzen) = ziel.remove(0);
+                    self.ds_auswahl_rest = ziel.into_iter().map(|(id, _)| id).rev().collect();
+                    quelle = Some((erste_id, erste_ersetzen));
+                }
+            }
         }
         egui::CollapsingHeader::new(tr!("Übrige Daten")).id_source("ds_inhalt_rest").show(ui, |ui| {
             for z in inh.zeilen_rest() {
@@ -1291,5 +1363,122 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Vergleicht zwei Versionsangaben: erst über [`ecu_werkbank::update::version_teile`],
+/// sonst als reine Dezimalzahl; `None`, wenn keine der beiden Arten beide Seiten deutet.
+fn cmp_versionen(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    match (ecu_werkbank::update::version_teile(a), ecu_werkbank::update::version_teile(b)) {
+        (Some(ta), Some(tb)) => Some(ta.cmp(&tb)),
+        _ => match (a.trim().parse::<u64>(), b.trim().parse::<u64>()) {
+            (Ok(na), Ok(nb)) => Some(na.cmp(&nb)),
+            _ => None,
+        },
+    }
+}
+
+/// Je Namensgruppe die Quelle mit der höchsten Version unter den `Neu`-Einträgen
+/// vorschlagen — `Konflikt`/`Gleich` zählen nie mit (werden nie automatisch
+/// vorausgewählt). Kann eine Gruppe nicht geordnet werden (nicht deutbare
+/// Versionen), bekommt sie keine Vorauswahl, statt willkürlich eine zu wählen.
+fn aktuelle_version_vorauswahl(quellen: &[ecu_werkbank::db::umzug::FremdeQuelle]) -> Vec<&ecu_werkbank::db::umzug::FremdeQuelle> {
+    use ecu_werkbank::db::umzug::QuellStand;
+    let mut gruppen: std::collections::BTreeMap<&str, Vec<&ecu_werkbank::db::umzug::FremdeQuelle>> = Default::default();
+    for f in quellen {
+        if matches!(f.stand, QuellStand::Neu) {
+            gruppen.entry(f.quelle.name.as_str()).or_default().push(f);
+        }
+    }
+    let mut erg = Vec::new();
+    for (_, gruppe) in gruppen {
+        let mut beste: Option<&ecu_werkbank::db::umzug::FremdeQuelle> = None;
+        let mut geordnet = true;
+        for f in gruppe {
+            beste = match beste {
+                None => Some(f),
+                Some(b) => match cmp_versionen(&f.quelle.version, &b.quelle.version) {
+                    Some(std::cmp::Ordering::Greater) => Some(f),
+                    Some(_) => Some(b),
+                    None => {
+                        geordnet = false;
+                        break;
+                    }
+                },
+            };
+        }
+        if geordnet {
+            if let Some(b) = beste {
+                erg.push(b);
+            }
+        }
+    }
+    erg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecu_werkbank::db::umzug::{FremdeQuelle, QuellStand};
+    use ecu_werkbank::db::{Importart, Quelle, QuellArt};
+
+    fn quelle(id: i64, name: &str, version: &str, stand: QuellStand) -> FremdeQuelle {
+        FremdeQuelle {
+            quelle: Quelle {
+                id,
+                art: QuellArt::Community,
+                name: name.to_string(),
+                version: version.to_string(),
+                lizenz: String::new(),
+                herkunft: String::new(),
+                importiert: String::new(),
+                zeilen: 0,
+                nur_lokal: false,
+                import: Importart::default(),
+            },
+            stand,
+        }
+    }
+
+    #[test]
+    fn waehlt_je_gruppe_die_hoechste_version_unter_den_neuen() {
+        let quellen = vec![
+            quelle(1, "DBC-Satz", "3", QuellStand::Neu),
+            quelle(2, "DBC-Satz", "4", QuellStand::Neu),
+            quelle(3, "Anderer", "1.0.0", QuellStand::Gleich(9)),
+        ];
+        let v = aktuelle_version_vorauswahl(&quellen);
+        assert_eq!(v.iter().map(|f| f.quelle.id).collect::<Vec<_>>(), vec![2], "{v:?}");
+    }
+
+    #[test]
+    fn nicht_parsbares_versionspaar_waehlt_nichts_aus() {
+        let quellen = vec![quelle(1, "X", "abc", QuellStand::Neu), quelle(2, "X", "xyz", QuellStand::Neu)];
+        assert!(aktuelle_version_vorauswahl(&quellen).is_empty());
+    }
+
+    #[test]
+    fn konflikt_und_gleich_werden_nie_betrachtet() {
+        let hoehere_aber_konflikt = Quelle {
+            id: 99,
+            art: QuellArt::Community,
+            name: "Y".into(),
+            version: "9.0.0".into(),
+            lizenz: String::new(),
+            herkunft: String::new(),
+            importiert: String::new(),
+            zeilen: 0,
+            nur_lokal: false,
+            import: Importart::default(),
+        };
+        let quellen = vec![
+            quelle(1, "Y", "1.0.0", QuellStand::Neu),
+            quelle(2, "Y", "9.0.0", QuellStand::Konflikt(hoehere_aber_konflikt)),
+            quelle(3, "Z", "2.0.0", QuellStand::Gleich(5)),
+        ];
+        let v = aktuelle_version_vorauswahl(&quellen);
+        // Y: nur der Neu-Eintrag zählt, obwohl der Konflikt-Eintrag eine höhere Version trägt.
+        // Z: nur Gleich vorhanden — keine Vorauswahl für diese Gruppe.
+        assert_eq!(v.iter().map(|f| f.quelle.id).collect::<Vec<_>>(), vec![1], "{v:?}");
     }
 }

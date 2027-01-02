@@ -189,6 +189,8 @@ impl App {
             ds_quelle_job: None,
             ds_inhalt: None,
             ds_geprueft: false,
+            ds_auswahl: Default::default(),
+            ds_auswahl_rest: Vec::new(),
             fg_job: None,
             fg_progress: String::new(),
             fg_geraete: Vec::new(),

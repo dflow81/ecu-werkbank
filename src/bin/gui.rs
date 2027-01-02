@@ -619,6 +619,11 @@ struct App {
     ds_quelle_job: Option<mpsc::Receiver<Result<ecu_werkbank::db::umzug::Uebernommen, String>>>,
     ds_inhalt: Option<(PathBuf, ecu_werkbank::datensicherung::SicherungsInhalt)>,
     ds_geprueft: bool,
+    /// Sicherungsbrowser: angehakte Quellen (Quellen-`id`), je Ansicht mit der
+    /// aktuellen Version je Namensgruppe vorbelegt
+    ds_auswahl: std::collections::HashSet<i64>,
+    /// „Ausgewählte übernehmen“: noch offene `id`s, nacheinander über `datensicherung_tick` abgearbeitet
+    ds_auswahl_rest: Vec<i64>,
     /// Fehlertext-Gerüst: laufende Abfrage, Fortschritt, Ergebnis, Eingaben je Code
     fg_job: Option<mpsc::Receiver<FgMsg>>,
     fg_progress: String,
