@@ -32,6 +32,15 @@ impl Db {
     }
 }
 
+/// Live-Zeilenzahl eines externen Katalogs (keine gespeicherte Zahl — die
+/// Datei bleibt die einzige Wahrheit). Für die Anzeige in der Quellen-Liste
+/// und für die Suche (Task 4/5).
+pub fn zeilenzahl(pfad: &Path) -> Result<u64> {
+    let con = Connection::open_with_flags(pfad, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .with_context(|| crate::tr!("{a} öffnen", a = pfad.display()))?;
+    Ok(con.query_row("SELECT COUNT(*) FROM zeile", [], |r| r.get::<_, i64>(0))? as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +105,14 @@ mod tests {
         let db = Db::im_speicher().unwrap();
         let e = db.katalog_registrieren(&pfad, "x").unwrap_err();
         assert!(format!("{e:#}").contains("zeile"));
+    }
+
+    #[test]
+    fn zeilenzahl_zaehlt_echte_tabelle() {
+        let dir = testverzeichnis("katalog");
+        let pfad = fixture(&dir); // aus Task 2
+        let con = rusqlite::Connection::open(&pfad).unwrap();
+        con.execute("INSERT INTO zeile (export_id, abschnitt, nummer, kennung, rohtext, felder) VALUES (1,'A','1','K','Text','[]')", []).unwrap();
+        assert_eq!(zeilenzahl(&pfad).unwrap(), 1);
     }
 }

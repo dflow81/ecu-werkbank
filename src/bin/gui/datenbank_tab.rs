@@ -127,6 +127,9 @@ pub(super) struct DatenbankSeite {
     pub(super) auftrag: Option<DbAuftrag>,
     /// Zählungen und Quellen für die Übersicht (nicht je Bild neu zählen)
     uebersicht: Option<(std::time::Instant, Vec<(&'static str, u64)>, Vec<db::Quelle>, Option<(String, String)>)>,
+    /// per Dateiauswahl gewählter externer Katalog, noch nicht bestätigt (Name editierbar)
+    katalog_pfad_vorschlag: Option<PathBuf>,
+    katalog_name_vorschlag: String,
 }
 
 impl Default for DatenbankSeite {
@@ -160,6 +163,8 @@ impl Default for DatenbankSeite {
             eigene_anzahl: None,
             auftrag: None,
             uebersicht: None,
+            katalog_pfad_vorschlag: None,
+            katalog_name_vorschlag: String::new(),
         }
     }
 }
@@ -336,14 +341,25 @@ impl App {
             }
             ui.end_row();
             for q in &quellen {
-                ui.monospace(q.art.text());
+                if q.import == db::Importart::Katalog {
+                    ui.monospace("KATALOG");
+                } else {
+                    ui.monospace(q.art.text());
+                }
                 ui.label(&q.name);
                 if q.ist_teilbar() {
                     ui.label(if q.lizenz.is_empty() { "–".to_string() } else { q.lizenz.clone() });
                 } else {
                     ui.weak(tr!("bleibt lokal")).on_hover_text(tr!("Ohne Lizenz oder selbst gekaufte Herstellerdaten: wird nie exportiert oder über die Schnittstelle ausgegeben."));
                 }
-                ui.label(q.zeilen.to_string());
+                if q.import == db::Importart::Katalog {
+                    match db::katalog_extern::zeilenzahl(std::path::Path::new(&q.herkunft)) {
+                        Ok(n) => ui.label(n.to_string()),
+                        Err(_) => ui.weak(tr!("nicht erreichbar")),
+                    };
+                } else {
+                    ui.label(q.zeilen.to_string());
+                }
                 ui.weak(&q.importiert);
                 // bevorzugte Quelle für Namen von Kanälen, Codier-Bits und Messwertfeldern
                 let ist = bevorzugt.as_ref().is_some_and(|(a, n)| *a == q.art.text() && *n == q.name);
@@ -390,6 +406,38 @@ impl App {
                 Err(e) => tr!("Entfernen: {e}", e = format!("{e:#}")),
             };
             self.reload_labels();
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(tr!("🔗 Externen Katalog registrieren…"))
+                .on_hover_text(tr!("Öffnet eine externe ECUWerkbank-Diagnosekatalog-Datei (.sqlite3) schreibgeschützt — die Daten bleiben dort, nur ein Zeiger wird gespeichert."))
+                .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Diagnosekatalog"), &["sqlite3", "sqlite", "db"]).pick_file() {
+                    let name = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    self.dbs.katalog_name_vorschlag = name;
+                    self.dbs.katalog_pfad_vorschlag = Some(p);
+                }
+            }
+        });
+        if let Some(p) = self.dbs.katalog_pfad_vorschlag.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("Name:"));
+                ui.add(egui::TextEdit::singleline(&mut self.dbs.katalog_name_vorschlag).desired_width(220.0));
+                if ui.button(tr!("Registrieren")).clicked() {
+                    let name = self.dbs.katalog_name_vorschlag.clone();
+                    self.status = match mit_db(|d| d.katalog_registrieren(&p, &name)) {
+                        Ok(_) => tr!("Katalog registriert."),
+                        Err(e) => format!("{e:#}"),
+                    };
+                    self.dbs.katalog_pfad_vorschlag = None;
+                    self.dbs_zaehler_neu();
+                }
+                if ui.button(tr!("Abbrechen")).clicked() {
+                    self.dbs.katalog_pfad_vorschlag = None;
+                }
+            });
         }
 
         // --- Inhalt ansehen und bearbeiten
